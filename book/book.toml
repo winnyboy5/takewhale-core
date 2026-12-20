@@ -3,7 +3,7 @@ title = "Takewhale-Core Documentation"
 authors = ["Takewhale Team"]
 language = "en"
 src = "src"
-description = "Next-generation media versioning system - The Git for binary files"
+description = "Version control for media and large files"
 
 [build]
 build-dir = "book"

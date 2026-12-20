@@ -32,7 +32,7 @@ async fn test_week2_milestone_end_to_end() {
     // ========================================
 
     // Create blob objects (simulate files)
-    let readme_content = b"# Takewhale\n\nA Git for Media Files";
+    let readme_content = b"# Takewhale\n\nVersion control for media and large files";
     let readme_oid = odb.write(ObjectType::Blob, readme_content).await.unwrap();
 
     let license_content = b"BUSL-1.1";
