@@ -140,14 +140,21 @@ pub fn apply_cors_layer(router: Router, origins: Option<&[String]>) -> Router {
     router.layer(cors)
 }
 
+/// #184: a single chunk or chunk delta is at most one pack entry (the largest
+/// chunk plus codec and encryption overhead), so its upload body is capped
+/// there rather than at the 2 GiB request limit.
+pub const MAX_CHUNK_BODY: usize = handlers::MAX_PACK_ENTRY_BYTES as usize;
+/// #184: a manifest lists a file's chunks (about 100 bytes each); 256 MiB
+/// covers files of several terabytes.
+pub const MAX_MANIFEST_BODY: usize = 256 * 1024 * 1024;
+
 /// I3: 1 MiB request body cap for endpoints that only ever carry small JSON
 /// payloads (ref updates, lock records) — as opposed to the 2 GiB default
 /// that exists to accommodate large media chunk/pack uploads. Built as a
 /// standalone router with its own `DefaultBodyLimit` layer and merged into
-/// the main router, since axum's `DefaultBodyLimit` is a router-wide layer,
-/// not something settable per-`.route()` call; the layer closest to the
-/// handler wins, so this stays in effect even though the outer 2 GiB layer
-/// is also applied to the merged whole.
+/// the main router. The layer closest to the handler wins, so this stays in
+/// effect even though the outer 2 GiB layer is also applied to the merged
+/// whole (the chunk and manifest routes use per-route layers the same way).
 fn small_body_routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/{repo}/refs/update", post(handlers::update_refs))
@@ -467,7 +474,9 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
         .route("/{repo}/packs/mpu/abort", post(handlers::pack_mpu_abort))
         .route(
             "/{repo}/chunks/{chunk_id}",
-            get(handlers::download_chunk).put(handlers::upload_chunk),
+            get(handlers::download_chunk)
+                .put(handlers::upload_chunk)
+                .layer(DefaultBodyLimit::max(MAX_CHUNK_BODY)),
         )
         // Chunk-delta sidecar endpoints: lets clients pull deltas during
         // clone/fetch instead of inflated full chunks (preserves storage savings).
@@ -477,11 +486,15 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
         )
         .route(
             "/{repo}/chunk-deltas/{chunk_id}",
-            get(handlers::download_chunk_delta).put(handlers::upload_chunk_delta),
+            get(handlers::download_chunk_delta)
+                .put(handlers::upload_chunk_delta)
+                .layer(DefaultBodyLimit::max(MAX_CHUNK_BODY)),
         )
         .route(
             "/{repo}/manifests/{oid}",
-            get(handlers::download_manifest).put(handlers::upload_manifest),
+            get(handlers::download_manifest)
+                .put(handlers::upload_manifest)
+                .layer(DefaultBodyLimit::max(MAX_MANIFEST_BODY)),
         )
         // Raw file serving endpoints (read-only, repo:read permission)
         .route(
@@ -491,7 +504,10 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
         .route("/{repo}/tree/{*path}", get(handlers::list_tree))
         .route("/{repo}/tree", get(handlers::list_tree_root))
         // Pack manifest endpoints (F6) — Track-F cloud pack bundling
-        .route("/{repo}/packs/complete", post(handlers::complete_pack))
+        .route(
+            "/{repo}/packs/complete",
+            post(handlers::complete_pack_route),
+        )
         .route(
             "/{repo}/packs/upload-urls",
             post(handlers::presign_pack_uploads),

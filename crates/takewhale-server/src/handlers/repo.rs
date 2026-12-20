@@ -2569,6 +2569,39 @@ pub async fn resume_pack_verification(
     });
 }
 
+/// The `POST /{repo}/packs/complete` route (#184): [`complete_pack`], with a
+/// message naming the limit when a manifest entry is longer than any chunk can
+/// be, so the client can say why its push was refused.
+pub async fn complete_pack_route(
+    path: Path<String>,
+    state: State<Arc<AppState>>,
+    auth_user: Option<Extension<AuthUser>>,
+    req: Json<CompletePackRequest>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    // Same test as complete_pack's own, kept only to name the entry.
+    let over = req
+        .manifest
+        .iter()
+        .find(|e| e.length > crate::handlers::MAX_PACK_ENTRY_BYTES)
+        .map(|e| (e.chunk_oid.clone(), e.length));
+    match complete_pack(path, state, auth_user, req).await {
+        Ok(status) => status.into_response(),
+        Err(StatusCode::PAYLOAD_TOO_LARGE) => {
+            let (oid, len) = over.unwrap_or_default();
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!(
+                    "pack entry {oid} is {len} bytes, over the {}-byte limit for one chunk",
+                    crate::handlers::MAX_PACK_ENTRY_BYTES
+                ),
+            )
+                .into_response()
+        }
+        Err(status) => status.into_response(),
+    }
+}
+
 /// POST /{repo}/packs/complete — Register a finished cloud pack and its chunk manifest.
 ///
 /// Server HEADs the pack object before accepting the manifest so a crash between
@@ -2682,7 +2715,8 @@ pub async fn complete_pack(
             limit = crate::handlers::MAX_PACK_ENTRY_BYTES,
             "complete_pack: manifest entry is longer than any chunk can be"
         );
-        return Err(StatusCode::BAD_REQUEST);
+        // #184: 413, which the route turns into a message naming the limit.
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     // Content verification (PAC, async): a pack whose bytes don't hash to the
@@ -3385,14 +3419,20 @@ mod complete_pack_content_verification_tests {
             pack_oid: pack_oid.to_string(),
             manifest: fixture.manifest,
         };
-        let status = complete_pack(
+        let resp = complete_pack_route(
             Path(repo.clone()),
             State(Arc::clone(&state)),
             None,
             Json(req),
         )
         .await;
-        assert_eq!(status, Err(StatusCode::BAD_REQUEST));
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let text = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let text = String::from_utf8_lossy(&text);
+        assert!(
+            text.contains(&"f".repeat(64)) && text.contains("limit for one chunk"),
+            "the refusal must say why: {text}"
+        );
         let idx = state.pack_index.read().await;
         assert!(
             !idx.get(&repo).is_some_and(|m| m.contains_key(&kept)),

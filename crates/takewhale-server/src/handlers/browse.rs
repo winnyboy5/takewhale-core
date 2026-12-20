@@ -170,13 +170,25 @@ pub async fn download_file_by_path(
             .body(body)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
     } else {
-        // Non-chunked blob: read fully (fits in memory by definition — not chunked).
+        // Non-chunked blob: read whole (#184). Its size is only known once
+        // read, so every such read takes a turn first. A small one gives it
+        // back at once; a big one keeps it until its body has been sent.
+        let Some(turn) = whole_read_turn(&WHOLE_READS, TURN_WAIT).await else {
+            return Response::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .header(header::RETRY_AFTER, "5")
+                .body(axum::body::Body::from(
+                    "the server is busy sending other large files; try again shortly",
+                ))
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+        };
         let data = odb
             .read(&blob_oid)
             .await
             .map_err(|_| StatusCode::NOT_FOUND)?;
         let size = data.len();
-        let body = axum::body::Body::from(bytes::Bytes::from(data));
+        let keep = (size as u64 > u64::from(MAX_PACK_ENTRY_BYTES)).then_some(turn);
+        let body = guarded_body(Bytes::from(data), keep, SEND_LIMIT);
         Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -190,6 +202,67 @@ pub async fn download_file_by_path(
             .body(body)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
     }
+}
+
+/// #184: how many whole-file reads may run at once. Each holds its file in
+/// memory, so this bounds their total.
+const WHOLE_READ_TURNS: usize = 8;
+/// How long a read waits for a turn before the client is told to retry.
+const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a big file's body may keep its turn, so a client that stops
+/// reading cannot hold one forever.
+const SEND_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+static WHOLE_READS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(WHOLE_READ_TURNS)));
+
+/// A turn for a whole-file read, or `None` when none comes free within `wait`.
+pub(crate) async fn whole_read_turn(
+    turns: &Arc<tokio::sync::Semaphore>,
+    wait: std::time::Duration,
+) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    let got = tokio::time::timeout(wait, Arc::clone(turns).acquire_owned()).await;
+    Some(got.ok()?.expect("the whole-read semaphore is never closed"))
+}
+
+/// Gives the turn back when the body is dropped (sent or abandoned).
+struct TurnGuard(Arc<std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>);
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+/// A response body that hands out `data` in 1 MiB slices without copying.
+/// The slices share one buffer, which is freed when the body is done with.
+/// `turn` is given back then, or after `limit` if the client stops reading.
+fn guarded_body(
+    data: Bytes,
+    turn: Option<tokio::sync::OwnedSemaphorePermit>,
+    limit: std::time::Duration,
+) -> axum::body::Body {
+    let Some(turn) = turn else {
+        return axum::body::Body::from(data);
+    };
+    let held = Arc::new(std::sync::Mutex::new(Some(turn)));
+    let timer = Arc::downgrade(&held);
+    tokio::spawn(async move {
+        tokio::time::sleep(limit).await;
+        if let Some(held) = timer.upgrade() {
+            held.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+    });
+    const SLICE: usize = 1024 * 1024;
+    let state = (data, TurnGuard(held));
+    let stream = futures::stream::unfold(state, |(mut rest, guard)| async move {
+        if rest.is_empty() {
+            return None;
+        }
+        let piece = rest.split_to(rest.len().min(SLICE));
+        Some((Ok::<_, std::convert::Infallible>(piece), (rest, guard)))
+    });
+    axum::body::Body::from_stream(stream)
 }
 
 /// GET /{repo}/tree/{*path}?ref=HEAD — List directory contents at path
@@ -212,4 +285,55 @@ pub async fn list_tree_root(
 ) -> Result<Json<TreeListResponse>, StatusCode> {
     tracing::info!("GET /{}/tree ref={}", repo, params.ref_name);
     list_tree_impl(repo, String::new(), state, auth_user, params.ref_name).await
+}
+
+#[cfg(test)]
+mod whole_read_tests {
+    use super::*;
+    use std::time::Duration;
+
+    const MS: Duration = Duration::from_millis(100);
+
+    /// #184: whole-file reads take turns; a big file keeps its turn until its
+    /// body has been sent, then gives it back.
+    #[tokio::test]
+    async fn a_big_file_keeps_its_turn_until_its_body_is_sent() {
+        let turns = Arc::new(tokio::sync::Semaphore::new(2));
+        let first = whole_read_turn(&turns, MS).await.expect("first turn");
+        let _second = whole_read_turn(&turns, MS).await.expect("second turn");
+        assert!(
+            whole_read_turn(&turns, MS).await.is_none(),
+            "a third read must wait"
+        );
+        let body = guarded_body(
+            Bytes::from(vec![7u8; 3 * 1024 * 1024 + 5]),
+            Some(first),
+            Duration::from_secs(60),
+        );
+        assert!(
+            whole_read_turn(&turns, MS).await.is_none(),
+            "the turn stays taken while the body is unsent"
+        );
+        let sent = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        assert_eq!(sent.len(), 3 * 1024 * 1024 + 5);
+        assert!(sent.iter().all(|b| *b == 7));
+        assert!(
+            whole_read_turn(&turns, MS).await.is_some(),
+            "sending the body gives its turn back"
+        );
+    }
+
+    /// #184: a client that never reads the body cannot keep the turn forever.
+    #[tokio::test]
+    async fn an_unread_body_gives_its_turn_back_after_the_limit() {
+        let turns = Arc::new(tokio::sync::Semaphore::new(1));
+        let only = whole_read_turn(&turns, MS).await.expect("turn");
+        let _unread = guarded_body(Bytes::from(vec![1u8; 10]), Some(only), MS);
+        assert!(
+            whole_read_turn(&turns, Duration::from_secs(2))
+                .await
+                .is_some(),
+            "the turn must come back after the send limit"
+        );
+    }
 }
