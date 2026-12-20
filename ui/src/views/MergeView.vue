@@ -75,7 +75,7 @@ const theirsMissing = computed(() => !merge.theirsCommit)
   <section class="merge" :aria-busy="merge.busy || undefined">
     <header class="head">
       <div class="ttl">
-        <h2 class="pt sr-only">Merge &amp; conflicts</h2>
+        <h2 class="pt sr-only">Merge</h2>
       </div>
       <div class="tools">
         <template v-if="merge.active">

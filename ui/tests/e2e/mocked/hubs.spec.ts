@@ -29,21 +29,21 @@ const LEGACY: [string, string][] = [
 const SECTIONS: [string, string, string, string, string][] = [
   ['files', 'Files', 'all', 'All files', 'All files'],
   ['files', 'Files', 'changes', 'Changes', 'Changes'],
-  ['history', 'History', 'versions', 'Versions', 'History'],
+  ['history', 'History', 'versions', 'Versions', 'Versions'],
   ['history', 'History', 'compare', 'Compare', 'Compare'],
   ['history', 'History', 'tags', 'Tags', 'Tags'],
   ['branches', 'Branches', 'branches', 'Branches', 'Branches'],
-  ['branches', 'Branches', 'merge', 'Merge', 'Merge & conflicts'],
+  ['branches', 'Branches', 'merge', 'Merge', 'Merge'],
   ['branches', 'Branches', 'sync', 'Sync', 'Sync'],
   ['branches', 'Branches', 'stash', 'Stash', 'Stash'],
   ['team', 'Team', 'locks', 'Locks', 'Locks'],
-  ['team', 'Team', 'remote', 'Remote files', 'Remote Browser'],
+  ['team', 'Team', 'remote', 'Remote files', 'Remote files'],
   ['team', 'Team', 'server', 'Server', 'Server'],
   ['settings', 'Settings', 'general', 'General', 'General'],
   ['settings', 'Settings', 'storage', 'Storage', 'Storage'],
   ['settings', 'Settings', 'maintenance', 'Maintenance', 'Maintenance'],
   ['settings', 'Settings', 'security', 'Security', 'Security'],
-  ['settings', 'Settings', 'advanced', 'Advanced tools', 'Advanced'],
+  ['settings', 'Settings', 'advanced', 'Advanced tools', 'Advanced tools'],
 ]
 
 test.describe('Hubs: routes and sections', () => {

@@ -27,7 +27,7 @@ const tab = ref('rebase')
   <section class="adv">
     <header class="head">
       <div class="ttl">
-        <h2 class="pt sr-only">Advanced</h2>
+        <h2 class="pt sr-only">Advanced tools</h2>
       </div>
     </header>
     <Tabs v-model="tab" label="Advanced tools" :items="TABS">

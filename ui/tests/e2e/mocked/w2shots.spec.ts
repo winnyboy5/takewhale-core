@@ -57,7 +57,7 @@ const startMerge = async (page: Page) => {
 const hero = (page: Page) => page.getByRole('list', { name: 'Changed files' }).getByRole('button', { name: /hero_preview/ })
 const undoMenu = (page: Page) => page.getByTestId('commit-detail').getByRole('button', { name: 'Undo this version' })
 async function history(page: Page, b: Boot = {}) {
-  await open(page, '/history', 'History', b)
+  await open(page, '/history', 'Versions', b)
   await page.getByRole('option').nth(1).click()
   await expect(undoMenu(page)).toBeEnabled()
 }
@@ -69,41 +69,41 @@ for (const { w, h } of SIZES) {
 
     // V8 Merge & conflicts
     T('V8 empty', async (page, t) => {
-      await open(page, '/merge', 'Merge & conflicts')
+      await open(page, '/merge', 'Merge')
       await expect(page.getByText('No merge in progress')).toBeVisible()
       await shot(page, 'V8-merge-empty', t, w)
     })
     T('V8 loading', async (page, t) => {
-      await open(page, '/merge', 'Merge & conflicts', { scripts: { branch_list: [{ hold: true }, { resolve: fixture('branches') }] } })
+      await open(page, '/merge', 'Merge', { scripts: { branch_list: [{ hold: true }, { resolve: fixture('branches') }] } })
       await expect(page.getByRole('status', { name: 'Loading' })).toBeVisible()
       await shot(page, 'V8-merge-loading', t, w)
     })
     T('V8 error', async (page, t) => {
-      await open(page, '/merge', 'Merge & conflicts', { commands: { branch_list: { __error: { code: 'error', message: 'Cannot read branches.' } } } })
+      await open(page, '/merge', 'Merge', { commands: { branch_list: { __error: { code: 'error', message: 'Cannot read branches.' } } } })
       await expect(page.getByRole('alert')).toBeVisible()
       await shot(page, 'V8-merge-error', t, w)
     })
     T('V8 dialog', async (page, t) => {
-      await open(page, '/merge', 'Merge & conflicts')
+      await open(page, '/merge', 'Merge')
       await page.getByRole('button', { name: 'Start a merge' }).first().click()
       await expect(page.getByRole('dialog', { name: 'Start a merge' })).toBeVisible()
       await shot(page, 'V8-merge-dialog', t, w)
     })
     T('V8 conflicts', async (page, t) => {
-      await open(page, '/merge', 'Merge & conflicts')
+      await open(page, '/merge', 'Merge')
       await startMerge(page)
       await page.locator('[data-file="art/hero.psd"]').getByRole('button', { name: 'Keep main' }).click()
       await expect(page.getByTestId('merge-summary')).toContainText('1 resolved')
       await shot(page, 'V8-merge-conflicts', t, w)
     })
     T('V8 busy', async (page, t) => {
-      await open(page, '/merge', 'Merge & conflicts', { scripts: { repo_merge: fixture('merge_progress') } })
+      await open(page, '/merge', 'Merge', { scripts: { repo_merge: fixture('merge_progress') } })
       await startMerge(page)
       await expect(page.getByTestId('merge-progress')).toBeVisible()
       await shot(page, 'V8-merge-busy', t, w)
     })
     T('V8 cancel dialog', async (page, t) => {
-      await open(page, '/merge', 'Merge & conflicts')
+      await open(page, '/merge', 'Merge')
       await startMerge(page)
       await page.getByRole('button', { name: 'Cancel merge' }).click()
       await expect(page.getByRole('alertdialog')).toBeVisible()
@@ -201,7 +201,7 @@ for (const { w, h } of SIZES) {
 
     // V16 Remote Browser
     const remote = (page: Page, b: Boot = {}) =>
-      open(page, '/remote', 'Remote Browser', {
+      open(page, '/remote', 'Remote files', {
         ...b,
         commands: { remote_list: fixture('remotes'), ...b.commands },
         handlers: { remote_ls_tree: lsHandler, repo_download_preview: `(a) => ({ path: '/preview/' + a.remotePath.split('/').pop(), size: 1363148 })`, ...b.handlers },

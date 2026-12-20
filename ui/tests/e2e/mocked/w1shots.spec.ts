@@ -43,7 +43,7 @@ for (const { w, h } of SIZES) {
 
     test('V3 history', async ({ page }, info) => {
       const theme = info.project.name
-      await open(page, '/history', 'History', {}, { repo_extract: [{ resolve: { path: '/tmp/p.png', size: 1363148 } }] })
+      await open(page, '/history', 'Versions', {}, { repo_extract: [{ resolve: { path: '/tmp/p.png', size: 1363148 } }] })
       await expect(page.getByRole('option')).toHaveCount(11)
       await shot(page, 'V3-history-populated', theme, w)
       await page.getByText('Files at this version', { exact: true }).click()
@@ -55,7 +55,7 @@ for (const { w, h } of SIZES) {
     })
 
     test('V3 history error', async ({ page }, info) => {
-      await open(page, '/history', 'History', { repo_log: { __error: { code: 'error', message: 'Could not read history.' } } })
+      await open(page, '/history', 'Versions', { repo_log: { __error: { code: 'error', message: 'Could not read history.' } } })
       await expect(page.getByRole('alert')).toBeVisible()
       await shot(page, 'V3-history-error', info.project.name, w)
     })

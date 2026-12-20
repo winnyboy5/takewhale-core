@@ -16,7 +16,7 @@ async function boot(page: Page, opts: { commands?: Record<string, unknown>; hand
     storage: REPO,
   })
   await page.goto('/#/history', { waitUntil: 'domcontentloaded' })
-  await expect(page.getByRole('heading', { name: 'History', level: 2 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Versions', level: 2 })).toBeVisible()
 }
 
 test.describe('History: states', () => {

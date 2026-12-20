@@ -154,7 +154,7 @@ test.describe('Branches: options', () => {
 
 test.describe('Merge: options', () => {
   test('message, squash and no-commit reach the command; fast-forward-only excludes the others', async ({ page }) => {
-    await boot(page, '/merge', 'Merge & conflicts')
+    await boot(page, '/merge', 'Merge')
     await page.getByRole('button', { name: 'Start a merge' }).first().click()
     const dlg = page.getByRole('dialog', { name: 'Start a merge' })
     await more(dlg)
@@ -175,7 +175,7 @@ test.describe('Merge: options', () => {
 
 test.describe('History: filters and undo options', () => {
   test('the filter form is read by the CLI, not the browser; clearing restores everything', async ({ page }) => {
-    await boot(page, '/history', 'History')
+    await boot(page, '/history', 'Versions')
     await page.getByRole('button', { name: 'Filters' }).click()
     const form = page.getByRole('form', { name: 'Filter versions' })
     await form.getByLabel('Saved by').fill('mira')
@@ -197,7 +197,7 @@ test.describe('History: filters and undo options', () => {
   })
 
   test('undo: several versions, a message and no-commit; a stopped undo can continue or skip', async ({ page }) => {
-    await boot(page, '/history', 'History')
+    await boot(page, '/history', 'Versions')
     await page.getByTestId('commit-detail').getByRole('button', { name: 'Undo this version' }).click()
     await page.getByRole('menuitem', { name: /Undo this version/ }).click()
     const dlg = page.getByRole('dialog')
@@ -214,7 +214,7 @@ test.describe('History: filters and undo options', () => {
   })
 
   test('a revert that stops on clashes offers continue, skip and abandon', async ({ page }) => {
-    await boot(page, '/history', 'History', { repo_revert: { action: 'revert', status: 'conflict', commits: [], conflicts: ['a.psd'] }, repo_revert_control: fixture('revert_ok') })
+    await boot(page, '/history', 'Versions', { repo_revert: { action: 'revert', status: 'conflict', commits: [], conflicts: ['a.psd'] }, repo_revert_control: fixture('revert_ok') })
     await page.getByTestId('commit-detail').getByRole('button', { name: 'Undo this version' }).click()
     await page.getByRole('menuitem', { name: /Undo this version/ }).click()
     await page.getByRole('dialog').getByRole('button', { name: /Undo this version/ }).click()
@@ -240,7 +240,7 @@ test.describe('Advanced: options', () => {
   const tab = (page: Page, name: string | RegExp) => page.getByRole('tab', { name }).click()
 
   test('rebase: branch and keep-empty; copy: no-commit and note the source', async ({ page }) => {
-    await boot(page, '/advanced', 'Advanced', { rebase_start: fixture('rebase_done'), pick_start: fixture('pick_done') })
+    await boot(page, '/advanced', 'Advanced tools', { rebase_start: fixture('rebase_done'), pick_start: fixture('pick_done') })
     const rb = page.locator('[data-panel="rebase"]')
     await more(rb)
     await rb.getByLabel('Branch to rebase').click()
@@ -264,7 +264,7 @@ test.describe('Advanced: options', () => {
   })
 
   test('bisect: restarting a running one asks first; mark another version; move the branch asks first', async ({ page }) => {
-    await boot(page, '/advanced', 'Advanced', { bisect_start: fixture('bisect_testing'), bisect_mark: fixture('bisect_testing2'), bisect_reset: fixture('bisect_reset') })
+    await boot(page, '/advanced', 'Advanced tools', { bisect_start: fixture('bisect_testing'), bisect_mark: fixture('bisect_testing2'), bisect_reset: fixture('bisect_reset') })
     await tab(page, /Find the break/)
     const bp = page.locator('[data-panel="bisect"]')
     await more(bp)
@@ -293,7 +293,7 @@ test.describe('Advanced: options', () => {
 
   test('undo log: every ref; trimming and forgetting are confirmed and name what is lost', async ({ page }) => {
     const all = { refs: [{ reference: 'main', entries: fixture<{ entries: unknown[] }>('reflog').entries.slice(0, 1) }] }
-    await boot(page, '/advanced', 'Advanced', { reflog_all: all, reflog_expire: { action: 'expire', changed: true, expired: 4, refs: ['main'] }, reflog_delete: { action: 'delete', changed: true, expired: 0, refs: ['HEAD'] } })
+    await boot(page, '/advanced', 'Advanced tools', { reflog_all: all, reflog_expire: { action: 'expire', changed: true, expired: 4, refs: ['main'] }, reflog_delete: { action: 'delete', changed: true, expired: 0, refs: ['HEAD'] } })
     await tab(page, /Undo log/)
     const rp = page.locator('[data-panel="reflog"]')
     await rp.getByLabel('Look at').click()

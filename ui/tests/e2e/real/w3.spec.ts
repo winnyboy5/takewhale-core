@@ -136,7 +136,7 @@ test('s. Advanced rebase: a conflict-free branch is replayed on main', async () 
   cli(st.repo, 'branch', 'switch', 'topic/rb')
   await refresh()
 
-  await goFresh('advanced', 'Advanced')
+  await goFresh('advanced', 'Advanced tools')
   await page.getByLabel('Rebase onto').click()
   await page.getByRole('option', { name: 'main', exact: true }).click()
   await page.getByRole('button', { name: 'Start rebase…' }).click()
@@ -162,7 +162,7 @@ test('t. Advanced cherry-pick: copy a version from another branch', async () => 
   cli(st.repo, 'branch', 'switch', 'topic/cp')
   commit('cp.txt', 'cherry\n', 'Cherry me')
   await refresh()
-  await goFresh('advanced', 'Advanced')
+  await goFresh('advanced', 'Advanced tools')
   await page.getByRole('tab', { name: 'Cherry-pick' }).click()
   await page.getByLabel('Copy this version').click()
   await expect(page.getByRole('option', { name: /Cherry me/ })).toBeVisible()
@@ -187,7 +187,7 @@ test('u. Advanced bisect: mark good/bad down to the known first bad version, the
   body.forEach((b, i) => commit('bisect.txt', `${b} ${i + 1}\n`, `bis-${i + 1}`))
   await refresh()
 
-  await goFresh('advanced', 'Advanced')
+  await goFresh('advanced', 'Advanced tools')
   await page.getByRole('tab', { name: 'Bisect' }).click()
   await page.getByLabel('A version that was working').click()
   await page.getByRole('option', { name: /bis-1$/ }).click()
@@ -220,7 +220,7 @@ test('u. Advanced bisect: mark good/bad down to the known first bad version, the
 
 test('v. Advanced reflog lists the same entries as the CLI', async () => {
   const log = cliJson(st.repo, 'reflog', '-n', '100')
-  await goFresh('advanced', 'Advanced')
+  await goFresh('advanced', 'Advanced tools')
   await page.getByRole('tab', { name: 'Reflog' }).click()
   const rows = page.getByRole('list', { name: 'Reflog, newest first' }).getByRole('listitem')
   await expect(rows).toHaveCount(log.entries.length)
@@ -257,7 +257,7 @@ test('w. Security: unlock prompt, wrong then right passphrase, Lock, push with t
   await dlg.getByRole('button', { name: 'Unlock' }).click()
   await expect(dlg).toBeHidden()
   await expect(page.getByTestId('repo-switcher')).toContainText('locked-film')
-  await go('history', 'History')
+  await go('history', 'Versions')
   const rows =page.getByRole('listbox', { name: 'Versions, newest first' }).getByRole('option')
   await expect(rows.first()).toContainText('Encrypted initial')
   await expect(page.getByTestId('unlocked-chip')).toBeVisible()
@@ -283,7 +283,7 @@ test('w. Security: unlock prompt, wrong then right passphrase, Lock, push with t
   // Lock forgets it: the next action asks again.
   await page.getByRole('button', { name: "Lock this repository's encryption" }).click()
   await expect(page.getByTestId('unlocked-chip')).toHaveCount(0)
-  await goFresh('history', 'History')
+  await goFresh('history', 'Versions')
   await expect(dlg).toBeVisible()
   await shot('24-locked-again')
   await dlg.getByRole('button', { name: 'Cancel' }).click()

@@ -97,7 +97,7 @@ test('d. stage both and commit in the UI; the CLI agrees', async () => {
 })
 
 test('e. History shows the new commit on top with graph and changed files', async () => {
-  await go('history', 'History')
+  await go('history', 'Versions')
   const rows = page.getByRole('listbox', { name: 'Versions, newest first' }).getByRole('option')
   await expect(rows.first()).toContainText('G4 edit and add')
   await expect(rows.first().locator('svg.graph-cell')).toHaveCount(1)
@@ -172,14 +172,14 @@ test('h. Sync: Send, then Get latest brings in a commit pushed from a second clo
   expect(readFileSync(join(st.repo, 'from-clone.txt'), 'utf8')).toContain('second clone')
   await expect(page.getByRole('button', { name: /^Get latest( \d+)?$/ })).toBeEnabled()
   await shot('09-sync-pulled')
-  await go('history', 'History')
+  await go('history', 'Versions')
   const rows = page.getByRole('listbox', { name: 'Versions, newest first' }).getByRole('option')
   await expect(rows.first()).toContainText('Second clone commit')
   expect(cli(st.repo, 'log', '--oneline', '-n', '1')).toContain('Second clone commit')
 })
 
 test('i. accessibility: no axe violations on Changes, History, Branches, Sync', async () => {
-  for (const [view, heading] of [['changes', 'Changes'], ['history', 'History'], ['branches', 'Branches'], ['sync', 'Sync']] as const) {
+  for (const [view, heading] of [['changes', 'Changes'], ['history', 'Versions'], ['branches', 'Branches'], ['sync', 'Sync']] as const) {
     await go(view, heading)
     await page.waitForTimeout(500)
     await shot(`10-axe-${view}`)

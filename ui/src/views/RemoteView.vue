@@ -71,7 +71,7 @@ const open = (e: { kind: string; path: string }) => void (e.kind === 'dir' ? rb.
   <section class="rv" :aria-busy="rb.loading || undefined">
     <header class="head">
       <div class="ttl">
-        <h2 class="pt sr-only">Remote Browser</h2>
+        <h2 class="pt sr-only">Remote files</h2>
       </div>
       <div class="tools">
         <Select v-model="remoteValue" label="Remote" :options="remoteOptions" :disabled="!sync.remotes.length" />

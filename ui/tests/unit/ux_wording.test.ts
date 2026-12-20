@@ -19,3 +19,34 @@ describe('#195 the sidebar encryption buttons are not read as file locks', () =>
     expect(side).not.toMatch(/>Lock<\/button>|>Unlock…<\/button>/)
   })
 })
+
+describe('#199 each page heading is the label of the tab that opens it', () => {
+  // Every hub section's view, with the label hubs.ts gives its tab.
+  const hubs = src('shell/hubs.ts')
+  const tabs: Array<[string, string]> = [
+    ['BranchesView.vue', 'Branches'],
+    ['HistoryView.vue', 'Versions'],
+    ['CompareView.vue', 'Compare'],
+    ['MergeView.vue', 'Merge'],
+    ['SyncView.vue', 'Sync'],
+    ['LocksView.vue', 'Locks'],
+    ['RemoteView.vue', 'Remote files'],
+    ['ServerView.vue', 'Server'],
+    ['SettingsView.vue', 'General'],
+    ['StorageView.vue', 'Storage'],
+    ['MaintenanceView.vue', 'Maintenance'],
+    ['SecurityView.vue', 'Security'],
+    ['AdvancedView.vue', 'Advanced tools'],
+  ]
+  it.each(tabs)('%s is headed "%s", its tab label', (file, label) => {
+    expect(hubs).toContain(`label: '${label}'`)
+    expect(src(`views/${file}`)).toContain(`<h2 class="pt sr-only">${label}</h2>`)
+  })
+  it('Tags and Stash show only their own heading inside the hubs', () => {
+    const ts = src('views/TagsStashView.vue')
+    // The joint heading belongs to the standalone page only.
+    expect(ts).toContain(`<h2 v-if="!props.only" class="pt">Tags &amp; Stash</h2>`)
+    expect(ts).toMatch(/<h2 id="tags-h"[^>]*>Tags<\/h2>/)
+    expect(ts).toMatch(/<h2 id="stash-h"[^>]*>Stash<\/h2>/)
+  })
+})

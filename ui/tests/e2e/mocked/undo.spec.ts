@@ -29,7 +29,7 @@ async function boot(page: Page, route: string, heading: string, commands: Record
 
 /** History with the second version selected, so the undo target differs from HEAD. */
 async function history(page: Page, commands: Record<string, unknown> = {}, scripts: Record<string, unknown[]> = {}) {
-  await boot(page, '/history', 'History', commands, scripts)
+  await boot(page, '/history', 'Versions', commands, scripts)
   await expect(page.getByRole('option')).toHaveCount(11)
   await page.getByRole('option').nth(1).click()
   await expect(undoMenu(page)).toBeEnabled()

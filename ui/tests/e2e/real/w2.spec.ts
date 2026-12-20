@@ -148,7 +148,7 @@ test('m. Undo: move the branch back one version via the menu, then return', asyn
   const before = head()
   const oid = before.split(/\s+/)[0]!
   expect(before).toContain('Second clone commit')
-  await go('history', 'History')
+  await go('history', 'Versions')
   const rows = page.getByRole('listbox', { name: 'Versions, newest first' }).getByRole('option')
   await rows.nth(1).click()
   const detail = page.getByTestId('commit-detail')
@@ -189,7 +189,7 @@ test('n. Merge: conflicting branch, keep mine, finish; log shows the merge and f
   cli(st.repo, 'commit', '-m', 'Mine edit')
   await refresh()
 
-  await go('merge', 'Merge & conflicts')
+  await go('merge', 'Merge')
   await page.getByRole('button', { name: 'Start a merge' }).first().click()
   const dlg = page.getByRole('dialog', { name: 'Start a merge' })
   await dlg.getByLabel('Merge this branch').click()
@@ -227,7 +227,7 @@ test('o. Remote Browser: list, open a folder, preview an image, download; bytes 
   cli(st.repo, 'commit', '-m', 'Add frame.png')
   cli(st.repo, 'push', 'origin', 'main')
 
-  await go('remote', 'Remote Browser')
+  await go('remote', 'Remote files')
   const entry = (p: string) => page.locator(`[data-entry="${p}"]`)
   await expect(entry('art')).toBeVisible()
   await expect(entry('README.md')).toBeVisible()

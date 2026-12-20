@@ -12,7 +12,7 @@ async function boot(page: Page, commands: Record<string, unknown> = {}, scripts:
     storage: REPO,
   })
   await page.goto('/#/merge', { waitUntil: 'domcontentloaded' })
-  await expect(page.getByRole('heading', { name: 'Merge & conflicts', level: 2 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Merge', level: 2 })).toBeVisible()
 }
 
 /** Open the dialog and start merging feature/grade (the first other branch). */
