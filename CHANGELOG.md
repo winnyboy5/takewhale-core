@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [v0.9.0-rc.1] - unreleased (release candidate)
 ### Added
 - **User-wide author identity (#128).** `takewhale config set|get|list|unset --global`
   stores `author.name` and `author.email` in `~/.takewhaleconfig` (a single TOML file; home is `HOME`,

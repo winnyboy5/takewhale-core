@@ -18,15 +18,15 @@ curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/insta
 
 ```powershell
 # Windows (PowerShell)
-Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
+Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
 Expand-Archive takewhale.zip -DestinationPath "$env:LOCALAPPDATA\Takewhale\bin"
 ```
 
 ### Docker
 
 ```bash
-docker pull ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1
-docker run --rm ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1 takewhale --version
+docker pull ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
+docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 takewhale --version
 ```
 
 ### From Pre-built Binaries
@@ -35,11 +35,11 @@ Download the latest release for your platform from [GitHub Releases](https://git
 
 | Platform | Archive |
 |----------|---------|
-| Linux x86_64 | `takewhale-0.8.0-rc.1-x86_64-linux.tar.gz` |
-| Linux ARM64 | `takewhale-0.8.0-rc.1-aarch64-linux.tar.gz` |
-| macOS Intel | `takewhale-0.8.0-rc.1-x86_64-macos.tar.gz` |
-| macOS Apple Silicon | `takewhale-0.8.0-rc.1-aarch64-macos.tar.gz` |
-| Windows x86_64 | `takewhale-0.8.0-rc.1-x86_64-windows.zip` |
+| Linux x86_64 | `takewhale-0.9.0-rc.1-x86_64-linux.tar.gz` |
+| Linux ARM64 | `takewhale-0.9.0-rc.1-aarch64-linux.tar.gz` |
+| macOS Intel | `takewhale-0.9.0-rc.1-x86_64-macos.tar.gz` |
+| macOS Apple Silicon | `takewhale-0.9.0-rc.1-aarch64-macos.tar.gz` |
+| Windows x86_64 | `takewhale-0.9.0-rc.1-x86_64-windows.zip` |
 
 ### From Source
 

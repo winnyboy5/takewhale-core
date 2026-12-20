@@ -5,7 +5,7 @@ on Git internals, but a purpose-built VCS with chunk-level deduplication,
 BLAKE3-addressed objects, and pluggable storage backends (local filesystem,
 AWS S3, Azure Blob, GCS, MinIO). It ships two binaries: `takewhale` (the
 client) and `takewhale-server` (an optional HTTP(S) server for push/pull
-collaboration). Current release: **0.8.0-rc.1**.
+collaboration). Current release: **0.9.0-rc.1**.
 
 ## Which track am I?
 
@@ -40,11 +40,11 @@ both the `takewhale` client and the `takewhale-server` binary, plus a
 
 | Platform | Archive |
 |----------|---------|
-| Linux x86_64 | `takewhale-0.8.0-rc.1-x86_64-linux.tar.gz` |
-| Linux ARM64 | `takewhale-0.8.0-rc.1-aarch64-linux.tar.gz` |
-| macOS Intel | `takewhale-0.8.0-rc.1-x86_64-macos.tar.gz` |
-| macOS Apple Silicon | `takewhale-0.8.0-rc.1-aarch64-macos.tar.gz` |
-| Windows x86_64 | `takewhale-0.8.0-rc.1-x86_64-windows.zip` |
+| Linux x86_64 | `takewhale-0.9.0-rc.1-x86_64-linux.tar.gz` |
+| Linux ARM64 | `takewhale-0.9.0-rc.1-aarch64-linux.tar.gz` |
+| macOS Intel | `takewhale-0.9.0-rc.1-x86_64-macos.tar.gz` |
+| macOS Apple Silicon | `takewhale-0.9.0-rc.1-aarch64-macos.tar.gz` |
+| Windows x86_64 | `takewhale-0.9.0-rc.1-x86_64-windows.zip` |
 
 Download from [GitHub Releases](https://github.com/winnyboy5/takewhale-core/releases).
 
@@ -58,13 +58,13 @@ download the archive and copy `takewhale-server` out of it.
 
 **Linux x86_64 — manual:**
 ```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-linux.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz \
   | tar xz -C /usr/local/bin
 ```
 
 **Windows x86_64 (PowerShell):**
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
+Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
 Expand-Archive takewhale.zip -DestinationPath "$env:LOCALAPPDATA\Takewhale\bin"
 # Add to PATH:
 [Environment]::SetEnvironmentVariable("Path", "$env:Path;$env:LOCALAPPDATA\Takewhale\bin", "User")
@@ -89,13 +89,13 @@ the image). The `ENTRYPOINT` is `takewhale` (the CLI, default `CMD ["--help"]`)
 — to run the server instead, override the entrypoint:
 
 ```bash
-docker pull ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1
-docker run --rm ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1 takewhale --version
+docker pull ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
+docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 takewhale --version
 
 # Run the server (override entrypoint), mounting a host dir for repo data:
 docker run --rm -p 3000:3000 -v $(pwd)/repos:/data \
   --entrypoint takewhale-server \
-  ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1 --data-dir /data
+  ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 --data-dir /data
 ```
 
 ### 2. Minimal server

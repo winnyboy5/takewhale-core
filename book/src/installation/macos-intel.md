@@ -15,7 +15,7 @@ curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/insta
 
 ```bash
 # Download latest Intel binary
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-macos.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-macos.tar.gz \
   | sudo tar xz -C /usr/local/bin
 
 # Verify
@@ -155,7 +155,7 @@ curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/insta
 ### Manual Update
 
 ```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-macos.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-macos.tar.gz \
   | sudo tar xz -C /usr/local/bin
 ```
 

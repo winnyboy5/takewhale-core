@@ -17,29 +17,29 @@ The script installs only the `takewhale` client. For `takewhale-server`, downloa
 ### Linux (x86_64) — manual
 
 ```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-linux.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz \
   | tar xz -C /usr/local/bin
 ```
 
 ### macOS (Apple Silicon) — manual
 
 ```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-aarch64-macos.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-aarch64-macos.tar.gz \
   | tar xz -C /usr/local/bin
 ```
 
 ### Windows (x86_64 — PowerShell)
 
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
+Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
 Expand-Archive takewhale.zip -DestinationPath "$env:LOCALAPPDATA\Takewhale\bin"
 ```
 
 ### Docker
 
 ```bash
-docker pull ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1
-docker run --rm ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1 takewhale --version
+docker pull ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
+docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 takewhale --version
 ```
 
 ### All Release Archives
@@ -88,7 +88,7 @@ After installation, verify Takewhale-Core is working:
 # Check version
 takewhale --version
 
-# Should output: takewhale 0.8.0-rc.1
+# Should output: takewhale 0.9.0-rc.1
 
 # Verify a repository's integrity (run inside a repo)
 takewhale fsck --full
@@ -173,5 +173,5 @@ Remove-Item "$env:LOCALAPPDATA\Takewhale" -Recurse -Force
 
 ### Docker
 ```bash
-docker rmi ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1
+docker rmi ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
 ```

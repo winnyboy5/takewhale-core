@@ -129,7 +129,7 @@ Uploads and downloads bypass the server entirely when the backend supports signi
 
 ## Desktop App (preview)
 
-Prefer a window to a terminal? The Takewhale desktop app (targets v0.8.0, release candidate) works on the same repositories as the CLI and runs the bundled `takewhale` program for every action. It has four main areas plus Settings:
+Prefer a window to a terminal? The Takewhale desktop app (targets v0.9.0, release candidate) works on the same repositories as the CLI and runs the bundled `takewhale` program for every action. It has four main areas plus Settings:
 
 - **Files**: browse the whole working folder, tick **Include** on the changes you want, and **Save version**.
 - **History**: versions as a graph with thumbnails of the changed files, compare, and tags.
@@ -156,19 +156,19 @@ curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/insta
 
 **Linux x86_64 — manual:**
 ```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-linux.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz \
   | tar xz -C /usr/local/bin
 ```
 
 **macOS Apple Silicon — manual:**
 ```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-aarch64-macos.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-aarch64-macos.tar.gz \
   | tar xz -C /usr/local/bin
 ```
 
 **Windows x86_64 (PowerShell):**
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
+Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
 Expand-Archive takewhale.zip -DestinationPath "$env:LOCALAPPDATA\Takewhale\bin"
 # Add to PATH:
 [Environment]::SetEnvironmentVariable("Path", "$env:Path;$env:LOCALAPPDATA\Takewhale\bin", "User")
@@ -177,8 +177,8 @@ Expand-Archive takewhale.zip -DestinationPath "$env:LOCALAPPDATA\Takewhale\bin"
 #### Docker
 
 ```bash
-docker pull ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1
-docker run --rm ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1 takewhale --version
+docker pull ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
+docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 takewhale --version
 ```
 
 #### From Source
@@ -198,11 +198,11 @@ cargo build --release
 
 | Platform | Archive |
 |----------|---------|
-| Linux x86_64 | `takewhale-0.8.0-rc.1-x86_64-linux.tar.gz` |
-| Linux ARM64 | `takewhale-0.8.0-rc.1-aarch64-linux.tar.gz` |
-| macOS Intel | `takewhale-0.8.0-rc.1-x86_64-macos.tar.gz` |
-| macOS Apple Silicon | `takewhale-0.8.0-rc.1-aarch64-macos.tar.gz` |
-| Windows x86_64 | `takewhale-0.8.0-rc.1-x86_64-windows.zip` |
+| Linux x86_64 | `takewhale-0.9.0-rc.1-x86_64-linux.tar.gz` |
+| Linux ARM64 | `takewhale-0.9.0-rc.1-aarch64-linux.tar.gz` |
+| macOS Intel | `takewhale-0.9.0-rc.1-x86_64-macos.tar.gz` |
+| macOS Apple Silicon | `takewhale-0.9.0-rc.1-aarch64-macos.tar.gz` |
+| Windows x86_64 | `takewhale-0.9.0-rc.1-x86_64-windows.zip` |
 
 Each archive includes `takewhale` (CLI) and `takewhale-server` binaries, plus a `.sha256` checksum file.
 

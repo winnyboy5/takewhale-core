@@ -7,7 +7,7 @@ Takewhale-Core provides native Windows binaries for x64 systems (Windows 10/11).
 Download and extract the release ZIP:
 
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
+Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
 Expand-Archive takewhale.zip -DestinationPath "$env:LOCALAPPDATA\Takewhale\bin"
 ```
 
@@ -23,7 +23,7 @@ Then add `%LOCALAPPDATA%\Takewhale\bin` to your `PATH`.
 
 ### Direct Download
 
-1. Download the latest ZIP from [GitHub Releases](https://github.com/winnyboy5/takewhale-core/releases): `takewhale-0.8.0-rc.1-x86_64-windows.zip`
+1. Download the latest ZIP from [GitHub Releases](https://github.com/winnyboy5/takewhale-core/releases): `takewhale-0.9.0-rc.1-x86_64-windows.zip`
 2. Extract the archive
 3. Move `takewhale.exe` and `takewhale-server.exe` to a directory on your PATH
 
@@ -31,7 +31,7 @@ Then add `%LOCALAPPDATA%\Takewhale\bin` to your `PATH`.
 
 ```powershell
 # Download ZIP archive
-Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-x86_64-windows.zip" -OutFile "takewhale.zip"
+Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-windows.zip" -OutFile "takewhale.zip"
 
 # Extract (contains takewhale.exe + takewhale-server.exe)
 $dest = "$env:LOCALAPPDATA\Takewhale\bin"

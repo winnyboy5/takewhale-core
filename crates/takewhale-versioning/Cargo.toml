@@ -59,7 +59,7 @@ winapi-util = "0.1"
 [dev-dependencies]
 # DC-7: `keyed_odb_seals` needs `EncryptionKey` and `envelope::is_sealed` to
 # prove a plain-constructor ObjectDatabase seals once the process is keyed.
-takewhale-security = { version = "0.8.0-rc.1", path = "../takewhale-security", default-features = false }
+takewhale-security = { version = "0.9.0-rc.1", path = "../takewhale-security", default-features = false }
 proptest.workspace = true
 criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
 uuid = { version = "1.11", features = ["v4"] }

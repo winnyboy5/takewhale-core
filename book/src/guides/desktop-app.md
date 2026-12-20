@@ -1,6 +1,6 @@
 # Desktop App
 
-> **Preview** (targets v0.8.0, release candidate). The desktop app is a window around the `takewhale` command line. Everything it does, you can also do with the CLI, and it works on the same repositories.
+> **Preview** (targets v0.9.0, release candidate). The desktop app is a window around the `takewhale` command line. Everything it does, you can also do with the CLI, and it works on the same repositories.
 
 The app runs one `takewhale` command for each action, so results match the CLI exactly. Nothing is sent anywhere except to the remotes and servers you set up yourself.
 

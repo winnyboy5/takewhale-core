@@ -96,7 +96,7 @@ After the workflow completes:
   ```
 - [ ] Test Docker image:
   ```bash
-  docker run --rm ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1 --version
+  docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 --version
   ```
 
 ### 6. Post-Release Tasks
@@ -117,8 +117,8 @@ GitHub release. Run the workflow manually (`workflow_dispatch`) to build the
 bundles as artifacts without publishing.
 
 ```bash
-git tag -a desktop-v0.8.0 -m "Takewhale Desktop 0.8.0"
-git push origin desktop-v0.8.0
+git tag -a desktop-v0.9.0 -m "Takewhale Desktop 0.9.0"
+git push origin desktop-v0.9.0
 ```
 
 The bundles are not code-signed yet (no certificate); signing is deferred. Say

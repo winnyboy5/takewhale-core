@@ -627,7 +627,7 @@ GCS resolves Application Default Credentials from the environment.
 ```yaml
 services:
   takewhale:
-    image: ghcr.io/winnyboy5/takewhale-core:0.8.0-rc.1
+    image: ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
     entrypoint: takewhale-server
     ports:
       - "3000:3000"

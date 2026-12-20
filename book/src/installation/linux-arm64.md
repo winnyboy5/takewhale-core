@@ -20,8 +20,8 @@ The script auto-detects ARM64 architecture and downloads the correct binary from
 sudo apt update && sudo apt upgrade
 
 # Install Takewhale
-wget https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-aarch64-linux.tar.gz
-tar -xzf takewhale-0.8.0-rc.1-aarch64-linux.tar.gz
+wget https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-aarch64-linux.tar.gz
+tar -xzf takewhale-0.9.0-rc.1-aarch64-linux.tar.gz
 sudo mv takewhale /usr/local/bin/
 sudo chmod +x /usr/local/bin/takewhale
 
@@ -49,10 +49,10 @@ download_concurrency = 4
 
 ```bash
 # Download ARM64 build
-wget https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-aarch64-linux.tar.gz
+wget https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-aarch64-linux.tar.gz
 
 # Install
-tar -xzf takewhale-0.8.0-rc.1-aarch64-linux.tar.gz
+tar -xzf takewhale-0.9.0-rc.1-aarch64-linux.tar.gz
 sudo mv takewhale /usr/local/bin/
 sudo chmod +x /usr/local/bin/takewhale
 ```
@@ -92,10 +92,10 @@ curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/insta
 
 ```bash
 # Download ARM64 binary
-wget https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-aarch64-linux.tar.gz
+wget https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-aarch64-linux.tar.gz
 
 # Extract and install
-tar -xzf takewhale-0.8.0-rc.1-aarch64-linux.tar.gz
+tar -xzf takewhale-0.9.0-rc.1-aarch64-linux.tar.gz
 sudo mv takewhale /usr/local/bin/
 sudo chmod +x /usr/local/bin/takewhale
 

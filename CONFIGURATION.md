@@ -1,6 +1,6 @@
 # Takewhale Configuration Reference
 
-Complete reference for configuring the Takewhale **client** (`.takewhale/config.toml`) and the Takewhale **server** (`takewhale-server.toml`), plus the operational environment variables that sit on top of both. Version: 0.8.0-rc.1.
+Complete reference for configuring the Takewhale **client** (`.takewhale/config.toml`) and the Takewhale **server** (`takewhale-server.toml`), plus the operational environment variables that sit on top of both. Version: 0.9.0-rc.1.
 
 All facts below were verified directly against the source (`crates/takewhale-config/src/schema.rs`, `crates/takewhale-server/src/config.rs`, `crates/takewhale-server/src/main.rs`, `crates/takewhale-cli/src/repo.rs`, and related read-sites) rather than assumed. Where a setting is defined but not actually wired to any runtime behavior, that is called out explicitly rather than left implied.
 

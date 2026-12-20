@@ -22,7 +22,7 @@ The script detects Apple Silicon and fetches the native ARM64 build.
 
 ```bash
 # Download latest ARM64 binary
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-aarch64-macos.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-aarch64-macos.tar.gz \
   | sudo tar xz -C /usr/local/bin
 
 # Verify native ARM64
@@ -220,7 +220,7 @@ Apple Silicon performance vs Intel:
 ### Manual Update
 
 ```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.8.0-rc.1/takewhale-0.8.0-rc.1-aarch64-macos.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-aarch64-macos.tar.gz \
   | sudo tar xz -C /usr/local/bin
 ```
 
