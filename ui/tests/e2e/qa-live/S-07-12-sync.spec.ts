@@ -279,19 +279,21 @@ test('S-11 Locks', async () => {
   const page = rec.page!
   const { a, b } = await pair(rec, 'S-11', 'locks')
   a.put('art/photo.jpeg', { from: P1 }); await a.save('photo'); await a.cli('push', 'origin', 'main'); await b.cli('pull', 'origin', 'main')
-  const dlg = page.getByRole('dialog')
   const table = () => page.locator('tr[data-lock]').allInnerTexts().then((t) => t.map((r) => flat(r).replace(/\t+/g, ' | ')))
   const cliLocks = async () => { const r = await a.cli('lock', 'list', '--machine'); return flat(r.stdout + r.stderr).slice(0, 500) }
   await rec.step('Open Team > Locks', () => open(page, a.repo, 'team/locks'))
   rec.check(/Nothing is locked/.test(await page.locator('#app').innerText()), 'empty state: "Nothing is locked"', await alerts(page))
-  await rec.step('Lock a file: art/banner.ai', async () => { await page.getByRole('button', { name: 'Lock a file' }).first().click(); await page.waitForTimeout(500); rec.note(`lock dialog: ${await dialogText(page)}`); await dlg.getByLabel('File path').fill('art/banner.ai'); await page.waitForTimeout(300); await dlg.getByRole('button', { name: 'Lock file' }).click(); await page.waitForTimeout(2500) })
+  // #206: no typed-path form and no free-text "Lock as": the file is locked from its Details panel, as the saved author on a no-sign-in server
+  await a.cli('config', 'set', 'author.name', 'ana')
+  await rec.step('Lock art/banner.ai from Files > Details', async () => {
+    await go(page, 'files/all'); await page.waitForTimeout(1500)
+    await page.getByRole('searchbox', { name: 'Find a file' }).fill('banner.ai'); await page.waitForTimeout(600)
+    await page.getByRole('tree', { name: 'All files' }).getByRole('treeitem', { name: /banner\.ai/ }).first().click(); await page.waitForTimeout(800)
+    await page.getByTestId('inspector').getByTestId('lock-state').getByRole('button', { name: 'Lock this file' }).click(); await page.waitForTimeout(2500)
+    await go(page, 'team/locks'); await page.waitForTimeout(2000)
+  })
   let rows = await table()
   rec.note(`rows: ${JSON.stringify(rows)} | alerts ${await alerts(page)} | cli: ${await cliLocks()}`)
-  if (!rows.length) {
-    await rec.step('The server has no sign-in: set "Lock as" to ana', async () => { if (!(await dlg.isVisible().catch(() => false))) { await page.getByRole('button', { name: 'Lock a file' }).first().click(); await page.waitForTimeout(500); await dlg.getByLabel('File path').fill('art/banner.ai') } const more = page.getByTestId('lock-more'); await more.locator('summary, button').first().click(); await page.waitForTimeout(300); await more.getByLabel('Lock as').fill('ana'); await dlg.getByRole('button', { name: 'Lock file' }).click(); await page.waitForTimeout(2500) })
-    rows = await table()
-    rec.note(`rows after "Lock as": ${JSON.stringify(rows)} | alerts ${await alerts(page)}`)
-  }
   rec.check(rows.length === 1 && rows[0]!.includes('art/banner.ai'), 'the lock is listed', JSON.stringify(rows))
   rec.check(/You/.test(rows[0] ?? ''), 'my own lock carries the "You" chip', rows[0])
   const other = await b.loud('lock', 'create', 'art/photo.jpeg', '--owner', 'ben')
@@ -324,13 +326,7 @@ test('S-11 Locks', async () => {
   rec.check(!rows.some((r) => r.includes('photo.jpeg')), 'Ben\'s lock is gone after a confirmed force unlock (no-sign-in server: anyone may)')
   await rec.step('Unlock my own lock', async () => { await page.locator('tr[data-lock="art/banner.ai"]').getByRole('button', { name: 'Unlock' }).click(); await page.waitForTimeout(2500) })
   rec.check((await table()).length === 0, 'my lock is released')
-  await rec.step('Lock a path that does not exist, and a path outside the project', async () => {
-    for (const p of ['art/no-such-file.psd', '../outside.txt', 'C:\\Windows\\win.ini', '']) { await page.getByRole('button', { name: 'Lock a file' }).first().click().catch(() => {}); await page.waitForTimeout(400); await dlg.getByLabel('File path').fill(p); await page.waitForTimeout(350); const btn = dlg.getByRole('button', { name: 'Lock file' }); const off = await btn.isDisabled(); if (!off) { await btn.click(); await page.waitForTimeout(2000) } rec.note(`lock "${p}": submit ${off ? 'off' : 'pressed'} | ${(await dialogText(page)).slice(0, 200)} | ${await alerts(page)} | rows ${JSON.stringify(await table())}`); await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'Dismiss' }).click().catch(() => {}); await page.waitForTimeout(300) }
-  })
-  const bad = await table()
-  rec.check(!bad.some((r) => /outside|win\.ini/.test(r)), 'a path outside the project cannot be locked', JSON.stringify(bad))
-  rec.note(`a missing path ${bad.some((r) => r.includes('no-such-file')) ? 'CAN be locked (reserving a name before the file exists)' : 'cannot be locked'}`)
-  for (const r of bad) { const p = r.split(' | ')[0]!.trim(); await a.cli('lock', 'unlock', p, '--force') }
+  rec.check(!(await page.getByRole('button', { name: 'Lock a file' }).count()), 'Locks has no typed-path lock form (#206)')
   const p2 = await a.loud('push', 'origin', 'main')
   rec.check(p2.code === 0, 'with the lock gone the push goes through', flat(p2.stdout + p2.stderr).slice(-200))
   await intCheck(rec, a.repo)

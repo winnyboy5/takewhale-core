@@ -236,11 +236,11 @@ test.describe('Welcome: init and clone options', () => {
   })
 })
 
-test.describe('Locks: remote and owner', () => {
+test.describe('Locks: remote', () => {
   for (const theme of THEMES) {
-    test(`remote picker and "lock as" reach the commands (${theme})`, async ({ page }) => {
+    test(`remote picker reaches the lock list (${theme})`, async ({ page }) => {
       await mockIpc(page, {
-        commands: healthy({ lock_list: fixture('locks'), remote_list: TWO, lock_create: { lock_id: 'l-9', path: 'a.wav', owner: 'ana', created_at: 1793000000 } }),
+        commands: healthy({ lock_list: fixture('locks'), remote_list: TWO }),
         storage: { ...REPO, 'tw.theme': JSON.stringify(theme) },
       })
       await page.goto('/#/locks')
@@ -248,15 +248,7 @@ test.describe('Locks: remote and owner', () => {
       await page.getByRole('combobox', { name: 'Remote' }).click()
       await page.getByRole('option', { name: 'backup' }).click()
       await expect.poll(async () => (await last(page, 'lock_list')).remote).toBe('backup')
-      await page.getByRole('button', { name: 'Lock a file' }).click()
-      const dlg = page.getByRole('dialog', { name: 'Lock a file' })
-      await dlg.getByLabel('File path').fill('audio/a.wav')
-      await dlg.getByText('More options').click()
-      await dlg.getByLabel('Lock as').fill('ana')
       await expectNoAxeViolations(page)
-      await dlg.getByRole('button', { name: 'Lock file' }).click()
-      await expect.poll(async () => (await ipcCalls(page, 'lock_create')).length).toBe(1)
-      expect(await last(page, 'lock_create')).toMatchObject({ path: 'audio/a.wav', owner: 'ana', remote: 'backup' })
     })
   }
 

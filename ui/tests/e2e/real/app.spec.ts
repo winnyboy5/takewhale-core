@@ -128,12 +128,13 @@ test('f. Branches: create feature/g4, switch to it and back', async () => {
   expect(cli(st.repo, 'branch', 'list')).toMatch(/^\*\s+main/m)
 })
 
-test('g. Locks: lock the binary in the UI, see it listed, unlock; CLI agrees', async () => {
+test('g. Locks: lock the binary from its Details panel, see it listed, unlock; CLI agrees', async () => {
+  // #206: there is no typed-path lock form; a file is locked from the file itself
+  await go('files/all', 'All files')
+  await page.getByRole('searchbox', { name: 'Find a file' }).fill('hero.bin')
+  await page.getByRole('tree', { name: 'All files' }).getByRole('treeitem', { name: /hero\.bin/ }).first().click()
+  await page.getByTestId('inspector').getByTestId('lock-state').getByRole('button', { name: 'Lock this file' }).click()
   await go('locks', 'Locks')
-  await page.getByRole('button', { name: 'Lock a file' }).first().click()
-  const dlg = page.getByRole('dialog', { name: 'Lock a file' })
-  await dlg.getByLabel('File path').fill('art/hero.bin')
-  await dlg.getByRole('button', { name: 'Lock file' }).click()
   const row = page.locator('[data-lock="art/hero.bin"]')
   await expect(row).toBeVisible()
   expect(cli(st.repo, 'lock', 'list')).toContain('art/hero.bin')

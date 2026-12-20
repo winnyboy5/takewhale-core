@@ -84,3 +84,16 @@ describe('#198 one word for each idea: include/exclude, repository', () => {
     expect(shown(src(f)).filter((t) => /\bprojects?\b/i.test(t))).toEqual([])
   })
 })
+
+describe('#206 locking is one click from the file, with the saved name', () => {
+  const view = src('views/LocksView.vue')
+  it('the Locks page has no typed-path form and no free-text "Lock as"', () => {
+    expect(view).not.toContain('label="File path"')
+    expect(view).not.toContain('Lock as')
+    expect(view).not.toContain('--owner')
+    expect(view).not.toMatch(/>\s*Lock a file\s*</)
+  })
+  it('the inspector locks the selected file without asking for a name', () => {
+    expect(src('shell/inspector/InspectorLock.vue')).toContain('@click="locks.lock(file.path)">Lock this file</Button>')
+  })
+})

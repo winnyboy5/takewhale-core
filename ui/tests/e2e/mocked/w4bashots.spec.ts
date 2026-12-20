@@ -60,12 +60,6 @@ for (const { w, h } of SIZES) {
       await page.getByRole('dialog').getByText('More options').click()
       await shot(page, 'welcome-init', theme, w)
     })
-    test(name('locks-lock'), async ({ page }) => {
-      await go(page, '/#/locks')
-      await page.getByRole('button', { name: 'Lock a file' }).click()
-      await page.getByRole('dialog').getByText('More options').click()
-      await shot(page, 'locks-lock', theme, w)
-    })
     test(name('changes-options'), async ({ page }) => {
       await go(page, '/#/changes')
       await page.getByTestId('stage-more').getByText('Include options').click()

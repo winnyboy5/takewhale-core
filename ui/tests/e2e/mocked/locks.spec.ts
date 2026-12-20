@@ -37,8 +37,9 @@ test.describe('Locks: states', () => {
     await boot(page, { lock_list: { locks: [] } })
     await expect(page.getByText('Nothing is locked')).toBeVisible()
     await expectNoAxeViolations(page)
-    await page.getByRole('main').getByRole('button', { name: 'Lock a file' }).last().click()
-    await expect(page.getByRole('dialog', { name: 'Lock a file' })).toBeVisible()
+    // #206: locking happens from the file itself, so the empty state points there instead of offering a typed path
+    await expect(page.getByRole('main')).toContainText('select it in Files and choose Lock this file')
+    await expect(page.getByRole('button', { name: 'Lock a file' })).toHaveCount(0)
   })
 
   test('error: code + message and Retry', async ({ page }) => {
@@ -103,36 +104,6 @@ test.describe('Locks: filter and actions', () => {
     await row(page, 'char/rig.fbx').getByRole('button', { name: 'Force unlock…' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Force unlock' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'lock_unlock')).map((c) => c.args)).toEqual([{ repo: '/repos/hero-film', lockId: 'l-2', force: true, remote: null }])
-  })
-
-  test('lock a file: path rules, duplicate check, then the lock is requested', async ({ page }) => {
-    await boot(page)
-    await page.getByRole('button', { name: 'Lock a file' }).click()
-    const dlg = page.getByRole('dialog', { name: 'Lock a file' })
-    const path = dlg.getByLabel('File path')
-    const go = dlg.getByRole('button', { name: 'Lock file' })
-    await expect(go).toBeDisabled()
-    await path.fill('/etc/passwd')
-    await expect(dlg).toContainText('Use a path inside the project')
-    await path.fill('art/hero.psd')
-    await expect(dlg).toContainText('This file is already locked')
-    await expectNoAxeViolations(page)
-    await path.fill('audio\\vo_take3.wav')
-    await expect(go).toBeEnabled()
-    await go.click()
-    await expect.poll(async () => (await ipcCalls(page, 'lock_create')).map((c) => c.args.path)).toEqual(['audio/vo_take3.wav'])
-    await expect(dlg).toHaveCount(0)
-  })
-
-  test('a refused lock shows the server message and the table stays usable', async ({ page }) => {
-    await boot(page, {}, {}, { lock_create: [{ reject: { code: 'error', message: 'Already locked by Dev Rao.' } }] })
-    await page.getByRole('button', { name: 'Lock a file' }).click()
-    await page.getByRole('dialog').getByLabel('File path').fill('audio/vo_take3.wav')
-    await page.getByRole('dialog').getByRole('button', { name: 'Lock file' }).click()
-    // the refusal shows inside the open dialog (a modal hides the page behind it from assistive tech)
-    await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Already locked by Dev Rao.')
-    await page.keyboard.press('Escape')
-    await expect(row(page, 'art/hero.psd')).toBeVisible()
   })
 
   test('buttons are keyboard reachable with a visible focus ring', async ({ page }) => {
