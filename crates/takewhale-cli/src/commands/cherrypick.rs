@@ -191,9 +191,6 @@ impl CherryPickCmd {
     }
 
     async fn start_cherrypick(&self, repo_root: &PathBuf) -> Result<Outcome> {
-        // #186: the runner is each new commit's committer; refuse before
-        // anything is written when no identity is configured.
-        crate::author::committer_now(repo_root, "cherry-pick").await?;
         // X1: a stop after the first version cannot be continued or skipped
         // without mixing the versions, so refuse before anything is written.
         if self.no_commit && self.commits.len() > 1 {
@@ -269,6 +266,9 @@ impl CherryPickCmd {
             .ensure_clean("cherry-pick")?;
             listed.push(oid);
         }
+        // #186: the runner is each new commit's committer; refuse before
+        // anything is written when no identity is configured.
+        crate::author::committer_now(repo_root, "cherry-pick").await?;
         // The state file stores full ids: a branch name or short id would not
         // parse in `--continue`.
         let resolved: Vec<String> = listed[1..].iter().map(|o| o.to_hex()).collect();
@@ -739,13 +739,13 @@ impl CherryPickCmd {
     }
 
     async fn continue_cherrypick(&self, repo_root: &PathBuf) -> Result<Outcome> {
-        // #186: the runner is each new commit's committer; refuse before
-        // anything is written when no identity is configured.
-        crate::author::committer_now(repo_root, "cherry-pick").await?;
         let state_path = repo_root.join(".takewhale/CHERRY_PICK_STATE");
         if !state_path.exists() {
             anyhow::bail!("No cherry-pick in progress");
         }
+        // #186: the runner is each new commit's committer; refuse before
+        // anything is written when no identity is configured.
+        crate::author::committer_now(repo_root, "cherry-pick").await?;
 
         // Load state
         // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- repo-internal constant path
