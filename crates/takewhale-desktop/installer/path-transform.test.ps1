@@ -26,6 +26,18 @@ $guard = $Matches[1].Replace('$$', '$')
 function Guard($dir) { powershell -NoProfile -Command "`$d='$dir'; $guard; exit 0"; $LASTEXITCODE }
 Check 'guard refuses a semicolon dir' (Guard 'C:\a;b\Takewhale') 2
 Check 'guard allows a normal dir'     (Guard 'C:\Program Files\Takewhale') 0
+# #189: the shadow check finds another takewhale.exe on the system PATH, skips the install dir.
+if ($nsh -notmatch '(?m)^!define TW_PS_SHADOW "(.*)"\s*$') { throw 'TW_PS_SHADOW not found' }
+$shadow = $Matches[1].Replace('$$', '$')
+function Shadow($s, $d) { Invoke-Expression $shadow; $f }
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ("tw-shadow-" + [guid]::NewGuid())
+$old = Join-Path $tmp 'old'; $mine = Join-Path $tmp 'Takewhale'; $empty = Join-Path $tmp 'empty'
+New-Item -ItemType Directory -Force $old, $mine, $empty | Out-Null
+New-Item -ItemType File (Join-Path $old 'takewhale.exe'), (Join-Path $mine 'takewhale.exe') | Out-Null
+Check 'shadow finds the older copy'   (Shadow "$empty;$old\;$mine" $mine) $old
+Check 'shadow skips the install dir'  (Shadow "$($mine.ToUpper())\;$empty" $mine) ''
+Check 'shadow on an empty PATH'       (Shadow '' $mine) ''
+Remove-Item -Recurse -Force $tmp
 # The NSIS hook must call the system powershell by full path, never a bare name.
 Check 'hook uses $SYSDIR powershell' ([bool]($nsh -match '"\$SYSDIR\\WindowsPowerShell\\v1\.0\\powershell\.exe"')) $true
 Check 'hook has no bare powershell.exe' ([bool]($nsh -match '(?m)^[^;]*[^\\]powershell\.exe -NoProfile')) $false
