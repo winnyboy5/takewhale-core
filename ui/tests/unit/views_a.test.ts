@@ -157,7 +157,7 @@ describe('changes options', () => {
     expect(api.add).toHaveBeenCalledWith('/repos/hero', ['.'], expect.objectContaining({ force: true, dryRun: false }), expect.any(Function), expect.any(String))
     c.addOpts.dryRun = true
     await c.stageAll()
-    expect(c.preview).toContain('3 files would be staged')
+    expect(c.preview).toContain('3 files would be included')
   })
 
   it('save options reach commit; a message file replaces the message; preview keeps the message', async () => {

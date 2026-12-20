@@ -335,7 +335,7 @@ function go(kind: TransferKind) {
             v-model="token"
             type="password"
             label="Access token"
-            hint="Optional. Saved in your system keychain, not in this project’s files. Other projects on the same server use it too, and removing this remote keeps it." flag="--token-stdin"
+            hint="Optional. Saved in your system keychain, not in this repository’s files. Other repositories on the same server use it too, and removing this remote keeps it." flag="--token-stdin"
             mono
           />
         </MoreOptions>
@@ -397,7 +397,7 @@ function go(kind: TransferKind) {
     <AlertDialog
       v-model:open="removeOpen"
       :title="`Remove ${removing ?? ''}?`"
-      description="This project forgets the address. The saved sign-in for that server is kept; use Sign out in Security to remove it. Nothing is deleted on the server and your versions stay here."
+      description="This repository forgets the address. The saved sign-in for that server is kept; use Sign out in Security to remove it. Nothing is deleted on the server and your versions stay here."
       confirm-label="Remove remote"
       destructive
       @confirm="removing && sync.removeRemote(removing)"

@@ -178,7 +178,7 @@ const sourceText = (s: string | null) => s ?? 'No key available on this machine'
               <dt>Server</dt><dd class="mono">{{ a.server }}</dd>
               <dt>Credential</dt><dd>{{ a.credential_tier }}</dd>
             </dl>
-            <ul v-if="a.identity.grants.length" class="grants" aria-label="Projects you can reach">
+            <ul v-if="a.identity.grants.length" class="grants" aria-label="Repositories you can reach">
               <li v-for="g in a.identity.grants" :key="g.repo"><span class="mono">{{ g.repo }}</span> <span class="chip">{{ g.level }}</span></li>
             </ul>
             <div class="btns">
@@ -218,7 +218,7 @@ const sourceText = (s: string | null) => s ?? 'No key available on this machine'
             <!-- key init refuses once the repository holds objects; staging stores them. -->
             <template v-if="repo.status?.branch.has_commits || repo.status?.staged.length">
               <p class="muted">Files in this repository are stored as they are.</p>
-              <p class="muted">Encryption must be turned on before the first version is saved. Make a new project to use it.</p>
+              <p class="muted">Encryption must be turned on before the first version is saved. Make a new repository to use it.</p>
             </template>
             <template v-else>
               <p class="muted">Files in this repository are stored as they are. Turn on encryption before you save the first version.</p>
@@ -229,7 +229,7 @@ const sourceText = (s: string | null) => s ?? 'No key available on this machine'
       </section>
     </div>
 
-    <Dialog v-model:open="loginOpen" title="Sign in" description="Sign in to a Takewhale server to share this project.">
+    <Dialog v-model:open="loginOpen" title="Sign in" description="Sign in to a Takewhale server to share this repository.">
       <form id="login-form" class="form" autocomplete="off" @submit.prevent="login">
         <TextField v-model="server" label="Server address (optional)" placeholder="https://takewhale.studio.example" hint="Leave empty to use this repository's remote" :error="serverError" />
         <TextField v-model="username" label="Username or email" />

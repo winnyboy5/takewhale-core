@@ -282,7 +282,7 @@ test.describe('Changes: staging, saving and unstaging options', () => {
   for (const theme of THEMES) {
     test(`staging options reach add (${theme})`, async ({ page }) => {
       await changes(page, theme)
-      await page.getByTestId('stage-more').getByText('Staging options').click()
+      await page.getByTestId('stage-more').getByText('Include options').click()
       for (const n of ['Include removed files', 'Only files already tracked', 'Leave removed files out', 'Include files the ignore list skips']) await check(page, n).click()
       await expectNoAxeViolations(page)
       await page.getByRole('button', { name: 'Include all', exact: true }).click()
@@ -293,10 +293,10 @@ test.describe('Changes: staging, saving and unstaging options', () => {
 
   test('a staging preview says what would happen and changes nothing', async ({ page }) => {
     await changes(page)
-    await page.getByTestId('stage-more').getByText('Staging options').click()
+    await page.getByTestId('stage-more').getByText('Include options').click()
     await check(page, 'Preview only').click()
     await page.getByRole('button', { name: 'Include all', exact: true }).click()
-    await expect(page.getByTestId('preview-note')).toContainText('3 files would be staged')
+    await expect(page.getByTestId('preview-note')).toContainText('3 files would be included')
     expect(((await last(page, 'repo_add')).opts as { dryRun: boolean }).dryRun).toBe(true)
   })
 
@@ -305,8 +305,8 @@ test.describe('Changes: staging, saving and unstaging options', () => {
       await changes(page, theme)
       await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Grade pass')
       await page.getByTestId('commit-more').getByText('More options').click()
-      await check(page, 'Stage every changed tracked file first').click()
-      await page.getByLabel('Also stage these files').fill('art/a.psd\nart/b.psd')
+      await check(page, 'Include every changed tracked file first').click()
+      await page.getByLabel('Also include these files').fill('art/a.psd\nart/b.psd')
       await page.getByLabel('Author').fill('Ana Ruiz <ana@studio.example>')
       await page.getByLabel('Date').fill('2026-01-15T10:30:00Z')
       for (const n of ['Allow a version with no changes', 'Add a Signed-off-by line']) await check(page, n).click()

@@ -135,7 +135,7 @@ test('B-07 Stash: every option, with one large file', async () => {
   await rec.step('Options… then "Also restore what was staged", Apply and remove', async () => {
     await page.getByRole('button', { name: 'Options for stash 0' }).click(); await page.waitForTimeout(600)
     rec.note(`options dialog: ${await dialogText(page)}`)
-    await page.getByRole('dialog').getByText('Also restore what was staged for saving').click(); await page.waitForTimeout(300)
+    await page.getByRole('dialog').getByText('Also restore what was included for saving').click(); await page.waitForTimeout(300)
     await rec.shot('index ticked')
     await page.getByRole('dialog').getByRole('button', { name: 'Apply and remove' }).click(); await page.waitForTimeout(4000)
   })

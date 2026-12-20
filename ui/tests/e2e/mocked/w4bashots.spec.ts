@@ -68,7 +68,7 @@ for (const { w, h } of SIZES) {
     })
     test(name('changes-options'), async ({ page }) => {
       await go(page, '/#/changes')
-      await page.getByTestId('stage-more').getByText('Staging options').click()
+      await page.getByTestId('stage-more').getByText('Include options').click()
       await page.getByTestId('commit-more').getByText('More options').click()
       await shot(page, 'changes-options', theme, w)
     })
@@ -149,7 +149,7 @@ for (const { w, h } of SIZES) {
     test(name('compare-staged'), async ({ page }) => {
       await go(page, '/#/compare')
       await page.getByLabel('To').click()
-      await page.getByRole('option', { name: 'Ready to save (staged)' }).click()
+      await page.getByRole('option', { name: 'Ready to save (included)' }).click()
       await page.getByRole('list', { name: 'Changed files' }).getByRole('button').first().click()
       await shot(page, 'compare-staged', theme, w)
     })

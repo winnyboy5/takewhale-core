@@ -37,9 +37,9 @@ const hint = computed(() =>
     />
     <MoreOptions data-testid="commit-more">
       <TextField v-model="changes.commitForm.messageFile" label="Take the description from a file" hint="Full path of a text file. The box above is then not needed." flag="--file" mono />
-      <OptionCheck v-model="changes.commitForm.all" label="Stage every changed tracked file first" flag="--all" />
+      <OptionCheck v-model="changes.commitForm.all" label="Include every changed tracked file first" flag="--all" />
       <label class="inc">
-        <span>Also stage these files</span>
+        <span>Also include these files</span>
         <textarea v-model="changes.commitForm.include" rows="2" placeholder="e.g. art/hero.psd" aria-describedby="inc-hint" class="mono"></textarea>
         <span id="inc-hint" class="hint">One path per line. <code class="mono flag">--include</code></span>
       </label>

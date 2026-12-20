@@ -74,7 +74,7 @@ const STATE = {
       <template v-else-if="server.isNew">
         <EmptyState
           title="Run a server on this computer"
-          description="Share projects with your team from here. Takewhale sets up a private server and its first admin account. Only this computer can reach it until you say otherwise."
+          description="Share repositories with your team from here. Takewhale sets up a private server and its first admin account. Only this computer can reach it until you say otherwise."
         >
           <template #icon><Server :size="28" aria-hidden="true" /></template>
           <Button variant="primary" :disabled="server.atLimit" @click="emit('new')"

@@ -58,7 +58,7 @@ const remotePick = computed({
 const lockError = computed(() => {
   const p = lockPath.value.trim()
   if (!p) return undefined
-  if (p.startsWith('/') || p.startsWith('-') || p.split('/').includes('..')) return 'Use a path inside the project, like art/hero.psd'
+  if (p.startsWith('/') || p.startsWith('-') || p.split('/').includes('..')) return 'Use a path inside the repository, like art/hero.psd'
   return locks.byPath.has(p) ? 'This file is already locked' : undefined
 })
 function openLock() {
@@ -150,7 +150,7 @@ function askForce(l: LockReport) {
 
     <Dialog v-model:open="lockOpen" title="Lock a file" description="Others can still look at the file, but they cannot save changes to it until you unlock it.">
       <form id="lock-file" class="form" @submit.prevent="lockFile">
-        <TextField v-model="lockPath" label="File path" placeholder="e.g. art/hero.psd" :error="lockError" hint="Relative to the project folder" mono />
+        <TextField v-model="lockPath" label="File path" placeholder="e.g. art/hero.psd" :error="lockError" hint="Relative to the repository folder" mono />
         <MoreOptions data-testid="lock-more">
           <TextField v-model="lockOwner" label="Lock as" hint="A name for no-sign-in servers; signed-in servers use your account." flag="--owner" mono />
         </MoreOptions>
@@ -165,7 +165,7 @@ function askForce(l: LockReport) {
     <AlertDialog
       v-model:open="forceOpen"
       :title="`Force unlock ${forcing?.path ?? ''}?`"
-      :description="`${forcing?.owner ?? 'Someone'} locked this file ${forcing ? timeAgo(forcing.created_at * 1000) : ''}. If you take the lock away, they may be editing it right now and can lose changes they have not saved, or overwrite yours. This needs permission to manage the project.`"
+      :description="`${forcing?.owner ?? 'Someone'} locked this file ${forcing ? timeAgo(forcing.created_at * 1000) : ''}. If you take the lock away, they may be editing it right now and can lose changes they have not saved, or overwrite yours. This needs permission to manage the repository.`"
       confirm-label="Force unlock"
       destructive
       @confirm="forcing && locks.unlock(forcing, true)"

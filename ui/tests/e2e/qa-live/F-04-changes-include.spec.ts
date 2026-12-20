@@ -119,7 +119,7 @@ test('F-04 Changes: Include and Exclude', async () => {
   rec.check(s.staged.length === 0, 'CLI: nothing staged after Exclude all', `${s.staged.length}`)
 
   // --- Preview only (--dry-run)
-  await rec.step('Staging options: Preview only, then Include all', async () => {
+  await rec.step('Include options: Preview only, then Include all', async () => {
     await page.getByTestId('stage-more').locator('summary').click()
     await page.getByTestId('stage-more').getByText('Preview only').click()
     await page.getByRole('button', { name: 'Include all', exact: true }).click()

@@ -202,9 +202,9 @@ export const useChangesStore = defineStore('changes', () => {
             if (addOpts.dryRun) dry += r.added + r.modified + r.deleted
           }
         },
-        () => (addOpts.dryRun ? `Preview: ${dry} files would be staged` : label.replace(/^Staging/, 'Staged')),
+        () => (addOpts.dryRun ? `Preview: ${plural(dry, 'file')} would be included` : label.replace(/^Including/, 'Included')),
       )
-      if (addOpts.dryRun) preview.value = `Preview only: ${dry} ${dry === 1 ? 'file' : 'files'} would be staged. Nothing changed.`
+      if (addOpts.dryRun) preview.value = `Preview only: ${dry} ${dry === 1 ? 'file' : 'files'} would be included. Nothing changed.`
       else clearSelection()
     } catch (e) {
       const err = toApiError(e)
@@ -226,13 +226,13 @@ export const useChangesStore = defineStore('changes', () => {
   function toggleInclude(path: string) {
     const n = nodeOf(path)
     if (!n) return
-    if (includeAction(tickOf(n)) === 'unstage') return unstagePaths([path], `Unstaging ${plural(n.count, 'file')}`)
-    return stagePaths([path], `Staging ${plural(n.count - n.included, 'file')}`)
+    if (includeAction(tickOf(n)) === 'unstage') return unstagePaths([path], `Excluding ${plural(n.count, 'file')}`)
+    return stagePaths([path], `Including ${plural(n.count - n.included, 'file')}`)
   }
 
   /** Include (stage) or exclude (unstage) known paths, e.g. a file picked in the explorer. */
   function setIncluded(paths: string[], on: boolean) {
-    return on ? stagePaths(paths, `Staging ${plural(paths.length, 'file')}`) : unstagePaths(paths, `Unstaging ${plural(paths.length, 'item')}`)
+    return on ? stagePaths(paths, `Including ${plural(paths.length, 'file')}`) : unstagePaths(paths, `Excluding ${plural(paths.length, 'item')}`)
   }
 
   /** Selected rows (a folder stays one path; the CLI takes everything under it). */
@@ -242,17 +242,17 @@ export const useChangesStore = defineStore('changes', () => {
   function includeSelected() {
     const paths = selectedPaths()
     const n = paths.reduce((t, p) => t + (nodeOf(p)?.count ?? 1) - (nodeOf(p)?.included ?? 0), 0)
-    return stagePaths(paths, `Staging ${plural(n, 'file')}`)
+    return stagePaths(paths, `Including ${plural(n, 'file')}`)
   }
 
   function excludeSelected() {
     const paths = selectedPaths()
-    return unstagePaths(paths, `Unstaging ${plural(paths.length, 'item')}`)
+    return unstagePaths(paths, `Excluding ${plural(paths.length, 'item')}`)
   }
 
   /** Include everything that is not yet included. */
   function stageAll() {
-    return stagePaths(['.'], `Staging ${plural(counts.value.unstaged, 'file')}`)
+    return stagePaths(['.'], `Including ${plural(counts.value.unstaged, 'file')}`)
   }
 
   /** Something to save: staged files, or an option that stages or allows an empty version. Never while an operation is stopped: it has its own way to finish. */
@@ -325,7 +325,7 @@ export const useChangesStore = defineStore('changes', () => {
     error.value = null
     preview.value = null
     try {
-      await ops.track({ kind: 'other', label, bannered: true, retry: () => void unstagePaths(paths, label) }, () => api.unstage(root, paths), () => label.replace(/^Unstaging/, 'Unstaged'))
+      await ops.track({ kind: 'other', label, bannered: true, retry: () => void unstagePaths(paths, label) }, () => api.unstage(root, paths), () => label.replace(/^Excluding/, 'Excluded'))
       clearSelection()
     } catch (e) {
       error.value = toApiError(e)
@@ -335,7 +335,7 @@ export const useChangesStore = defineStore('changes', () => {
     }
   }
 
-  const unstageAll = () => unstagePaths(['.'], `Unstaging ${plural(counts.value.staged, 'file')}`)
+  const unstageAll = () => unstagePaths(['.'], `Excluding ${plural(counts.value.staged, 'file')}`)
 
   return {
     stopped,

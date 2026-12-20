@@ -65,7 +65,7 @@ watch(hardOpen, (o) => o && (understood.value = false))
 const resetText = computed(() =>
   p.value?.kind === 'reset' && p.value.mode === 'soft'
     ? 'The branch moves back and later versions leave it. Their changes stay ready to save, and your files are not touched.'
-    : 'The branch moves back and later versions leave it. Their changes stay in your files, not yet staged. Nothing is deleted.',
+    : 'The branch moves back and later versions leave it. Their changes stay in your files, not yet included. Nothing is deleted.',
 )
 // Revert options live here and are written into the pending action the confirm click reads.
 const revertMessage = ref('')
@@ -149,7 +149,7 @@ const bar = computed(() => (undo.running ? primaryBar(undo.running) : undefined)
     <AlertDialog
       v-model:open="restoreOpen"
       :title="`Restore ${p?.kind === 'restore' ? p.path : ''}?`"
-      :description="`Your copy of this file is replaced with the one from ${rev}, and any staged change to it is dropped. Unsaved changes to this file are lost.`"
+      :description="`Your copy of this file is replaced with the one from ${rev}, and any included change to it is dropped. Unsaved changes to this file are lost.`"
       confirm-label="Restore file"
       destructive
       @confirm="undo.confirm()"
@@ -187,7 +187,7 @@ const bar = computed(() => (undo.running ? primaryBar(undo.running) : undefined)
         </li>
         <li v-if="kept" data-testid="discard-kept">{{ kept }} new {{ kept === 1 ? 'file' : 'files' }} you have not included {{ kept === 1 ? 'is' : 'are' }} kept as {{ kept === 1 ? 'it is' : 'they are' }}.</li>
         <li v-if="changedFiles.length" data-testid="discard-changed">These go back to how they were: {{ names(changedFiles) }}.</li>
-        <li v-if="pRev !== 'HEAD'">Versions after it leave this branch. They stay in the project until it is cleaned up.</li>
+        <li v-if="pRev !== 'HEAD'">Versions after it leave this branch. They stay in the repository until it is cleaned up.</li>
       </ul>
       <Checkbox v-model="understood" label="I understand my unsaved work will be lost" />
       <template #footer>

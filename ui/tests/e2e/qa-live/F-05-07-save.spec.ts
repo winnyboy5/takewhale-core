@@ -207,12 +207,12 @@ test('F-05 Save a version: guards, shortcut and every option', async () => {
   // --- commit --all
   writeFileSync(join(repo, 'notes.txt'), 'grade notes v4\n')
   await page.waitForTimeout(3200)
-  await rec.step('Nothing included. Tick "Stage every changed tracked file first"', async () => {
+  await rec.step('Nothing included. Tick "Include every changed tracked file first"', async () => {
     await changesPage(page)
     await openMore(page)
     await dock(page).getByLabel('Take the description from a file').fill('')
     await msg(page).fill('Notes v4 with --all')
-    await dock(page).getByRole('checkbox', { name: 'Stage every changed tracked file first' }).click()
+    await dock(page).getByRole('checkbox', { name: 'Include every changed tracked file first' }).click()
     await page.waitForTimeout(300)
     rec.note(`include count ${await count(page)}, Save disabled ${await save(page).isDisabled()}`)
     if (!(await save(page).isDisabled())) await save(page).click()
@@ -229,7 +229,7 @@ test('F-05 Save a version: guards, shortcut and every option', async () => {
     rec.note(`save dock visible with no changes: ${visible}`)
     if (!visible) return
     await openMore(page)
-    const all = dock(page).getByRole('checkbox', { name: 'Stage every changed tracked file first' })
+    const all = dock(page).getByRole('checkbox', { name: 'Include every changed tracked file first' })
     if (await all.isChecked()) await all.click()
     await dock(page).getByRole('checkbox', { name: 'Allow a version with no changes' }).click()
     await msg(page).fill('Milestone marker')

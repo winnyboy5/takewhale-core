@@ -37,7 +37,7 @@ test.describe('Security: states', () => {
     await boot(page)
     await expect(account(page)).toContainText('Signed in as mira')
     await expect(account(page)).toContainText('mira@studio.example')
-    await expect(account(page).getByRole('list', { name: 'Projects you can reach' })).toContainText('trailer-cut')
+    await expect(account(page).getByRole('list', { name: 'Repositories you can reach' })).toContainText('trailer-cut')
     await expect(enc(page)).toContainText('This repository is encrypted.')
     await expect(enc(page)).toContainText('OS keychain')
     await expect(enc(page)).toContainText('Set up')

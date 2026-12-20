@@ -61,7 +61,7 @@ test.fixme('BUG-038: Cancel staging leaves the repository clean and a second Inc
   for (let i = 0; i < 6; i++) writeFileSync(join(repo, `big${i}.bin`), Buffer.alloc(150_000_000, i + 1))
   await openRecent(page, repo, 'bug038-film')
   await page.getByRole('button', { name: 'Include all', exact: true }).click()
-  await page.getByRole('button', { name: 'Cancel staging' }).click()
+  await page.getByRole('button', { name: 'Stop including' }).click()
   await expect(page.getByTestId('preview-note')).toContainText('Stopped')
   expect(tw(c.st, repo, ['fsck'])).toContain('PERFECT')
   await page.getByRole('button', { name: 'Include all', exact: true }).click()

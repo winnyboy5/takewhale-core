@@ -60,7 +60,7 @@ const MODES = [
         <template v-if="changes.counts.total">{{ changes.counts.total }} {{ changes.counts.total === 1 ? 'change' : 'changes' }} since the last saved version</template>
       </p>
       <div class="tools">
-        <Button v-if="changes.adding?.cancel" size="sm" variant="danger" @click="ops.cancel(changes.adding.id)">Cancel staging</Button>
+        <Button v-if="changes.adding?.cancel" size="sm" variant="danger" @click="ops.cancel(changes.adding.id)">Stop including</Button>
         <SegmentedControl v-model="changes.mode" label="Folder view" :options="MODES" />
         <DropdownMenu :items="MORE" @select="undo.ask({ kind: 'reset', mode: 'hard', rev: 'HEAD' })">
           <IconButton label="More actions" variant="secondary" :disabled="busy || undo.busy || !changes.counts.total"><Ellipsis :size="18" /></IconButton>
@@ -129,12 +129,12 @@ const MODES = [
         @check="(p) => changes.toggleInclude(p)"
       />
       <!-- Outside the clipped list, so opening it never squeezes the file list. -->
-      <MoreOptions label="Staging options" data-testid="stage-more" class="opts">
-        <OptionCheck v-model="changes.addOpts.all" label="Include removed files" hint="Stage deletions together with new and changed files." flag="--all" />
+      <MoreOptions label="Include options" data-testid="stage-more" class="opts">
+        <OptionCheck v-model="changes.addOpts.all" label="Include removed files" hint="Include deletions together with new and changed files." flag="--all" />
         <OptionCheck v-model="changes.addOpts.update" label="Only files already tracked" hint="New files are left out." flag="--update" />
         <OptionCheck v-model="changes.addOpts.ignoreRemoval" label="Leave removed files out" flag="--ignore-removal" />
         <OptionCheck v-model="changes.addOpts.force" label="Include files the ignore list skips" flag="--force" />
-        <OptionCheck v-model="changes.addOpts.dryRun" label="Preview only" hint="Show what would be staged; nothing is." flag="--dry-run" />
+        <OptionCheck v-model="changes.addOpts.dryRun" label="Preview only" hint="Show what would be included; nothing is." flag="--dry-run" />
       </MoreOptions>
     </template>
 

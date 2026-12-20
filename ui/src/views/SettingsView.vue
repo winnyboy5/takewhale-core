@@ -230,7 +230,7 @@ const leaveGo = () => {
 
       <section class="card wide" aria-labelledby="sp-h" data-testid="sparse">
         <h2 id="sp-h">Keep only some files on disk</h2>
-        <p class="muted">For a big project, choose folders (one per line) to keep here. Everything else stays in the project and comes back when you add it.</p>
+        <p class="muted">For a big repository, choose folders (one per line) to keep here. Everything else stays in the repository and comes back when you add it.</p>
         <p v-if="rs.sparse" class="state">{{ rs.sparse.enabled ? `On, ${rs.sparse.mode === 'pattern' ? 'by pattern' : 'by folder'}` : 'Off: every file is on disk' }}</p>
         <Textarea v-model="patterns" label="Folders or patterns" :rows="5" :error="sparseError" hint="One per line, like art/ or video/shots/" />
         <Checkbox v-model="patternMode" label="Treat lines as patterns, not folders" />
@@ -248,14 +248,14 @@ const leaveGo = () => {
     <AlertDialog
       v-model:open="applyOpen"
       title="Change which files are on disk?"
-      description="Files outside your choice are removed from this computer's folder, and files inside it are brought back. They stay safe in the project. Unsaved changes to a file that is removed are not kept."
+      description="Files outside your choice are removed from this computer's folder, and files inside it are brought back. They stay safe in the repository. Unsaved changes to a file that is removed are not kept."
       confirm-label="Apply"
       @confirm="rs.applySparse(list, patternMode === true)"
     />
     <AlertDialog
       v-model:open="disableOpen"
       title="Keep every file on disk?"
-      description="Every file in the project is brought back to this computer's folder. For a big project that can take a while and a lot of space."
+      description="Every file in the repository is brought back to this computer's folder. For a big repository that can take a while and a lot of space."
       confirm-label="Bring everything back"
       @confirm="rs.disableSparse()"
     />

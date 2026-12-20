@@ -288,7 +288,7 @@ test.describe('Settings: sparse checkout', () => {
     await boot(page, { sparse_list: fixture('sparse_on'), sparse_disable: fixture('sparse_off') })
     await card(page, 'sparse').getByRole('button', { name: 'Keep every file…' }).click()
     const dlg = page.getByRole('alertdialog')
-    await expect(dlg).toContainText('Every file in the project is brought back')
+    await expect(dlg).toContainText('Every file in the repository is brought back')
     await dlg.getByRole('button', { name: 'Bring everything back' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'sparse_disable')).length).toBe(1)
   })

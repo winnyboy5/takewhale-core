@@ -10,7 +10,7 @@ The sidebar has four main areas and Settings. Each area has a few sections, show
 
 | Area | Sections | Use it to |
 |------|----------|-----------|
-| **Files** | All files, Changes | See every file in your project, choose what to include, and save a version |
+| **Files** | All files, Changes | See every file in your repository, choose what to include, and save a version |
 | **History** | Versions, Compare, Tags | Browse saved versions, compare two of them, name important ones |
 | **Branches** | Branches, Merge, Sync, Stash | Work on parallel lines of work, bring them together, share with your team |
 | **Team** | Locks, Remote files, Server | Lock files while you edit, browse a remote without downloading, run or manage a server |
@@ -80,7 +80,7 @@ Select a file in Files or Versions to see its details panel:
 
 ### Locks
 
-Lock a file before you edit it so nobody else saves changes to it at the same time. The list can show your locks or everyone's. Release your own lock any time. **Force unlock** releases someone else's lock, which can lose their unsaved work, and needs permission to manage the project. Locks need a remote server.
+Lock a file before you edit it so nobody else saves changes to it at the same time. The list can show your locks or everyone's. Release your own lock any time. **Force unlock** releases someone else's lock, which can lose their unsaved work, and needs permission to manage the repository. Locks need a remote server.
 
 ### Remote files
 
@@ -93,7 +93,7 @@ Run and manage a Takewhale server from the app. You can also point it at a serve
 **Run a server on this computer**
 
 1. Open Team, then Server, and choose **New local server…** in the server list.
-2. Give the server a name and pick its folder. The folder is where the server keeps its data. It must be empty or already hold a server, and it must not be inside one of your projects. A folder cannot be listed twice. To use another folder later, remove the server from the list and add the folder with **Add server folder…**.
+2. Give the server a name and pick its folder. The folder is where the server keeps its data. It must be empty or already hold a server, and it must not be inside one of your repositories. A folder cannot be listed twice. To use another folder later, remove the server from the list and add the folder with **Add server folder…**.
 3. Create the first admin account (username, email, password).
 4. Under storage, choose where new repositories keep their files:
    - **This computer's folder** (the default).

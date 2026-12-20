@@ -40,7 +40,7 @@ test.describe('Activity bar and drawer', () => {
   test('a running op shows in the header pill after the anti-flicker delay; finish lists it and toasts success', async ({ page }) => {
     await boot(page, { repo_add: [{ hold: true }, { resolve: null }] })
     await page.getByRole('button', { name: 'Include all', exact: true }).click()
-    await expect(pill(page)).toContainText('Staging 6 files')
+    await expect(pill(page)).toContainText('Including 6 files')
     // Staging can be stopped (BUG-038); saving a version cannot.
     await pill(page).click()
     const drawer = page.getByTestId('activity-drawer')
@@ -49,8 +49,8 @@ test.describe('Activity bar and drawer', () => {
     await expectNoAxeViolations(page)
     await ipcRelease(page)
     await expect(drawer.getByRole('heading', { name: 'Finished' })).toBeVisible()
-    await expect(drawer).toContainText('Staged 6 files')
-    await expect(page.getByText('Staged 6 files').last()).toBeVisible()
+    await expect(drawer).toContainText('Included 6 files')
+    await expect(page.getByText('Included 6 files').last()).toBeVisible()
   })
 
   test('a failed op appears under Failed with code + message and Retry that re-runs it', async ({ page }) => {

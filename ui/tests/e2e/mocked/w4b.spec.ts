@@ -229,7 +229,7 @@ test.describe('Compare: staged changes', () => {
   test('"Ready to save" asks for diff --cached', async ({ page }) => {
     await boot(page, '/compare', 'Compare', { repo_diff: fixture('diff_working') })
     await page.getByLabel('To').click()
-    await page.getByRole('option', { name: 'Ready to save (staged)' }).click()
+    await page.getByRole('option', { name: 'Ready to save (included)' }).click()
     await expect.poll(async () => (await args(page, 'repo_diff')).at(-1)).toMatchObject({ cached: true })
     await expect(page.getByLabel('From')).toContainText('Latest saved version')
     await expectNoAxeViolations(page)

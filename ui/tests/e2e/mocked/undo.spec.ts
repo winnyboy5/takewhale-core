@@ -77,7 +77,7 @@ test.describe('Undo: menu and dialogs', () => {
   test('move back, keep changes in files: mixed reset', async ({ page }) => {
     await history(page)
     await choose(page, 'Move branch back here, keep changes in my files')
-    await expect(page.getByRole('alertdialog')).toContainText('not yet staged')
+    await expect(page.getByRole('alertdialog')).toContainText('not yet included')
     await page.getByRole('alertdialog').getByRole('button', { name: 'Move branch back' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'repo_reset')).map((c) => c.args.mode)).toEqual(['mixed'])
   })

@@ -303,7 +303,7 @@ const when = (iso: string) => (Number.isNaN(Date.parse(iso)) ? '' : timeAgo(Date
         <dt>Set aside</dt><dd>{{ when(restoreInfo.timestamp) }}</dd>
       </dl>
       <div class="opts">
-        <OptionCheck v-model="restoreIndex" label="Also restore what was staged for saving" flag="--index" />
+        <OptionCheck v-model="restoreIndex" label="Also restore what was included for saving" flag="--index" />
         <OptionCheck v-model="restoreForce" label="Overwrite my current changes to these files" flag="--force" danger />
         <p v-if="restoreForce === true" class="warn" role="note">Files you changed since are replaced by the stashed version. Your newer edits to them are lost.</p>
       </div>

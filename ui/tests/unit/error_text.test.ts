@@ -155,10 +155,10 @@ describe('ErrorState actions follow the code and the raw text', () => {
     expect(show('would_overwrite', raw).text).not.toContain('Retry')
     expect(v.text).not.toMatch(/stash/i)
   })
-  it('staged_changes asks to save or unstage, with no Retry', () => {
+  it('staged_changes asks to save or exclude, with no Retry', () => {
     const raw = 'These files have staged changes that are not committed:\n  wip.psd\nPlease commit them.'
     const v = plainError('staged_changes', raw)
-    expect(v.text).toMatch(/unstage/)
+    expect(v.text).toMatch(/exclude them/)
     expect(v.retry).toBe(false)
     expect(v.details).toContain('wip.psd')
   })

@@ -301,7 +301,7 @@ function doDelete() {
 
     <Dialog v-model:open="deleteOpen" :title="`Delete ${deleting ?? ''}?`" :description="deleteAnyway === true ? 'Work that only this branch has will be lost from History. It can only be recovered from the activity log or by its version id.' : 'The branch name is removed. It is only deleted if its work is already part of another branch.'">
       <MoreOptions>
-        <OptionCheck v-model="deleteAnyway" danger label="Delete even if its work is not merged anywhere" flag="-D" hint="Versions that only this branch reaches stay in the project until it is cleaned up, but you will not find them in History." />
+        <OptionCheck v-model="deleteAnyway" danger label="Delete even if its work is not merged anywhere" flag="-D" hint="Versions that only this branch reaches stay in the repository until it is cleaned up, but you will not find them in History." />
       </MoreOptions>
       <template #footer>
         <Button @click="deleteOpen = false">Cancel</Button>
@@ -352,7 +352,7 @@ function doDelete() {
       @confirm="protecting && branches.unprotect(protecting)"
     />
 
-    <Dialog v-model:open="detailOpen" :title="branches.detail ? branches.detail.name : 'Branch details'" description="What the project knows about this branch.">
+    <Dialog v-model:open="detailOpen" :title="branches.detail ? branches.detail.name : 'Branch details'" description="What the repository knows about this branch.">
       <dl v-if="branches.detail" class="kv" data-testid="branch-detail">
         <dt>Latest version</dt><dd class="mono">{{ branches.detail.oid ? shortOid(branches.detail.oid) : 'none yet' }}</dd>
         <dt>Follows</dt><dd class="mono">{{ branches.detail.upstream ?? 'nothing' }}</dd>
