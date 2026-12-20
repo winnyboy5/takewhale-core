@@ -32,6 +32,9 @@ pub(crate) struct CloudPackChunkSource {
     storage: Arc<dyn StorageBackend>,
     compressor: Arc<SmartCompressor>,
     corrupt: Mutex<Vec<(String, PackLoc)>>,
+    /// #185: answer `holds` from the pack index, so reads come here first.
+    /// Only for serving reads: a verify must still see a corrupt local copy.
+    read_first: bool,
 }
 
 impl CloudPackChunkSource {
@@ -47,7 +50,15 @@ impl CloudPackChunkSource {
             storage,
             compressor,
             corrupt: Mutex::new(Vec::new()),
+            read_first: false,
         }
+    }
+
+    /// Have the ODB read chunks this source holds from it first (#185),
+    /// skipping local lookups that would miss. For serving reads only.
+    pub(crate) fn read_first(mut self) -> Self {
+        self.read_first = true;
+        self
     }
 
     /// Pack entries this source read in full and found corrupt, as
@@ -73,6 +84,9 @@ impl CloudPackChunkSource {
 #[async_trait::async_trait]
 impl ChunkSource for CloudPackChunkSource {
     async fn holds(&self, id: &Oid) -> bool {
+        if !self.read_first {
+            return false;
+        }
         let idx = self.state.pack_index.read().await;
         idx.get(&self.repo)
             .is_some_and(|m| m.contains_key(&id.to_hex()))

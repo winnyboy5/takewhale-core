@@ -37,6 +37,8 @@ New-Item -ItemType File (Join-Path $old 'takewhale.exe'), (Join-Path $mine 'take
 Check 'shadow finds the older copy'   (Shadow "$empty;$old\;$mine" $mine) $old
 Check 'shadow skips the install dir'  (Shadow "$($mine.ToUpper())\;$empty" $mine) ''
 Check 'shadow on an empty PATH'       (Shadow '' $mine) ''
+Check 'shadow skips relative entries' (Shadow '.;bin' $mine) ''
+Check 'shadow skips a missing drive'  (Shadow "Q:\nope;$old" $mine) $old
 Remove-Item -Recurse -Force $tmp
 # The NSIS hook must call the system powershell by full path, never a bare name.
 Check 'hook uses $SYSDIR powershell' ([bool]($nsh -match '"\$SYSDIR\\WindowsPowerShell\\v1\.0\\powershell\.exe"')) $true

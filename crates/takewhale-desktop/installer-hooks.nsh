@@ -15,8 +15,10 @@
 ; Pure part, also unit-tested (#189): Windows searches the SYSTEM PATH before the user PATH, so a
 ; takewhale.exe in a system PATH folder runs instead of this install. $s is the system PATH, $d the
 ; install dir; $f becomes the first other folder ($d excluded, case and trailing backslash ignored,
-; %VARS% expanded) that holds takewhale.exe, or stays empty.
-!define TW_PS_SHADOW "$$f='';foreach($$x in ($$s -split ';')){$$e=[Environment]::ExpandEnvironmentVariables($$x).TrimEnd('\');if($$e -and $$e -ne $$d -and (Test-Path -LiteralPath (Join-Path $$e 'takewhale.exe'))){$$f=$$e;break}}"
+; %VARS% expanded) that holds takewhale.exe, or stays empty. Relative and \\server entries are skipped
+; (a relative one would match the installer's own folder; an offline share can stall), and the check
+; uses .NET file calls inside try, so an entry on a missing drive is skipped instead of printing an error.
+!define TW_PS_SHADOW "$$f='';foreach($$x in ($$s -split ';')){try{$$e=[Environment]::ExpandEnvironmentVariables($$x).TrimEnd('\');if($$e -and $$e -ne $$d -and [IO.Path]::IsPathRooted($$e) -and -not $$e.StartsWith('\\') -and [IO.File]::Exists([IO.Path]::Combine($$e,'takewhale.exe'))){$$f=$$e;break}}catch{}}"
 !define TW_PS "$$d=$$env:TW_DIR.TrimEnd('\');${TW_PS_GUARD};$$m=$$env:TW_MODE;$$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$$true);$$p=[string]$$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);$$t=try{$$k.GetValueKind('Path')}catch{[Microsoft.Win32.RegistryValueKind]::ExpandString};${TW_PS_TRANSFORM};$$k.SetValue('Path',$$n,$$t);$$k.Close()"
 
 !macro TW_EDIT_PATH MODE
@@ -58,11 +60,11 @@
   ; #189: warn when an older takewhale.exe on the system PATH would still win in new terminals.
   Push $R8
   Push $R9
-  nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d=$$env:TW_DIR.TrimEnd('\');$$s=[Environment]::GetEnvironmentVariable('Path','Machine');${TW_PS_SHADOW};if($$f){$$f}"`
+  nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d=$$env:TW_DIR.TrimEnd('\');$$s=[Environment]::GetEnvironmentVariable('Path','Machine');${TW_PS_SHADOW};if($$f){$$f;exit 3}"`
   Pop $R8
   Pop $R9
-  StrCmp $R8 0 0 tw_shadow_done
-  StrCmp $R9 "" tw_shadow_done
+  ; Exit 3 means a copy was found; anything else (none, or PowerShell failed) shows nothing.
+  StrCmp $R8 3 0 tw_shadow_done
   MessageBox MB_ICONEXCLAMATION "Another takewhale.exe is on the system PATH, in:$\r$\n$R9$\r$\nWindows looks there before this install, so new terminals will run that copy. Remove it, or take that folder off the system PATH." /SD IDOK
   tw_shadow_done:
   Pop $R9

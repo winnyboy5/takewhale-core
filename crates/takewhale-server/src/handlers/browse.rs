@@ -107,7 +107,8 @@ pub async fn download_file_by_path(
             repo.clone(),
             get_or_init_storage(&state, &repo_path).await?,
             Arc::new(crate::handlers::repo_compressor(&state, &repo_path)?),
-        );
+        )
+        .read_first();
         let (writer, reader) = duplex(64 * 1024);
         let odb_clone = Arc::clone(&odb);
 
