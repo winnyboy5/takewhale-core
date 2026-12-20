@@ -174,7 +174,13 @@ impl PullCmd {
             }
             // #154: fetches from the remote a partial clone came from leave
             // large files there; other remotes send everything.
-            c.with_partial(fetches_partial)
+            let c = c.with_partial(fetches_partial);
+            // #182: record what each such fetch leaves out, for fsck.
+            if fetches_partial {
+                c.with_promised_log(repo_root.clone())
+            } else {
+                c
+            }
         };
         let mut client = build_client(credentials.clone());
 

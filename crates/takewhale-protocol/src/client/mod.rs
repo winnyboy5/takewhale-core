@@ -274,6 +274,9 @@ pub struct ProtocolClient {
     /// #154: commits the remote is known to have beyond the pushed refs' old
     /// values (a partial clone's tracking refs). Set via `with_extra_haves`.
     extra_haves: Vec<Oid>,
+    /// #182: the partial clone whose promised list records the large files
+    /// each filtered fetch leaves out. Set via `with_promised_log`.
+    promised_root: Option<std::path::PathBuf>,
 }
 
 /// OP-2: absolute wall-clock budget for a download (pull / fetch / clone).
@@ -1085,6 +1088,7 @@ impl ProtocolClient {
             rechunk: None,
             partial: false,
             extra_haves: Vec::new(),
+            promised_root: None,
         }
     }
 
@@ -1158,6 +1162,7 @@ impl ProtocolClient {
             rechunk: self.rechunk.clone(),
             partial: self.partial,
             extra_haves: self.extra_haves.clone(),
+            promised_root: self.promised_root.clone(),
         }
     }
 
@@ -1178,6 +1183,13 @@ impl ProtocolClient {
     /// clone). A push then leaves out everything reachable from them, so large
     /// files this clone never downloaded are not read; anything else missing
     /// locally still fails the push.
+    /// #182: after each fetch with the `large` filter, record the files it
+    /// left out in `repo_root`'s promised list, which fsck and verify read.
+    pub fn with_promised_log(mut self, repo_root: impl Into<std::path::PathBuf>) -> Self {
+        self.promised_root = Some(repo_root.into());
+        self
+    }
+
     pub fn with_extra_haves(mut self, haves: Vec<Oid>) -> Self {
         self.extra_haves = haves;
         self

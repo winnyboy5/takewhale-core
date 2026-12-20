@@ -41,7 +41,7 @@ use crate::{
     Commit, FileMode, Index, ObjectType, Oid, Ref, RefDatabase, RefType, Reflog, Tag, Tree,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use takewhale_storage::StorageBackend;
@@ -374,11 +374,11 @@ pub struct FsckChecker {
     repo_root: Option<PathBuf>,
     /// The lazy-refs list, read once per run (see [`Self::lazy_refs`]).
     lazy: std::sync::OnceLock<crate::lazy_refs::LazyRefs>,
-    /// The remote a partial clone came from (#154). An absent file that its
-    /// tracking refs reach is promised by that remote, not missing.
+    /// The remote a partial clone came from (#154). An absent file its
+    /// fetches recorded as left out is promised by that remote, not missing.
     partial_remote: Option<String>,
-    /// Everything those tracking refs reach, built on the first absent file.
-    promised: tokio::sync::OnceCell<HashSet<Oid>>,
+    /// The files those fetches left out (#182), read on the first absent file.
+    promised: std::sync::OnceLock<HashSet<Oid>>,
 }
 
 impl FsckChecker {
@@ -395,7 +395,7 @@ impl FsckChecker {
             repo_root: None,
             lazy: std::sync::OnceLock::new(),
             partial_remote: None,
-            promised: tokio::sync::OnceCell::new(),
+            promised: std::sync::OnceLock::new(),
         }
     }
 
@@ -412,66 +412,19 @@ impl FsckChecker {
         self
     }
 
-    /// #154: in a partial clone, an absent object is promised when the partial
-    /// remote's tracking refs reach it: the remote has it. Anything else absent,
-    /// such as a file of a commit never pushed, is really missing. The walk is
-    /// local metadata only and runs once, on the first absent file.
+    /// #154/#182: in a partial clone, an absent file is promised when a fetch
+    /// from the partial remote recorded it as left out (only large files are).
+    /// Anything else absent, such as a small file or a file of a commit never
+    /// pushed, is really missing. A lookup in a list read once: no history
+    /// walk, so checking one commit costs no more than its own trees.
     async fn is_promised(&self, oid: &Oid) -> anyhow::Result<bool> {
-        let Some(remote) = &self.partial_remote else {
+        let (Some(_), Some(root)) = (&self.partial_remote, &self.repo_root) else {
             return Ok(false);
         };
-        let reach = self
+        let list = self
             .promised
-            .get_or_try_init(|| async {
-                let mut tips = Vec::new();
-                if let Some(refdb) = &self.refdb {
-                    for name in refdb.list(&format!("remotes/{remote}")).await? {
-                        if let Ok(tip) = refdb.resolve(&name).await {
-                            tips.push(tip);
-                        }
-                    }
-                }
-                Ok::<_, anyhow::Error>(self.reach_without_blobs(tips).await)
-            })
-            .await?;
-        Ok(reach.contains(oid))
-    }
-
-    /// Every object `tips` reach, reading only commits and trees: a file's id
-    /// comes from its tree entry, so no file is read (#154). Unreadable
-    /// objects are kept but not expanded.
-    async fn reach_without_blobs(&self, tips: Vec<Oid>) -> HashSet<Oid> {
-        let mut seen: HashSet<Oid> = HashSet::new();
-        let mut queue: VecDeque<(Oid, bool)> = VecDeque::new();
-        for tip in tips {
-            if seen.insert(tip) {
-                queue.push_back((tip, true));
-            }
-        }
-        while let Some((oid, is_commit)) = queue.pop_front() {
-            let Ok(data) = self.odb.read(&oid).await else {
-                continue;
-            };
-            if is_commit {
-                if let Ok(commit) = crate::format::deserialize_exact::<Commit>(&data) {
-                    if seen.insert(commit.tree) {
-                        queue.push_back((commit.tree, false));
-                    }
-                    for parent in commit.parents {
-                        if seen.insert(parent) {
-                            queue.push_back((parent, true));
-                        }
-                    }
-                }
-            } else if let Ok(tree) = crate::format::deserialize_exact::<Tree>(&data) {
-                for entry in tree.entries.values() {
-                    if seen.insert(entry.oid) && entry.mode == FileMode::Directory {
-                        queue.push_back((entry.oid, false));
-                    }
-                }
-            }
-        }
-        seen
+            .get_or_init(|| crate::partial::load_promised(root));
+        Ok(list.contains(oid))
     }
 
     /// Create a new FSCK checker (backward compat, no refdb)
@@ -4149,6 +4102,70 @@ mod tests {
             missing
         );
         assert!(report.has_errors());
+    }
+
+    /// #182: in a partial clone only files a fetch recorded as left out are
+    /// promised; an absent small file is missing. No tracking ref is needed:
+    /// the answer comes from the recorded list, not a walk of the remote's
+    /// history.
+    #[tokio::test]
+    async fn test_fsck_partial_clone_promises_only_recorded_files() {
+        use crate::{Commit, FileMode, ObjectType, Signature, Tree, TreeEntry};
+        use takewhale_storage::LocalBackend;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".takewhale")).unwrap();
+        let storage: Arc<dyn StorageBackend> =
+            Arc::new(LocalBackend::new(tmp.path()).await.unwrap());
+        let odb = ObjectDatabase::with_smart_compression(storage.clone(), 1000);
+        let (large, small) = (Oid::from_bytes([0xAA; 32]), Oid::from_bytes([0xBB; 32]));
+        let mut tree = Tree::new();
+        tree.add_entry(TreeEntry::new(
+            "big.bin".to_string(),
+            FileMode::Regular,
+            large,
+        ));
+        tree.add_entry(TreeEntry::new(
+            "notes.txt".to_string(),
+            FileMode::Regular,
+            small,
+        ));
+        let bytes = crate::format::serialize(&tree).unwrap();
+        let tree_oid = odb.write(ObjectType::Tree, &bytes).await.unwrap();
+        let sig = Signature::now("t".to_string(), "t@e".to_string());
+        let commit_oid = Commit::new(tree_oid, sig.clone(), sig, "msg".to_string())
+            .write(&odb)
+            .await
+            .unwrap();
+        let refdb = RefDatabase::new(tmp.path());
+        refdb
+            .write(&Ref::new_direct("refs/heads/main".to_string(), commit_oid))
+            .await
+            .unwrap();
+        crate::partial::save(
+            tmp.path(),
+            &crate::partial::Partial {
+                remote: "origin".into(),
+                filter: crate::partial::FILTER_LARGE.into(),
+                url: None,
+            },
+        )
+        .unwrap();
+        crate::partial::append_promised(tmp.path(), &[large]).unwrap();
+
+        let report = FsckChecker::new_with_refdb(storage, Some(refdb))
+            .with_repo_root(tmp.path())
+            .check(FsckOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(report.promised_objects, 1, "{:?}", report.issues);
+        let missing: Vec<_> = report
+            .issues
+            .iter()
+            .filter(|i| i.category == IssueCategory::MissingObject)
+            .collect();
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].message.contains(&small.to_hex()), "{missing:?}");
     }
 
     /// BUG-008: a tree that already holds an absolute or `..` path (written

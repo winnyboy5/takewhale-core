@@ -604,11 +604,32 @@ impl ProtocolClient {
         // and then stops sending leaves `next_object()` awaiting forever.
         // Wrapping the inner body covers every await inside it, including that
         // loop, for the cost of one indirection.
-        super::with_pull_deadline(
+        // #182: what to walk afterwards for the files the filter left out.
+        let record = match (&self.promised_root, filter) {
+            (Some(root), Some(crate::FILTER_LARGE)) => Some((
+                root.clone(),
+                want.iter()
+                    .filter_map(|h| Oid::from_hex(h).ok())
+                    .collect::<Vec<_>>(),
+                have.iter()
+                    .filter_map(|h| Oid::from_hex(h).ok())
+                    .collect::<std::collections::HashSet<_>>(),
+            )),
+            _ => None,
+        };
+        let chunked = super::with_pull_deadline(
             "download",
             self.download_pack_streaming_inner(odb, want, have, filter.map(str::to_owned)),
         )
-        .await
+        .await?;
+        if let Some((root, tips, stop)) = record {
+            let left_out = takewhale_versioning::partial::absent_files(odb, &tips, &stop)
+                .await
+                .context("listing the large files this fetch left on the server")?;
+            takewhale_versioning::partial::append_promised(&root, &left_out)
+                .context("recording the large files this fetch left on the server")?;
+        }
+        Ok(chunked)
     }
 
     async fn download_pack_streaming_inner(

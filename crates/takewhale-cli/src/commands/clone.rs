@@ -490,7 +490,11 @@ url = "{}"
                 Err(e) => return Err(e),
             };
             crate::repo::remember_credentials(&clone_config, "origin", &credentials);
-            let client = client.with_partial(self.partial);
+            let mut client = client.with_partial(self.partial);
+            if self.partial {
+                // #182: the clone records the large files it leaves out.
+                client = client.with_promised_log(target_dir.clone());
+            }
             // #154: refuse before any data is written, so nothing is kept.
             // The partial marker stores the URL on one line (#180).
             if self.partial && self.url.contains(char::is_whitespace) {

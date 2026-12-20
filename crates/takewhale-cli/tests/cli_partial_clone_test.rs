@@ -228,6 +228,8 @@ async fn a_tag_outside_the_default_branch_brings_no_large_files() {
         stored < 9 * MIB as u64,
         "the tag's side.bin stays on the server: {stored} bytes stored"
     );
+    // #182: the clone recorded the tag's left-out file as promised.
+    run(&part, &["fsck"]);
 }
 
 #[test]
@@ -341,6 +343,8 @@ async fn fetch_leaves_new_large_files_on_the_server() {
     run(&part, &["fetch", "origin"]);
     let grew = dir_bytes(&part.join(".takewhale")) - before;
     assert!(grew < MIB as u64, "fetch downloaded v4: grew {grew} bytes");
+    // #182: the fetch recorded v4 as promised, so fsck stays healthy.
+    run(&part, &["fsck"]);
     // A pull then downloads only the version it checks out.
     run(&part, &["pull", "origin", "main"]);
     assert_eq!(fs::read(part.join("scene.bin")).unwrap(), v4);
@@ -658,4 +662,37 @@ async fn pushing_after_the_remote_url_changed_is_refused() {
         .assert()
         .failure()
         .stderr(predicates::str::contains("this partial clone came from"));
+}
+
+/// #182: a tracking ref can name a commit the remote no longer has (a
+/// force-push, then gc). Push asks the server and does not count such a
+/// commit as already there, so nothing is left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tracking_ref_the_server_lacks_is_not_trusted_on_push() {
+    let (_server, parent, url, _versions) = three_versions().await;
+    let part = parent.path().join("part");
+    run(
+        parent.path(),
+        &["clone", "--partial", &url, part.to_str().unwrap()],
+    );
+    let v4 = noise(99, 6 * MIB);
+    fs::write(part.join("scene.bin"), &v4).unwrap();
+    run(&part, &["add", "scene.bin"]);
+    run(&part, &["commit", "-m", "v4"]);
+    // A stale tracking ref naming the unpushed commit, as if the server had
+    // once held it.
+    let refdb = takewhale_versioning::RefDatabase::new(part.join(".takewhale"));
+    let head = refdb.resolve("refs/heads/main").await.unwrap();
+    refdb
+        .write(&takewhale_versioning::Ref::new_direct(
+            "refs/remotes/origin/gone".to_string(),
+            head,
+        ))
+        .await
+        .unwrap();
+    run(&part, &["push", "origin", "main"]);
+
+    let full = parent.path().join("full");
+    run(parent.path(), &["clone", &url, full.to_str().unwrap()]);
+    assert_eq!(fs::read(full.join("scene.bin")).unwrap(), v4);
 }

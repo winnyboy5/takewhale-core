@@ -74,6 +74,45 @@ impl GeneratedPack {
 }
 
 impl ProtocolClient {
+    /// #182: the partial clone's tracking-ref tips that the server still
+    /// holds. A tip the remote dropped (a force-push, then gc) would make push
+    /// leave out objects the server no longer has, so it is not used as a
+    /// have. Commits are small, so asking costs one short request.
+    async fn confirmed_extra_haves(&self) -> Result<Vec<Oid>> {
+        if self.extra_haves.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hex: Vec<String> = self.extra_haves.iter().map(Oid::to_hex).collect();
+        let gone: std::collections::HashSet<String> =
+            match self.strong_verify_objects(&hex, false).await {
+                Ok(invalid) => invalid.into_iter().collect(),
+                // A server without the check: trust the refs, as before.
+                Err(e)
+                    if e.downcast_ref::<crate::http_error::HttpError>()
+                        .is_some_and(|h| h.status == 404) =>
+                {
+                    tracing::warn!("the server cannot confirm tracking-ref commits; trusting them");
+                    return Ok(self.extra_haves.clone());
+                }
+                Err(e) => {
+                    return Err(e)
+                        .context("asking the server which tracking-ref commits it still has");
+                }
+            };
+        for g in &gone {
+            tracing::warn!(
+                commit = %g,
+                "the remote no longer has this tracking-ref commit, so push sends its history; run `takewhale fetch` to refresh tracking refs"
+            );
+        }
+        Ok(self
+            .extra_haves
+            .iter()
+            .filter(|o| !gone.contains(&o.to_hex()))
+            .copied()
+            .collect())
+    }
+
     /// Push local objects and update remote refs
     ///
     /// # Arguments
@@ -111,8 +150,9 @@ impl ProtocolClient {
             }
         }
         // #154: a partial clone's tracking refs name history the remote has,
-        // including large files this clone never downloaded.
-        have_oids.extend(self.extra_haves.iter().copied());
+        // including large files this clone never downloaded (#182: only the
+        // tips the server confirms it still holds).
+        have_oids.extend(self.confirmed_extra_haves().await?);
 
         // Collect only NEW objects (not reachable from remote's current state)
         if !commit_oids.is_empty() {
@@ -226,8 +266,9 @@ impl ProtocolClient {
             }
         }
         // #154: a partial clone's tracking refs name history the remote has,
-        // including large files this clone never downloaded.
-        have_oids.extend(self.extra_haves.iter().copied());
+        // including large files this clone never downloaded (#182: only the
+        // tips the server confirms it still holds).
+        have_oids.extend(self.confirmed_extra_haves().await?);
 
         // Phase 1: Collect objects with progress
         on_progress(PushProgress {
