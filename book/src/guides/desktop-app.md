@@ -34,7 +34,7 @@ The app watches the folder: if you save a file in Blender or Photoshop, the list
 
 The Changes section lists only what differs from your last saved version. Every row has an **Include** checkbox. Ticked rows go into your next version; unticked rows stay as they are, and nothing is lost either way. **Include all** ticks everything at once. In All files, the checkbox appears on changed files only.
 
-Below the list, describe what changed and choose **Save version**. The button stays off until at least one change is included and, where needed, a message is written. More options, such as also including paths that are not listed, are behind **More options**.
+Below the list, describe what changed and choose **Save version**. The button stays off until at least one change is included and a message is written. Saving needs nothing else; options such as another author, a date or a sign-off line are in `takewhale commit`.
 
 While files are being added, a progress panel shows the number of files and bytes done, the transfer rate, and the time left. These numbers are measured, never estimated before there is data to measure.
 

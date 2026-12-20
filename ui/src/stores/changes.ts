@@ -88,10 +88,8 @@ export const useChangesStore = defineStore('changes', () => {
   const anchor = ref<string | null>(null)
   const message = ref('')
   const busy = ref<'add' | 'commit' | 'unstage' | null>(null)
-  /** More options for the next stage and the next save (the person's ticks, kept until changed). */
+  /** Include options for the next stage (the person's ticks, kept until changed). */
   const addOpts = reactive({ all: false, dryRun: false, force: false, update: false, ignoreRemoval: false })
-  const NO_COMMIT_OPTS = { messageFile: '', all: false, include: '', author: '', date: '', allowEmpty: false, signoff: false, dryRun: false }
-  const commitForm = reactive({ ...NO_COMMIT_OPTS })
   /** What the last preview said; cleared by the next real action. */
   const preview = ref<string | null>(null)
   const error = ref<ApiError | null>(null)
@@ -255,13 +253,12 @@ export const useChangesStore = defineStore('changes', () => {
     return stagePaths(['.'], `Including ${plural(counts.value.unstaged, 'file')}`)
   }
 
-  /** Something to save: staged files, or an option that stages or allows an empty version. Never while an operation is stopped: it has its own way to finish. */
-  const canSave = computed(() => !stopped.value && (counts.value.staged > 0 || commitForm.all || commitForm.allowEmpty || !!commitForm.include.trim()))
-  const needsMessage = computed(() => !commitForm.messageFile.trim())
+  /** Something to save: included files. Never while an operation is stopped: it has its own way to finish. */
+  const canSave = computed(() => !stopped.value && counts.value.staged > 0)
 
   async function commit() {
     const text = message.value.trim()
-    if (!repo.path || busy.value || (needsMessage.value && !text) || !canSave.value) return
+    if (!repo.path || busy.value || !text || !canSave.value) return
     const root = repo.path
     busy.value = 'commit'
     error.value = null
@@ -270,23 +267,12 @@ export const useChangesStore = defineStore('changes', () => {
     try {
       await ops.track(
         { kind: 'commit', bannered: true, label: `Save version "${text.split('\n')[0]!.slice(0, 40)}"`, retry: () => void commit() },
-        async () => {
-          const r = await api.commit(root, text, commitOpts())
-          if (commitForm.dryRun) {
-            preview.value = r.would_commit
-              ? `Preview only: would save ${plural(r.staged ?? 0, 'file')}, ${plural(r.deleted ?? 0, 'deletion')}. Nothing changed.`
-              : 'Preview only: nothing to save yet.'
-          }
-        },
-        () => (commitForm.dryRun ? 'Previewed the version' : plural(counts.value.staged, 'file') + ' saved'),
+        () => api.commit(root, text),
+        () => plural(counts.value.staged, 'file') + ' saved',
       )
-      if (!commitForm.dryRun) {
-        // These apply to one version; the next one starts from the person's own identity and date.
-        Object.assign(commitForm, NO_COMMIT_OPTS)
-        message.value = ''
-        clearSelection()
-        publishNow = takePendingPublish(root)
-      }
+      message.value = ''
+      clearSelection()
+      publishNow = takePendingPublish(root)
     } catch (e) {
       error.value = toApiError(e)
     } finally {
@@ -298,22 +284,6 @@ export const useChangesStore = defineStore('changes', () => {
       const sync = (await import('./sync')).useSyncStore()
       if (!sync.loaded) await sync.refresh()
       void sync.publish()
-    }
-  }
-
-  /** Options as the API wants them: blanks and unticked boxes left out. */
-  function commitOpts() {
-    const f = commitForm
-    const include = f.include.split(String.fromCharCode(10)).map((x) => x.trim()).filter(Boolean)
-    return {
-      ...(f.messageFile.trim() ? { messageFile: f.messageFile.trim() } : {}),
-      ...(f.all ? { all: true } : {}),
-      ...(include.length ? { include } : {}),
-      ...(f.author.trim() ? { author: f.author.trim() } : {}),
-      ...(f.date.trim() ? { date: f.date.trim() } : {}),
-      ...(f.allowEmpty ? { allowEmpty: true } : {}),
-      ...(f.signoff ? { signoff: true } : {}),
-      ...(f.dryRun ? { dryRun: true } : {}),
     }
   }
 
@@ -341,10 +311,8 @@ export const useChangesStore = defineStore('changes', () => {
     stopped,
     mode,
     addOpts,
-    commitForm,
     preview,
     canSave,
-    needsMessage,
     unstageAll,
     toggleInclude,
     setIncluded,

@@ -59,7 +59,7 @@ import type {
   StorageTestResult,
 } from './types'
 
-import type { AddOpts, CommitOpts, FetchOpts, PullOpts, PushOpts } from './options'
+import type { AddOpts, FetchOpts, PullOpts, PushOpts } from './options'
 import type { AddReport } from './generated/AddReport'
 import type { LsFilesReport } from './generated/LsFilesReport'
 import type { CommitDryRunReport } from './generated/CommitDryRunReport'
@@ -267,8 +267,8 @@ export const api = {
     invoke<LsFilesReport>('repo_ls_files', { repo, paths: paths ?? null, ignored }),
   /** Take paths out of the staging area (`reset`); the files are not touched. */
   unstage: (repo: string, paths: string[]) => invoke<unknown>('repo_unstage', { repo, paths }),
-  commit: (repo: string, message: string, opts?: CommitOpts) =>
-    invoke<{ oid?: string } & Partial<CommitDryRunReport>>('repo_commit', { repo, message, opts: opts ?? null }),
+  /** Save the included changes as a version. The app sends a message only; author, date, sign-off and the rest are `takewhale commit` options (#204). */
+  commit: (repo: string, message: string) => invoke<{ oid?: string }>('repo_commit', { repo, message, opts: null }),
   init: (path: string, initialBranch?: string) => invoke<unknown>('repo_init', { path, initialBranch: initialBranch ?? null }),
   clone: (url: string, dest: string, opId: string, onProgress: Report, branch?: string) =>
     invoke<unknown>('repo_clone', { url, dest, branch: branch ?? null, opId, onProgress: channel(onProgress) }),

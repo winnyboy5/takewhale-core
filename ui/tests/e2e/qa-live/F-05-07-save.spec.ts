@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { test, type Page } from '@playwright/test'
 import { CORPUS, freeGb } from './env'
 import { Recorder, closeTerm, workDir } from './rec'
-import { go, openRepo, sampleProgress, toWelcome, visibleErrors, type ProgressSample } from './gui'
+import { go, openRepo, sampleProgress, toWelcome, type ProgressSample } from './gui'
 import { copyCorpus, intCheck, restoreCheck, sha256, walk } from './integrity'
 
 interface Commit { oid: string; parents: string[]; author: { name: string; email: string }; time: number; summary: string; message: string }
@@ -32,11 +32,6 @@ async function includeAll(page: Page) {
   if (await b.isVisible().catch(() => false)) await b.click()
   await page.waitForTimeout(900)
 }
-async function openMore(page: Page) {
-  const more = page.getByTestId('commit-more')
-  if ((await more.getAttribute('open')) === null) await more.locator('summary').click()
-  await page.waitForTimeout(200)
-}
 /** Wait until the commit lands (the log grows) or 20 s pass. */
 async function waitCommits(rec: Recorder, repo: string, n: number): Promise<Commit[]> {
   for (let i = 0; i < 40; i++) {
@@ -47,7 +42,7 @@ async function waitCommits(rec: Recorder, repo: string, n: number): Promise<Comm
   return log(rec, repo)
 }
 
-test('F-05 Save a version: guards, shortcut and every option', async () => {
+test('F-05 Save a version: guards, shortcut, no More options (#204)', async () => {
   const rec = await Recorder.start('F-05', 'save-version', { gui: true })
   const page = rec.page!
   const repo = workDir('F-05')
@@ -91,154 +86,9 @@ test('F-05 Save a version: guards, shortcut and every option', async () => {
   rec.check(st.stdout.trim() === '', 'the tree is clean after saving', st.stdout.slice(0, 200))
   rec.note(`Changes page after a save: ${(await page.locator('#app').innerText()).replace(/\n+/g, ' / ').slice(-260)}`)
 
-  // --- author, date, signoff
-  await rec.step('New file. More options: Author, Date, Signed-off-by', async () => {
-    writeFileSync(join(repo, 'notes.txt'), 'grade notes v1\n')
-    await page.waitForTimeout(3200)
-    await changesPage(page)
-    await includeAll(page)
-    await msg(page).fill('Grade notes')
-    await openMore(page)
-    await dock(page).getByLabel('Author').fill('Ana Ruiz <ana@studio.example>')
-    await dock(page).getByLabel('Date').fill('2026-01-15T10:30:00Z')
-    await dock(page).getByRole('checkbox', { name: 'Add a Signed-off-by line' }).click()
-    await rec.shot('more options filled')
-    await save(page).click()
-  })
-  commits = await waitCommits(rec, repo, 2)
-  const c2 = commits[0]
-  rec.check(commits.length === 2 && c2?.author.name === 'Ana Ruiz' && c2.author.email === 'ana@studio.example', '--author is honoured', JSON.stringify(c2?.author))
-  rec.check(c2?.time === Date.parse('2026-01-15T10:30:00Z') / 1000, '--date is honoured', `${c2?.time} vs ${Date.parse('2026-01-15T10:30:00Z') / 1000}`)
-  rec.check(/Signed-off-by: /.test(c2?.message ?? ''), '--signoff adds the line', (c2?.message ?? '').slice(0, 200))
-  rec.note(`signoff line: ${(c2?.message ?? '').split('\n').find((l) => l.startsWith('Signed-off-by')) ?? 'none'} (author was overridden to Ana Ruiz)`)
-  await page.waitForTimeout(1200)
-  await changesPage(page)
-  rec.note(`dock with no changes left: visible ${await dock(page).isVisible().catch(() => false)}`)
-
-  // --- bad author, bad date
-  writeFileSync(join(repo, 'notes.txt'), 'grade notes v2\n')
-  await page.waitForTimeout(3200)
-  await rec.step('Author without an email: "Ana"', async () => {
-    await changesPage(page)
-    await includeAll(page)
-    await msg(page).fill('Bad author')
-    await openMore(page)
-    rec.check((await dock(page).getByLabel('Author').inputValue()) === '' && (await dock(page).getByLabel('Date').inputValue()) === '' && !(await dock(page).getByRole('checkbox', { name: 'Add a Signed-off-by line' }).isChecked()), 'BUG-013: Author, Date and Signed-off-by are reset after a save (one-time options do not carry to the next version)')
-    rec.note(`options kept from the last save: author "${await dock(page).getByLabel('Author').inputValue()}", date "${await dock(page).getByLabel('Date').inputValue()}", signoff ${await dock(page).getByRole('checkbox', { name: 'Add a Signed-off-by line' }).isChecked()}`)
-    await dock(page).getByLabel('Author').fill('Ana')
-    await dock(page).getByLabel('Date').fill('')
-    await page.waitForTimeout(300)
-    if (!(await save(page).isDisabled())) await save(page).click()
-    await page.waitForTimeout(2000)
-  })
-  commits = await log(rec, repo)
-  let errs = await visibleErrors(page)
-  rec.note(`bad author: commits ${commits.length}, dock: ${(await dockText(page)).slice(0, 300)}, alerts ${JSON.stringify(errs).slice(0, 300)}`)
-  rec.check(commits.length === 2, 'a bad Author makes no version', `author saved as ${JSON.stringify(commits[0]?.author)}`)
-  rec.check(/author|name|email/i.test((await dockText(page)) + errs.join(' ')), 'the app explains the bad Author')
-
-  await rec.step('Date in words: "yesterday"', async () => {
-    await changesPage(page)
-    await includeAll(page)
-    await msg(page).fill('Bad date')
-    await openMore(page)
-    await dock(page).getByLabel('Author').fill('')
-    await dock(page).getByLabel('Date').fill('yesterday')
-    await page.waitForTimeout(300)
-    if (!(await save(page).isDisabled())) await save(page).click()
-    await page.waitForTimeout(2000)
-  })
-  commits = await log(rec, repo)
-  errs = await visibleErrors(page)
-  rec.note(`bad date: commits ${commits.length}, time of newest ${commits[0]?.time}, dock: ${(await dockText(page)).slice(0, 300)}, alerts ${JSON.stringify(errs).slice(0, 300)}`)
-  rec.check(commits.length === 2 || Math.abs((commits[0]?.time ?? 0) - Date.now() / 1000) < 172_800, 'a date in words is refused or understood (never a wrong date silently)', `${commits[0]?.time}`)
+  // --- #204: the dock is what is included, a message and Save; author, date, sign-off and the rest stay in `takewhale commit`
+  rec.check(!(await page.getByTestId('commit-more').count()) && !(await dock(page).getByLabel('Author').count()), 'Save a version has no More options (#204)', (await dock(page).innerText()).replace(/\n+/g, ' / ').slice(0, 200))
   let base = commits.length
-
-  // --- dry run
-  await rec.step('Preview only (dry run)', async () => {
-    await changesPage(page)
-    await includeAll(page)
-    await msg(page).fill('Dry run only')
-    await openMore(page)
-    await dock(page).getByLabel('Date').fill('')
-    await dock(page).getByLabel('Author').fill('')
-    await dock(page).getByRole('checkbox', { name: 'Preview only' }).click()
-    await page.waitForTimeout(300)
-    rec.note(`button text in preview mode: "${await dock(page).locator('button[type="submit"]').innerText()}"`)
-    await dock(page).locator('button[type="submit"]').click()
-    await page.waitForTimeout(2500)
-  })
-  commits = await log(rec, repo)
-  rec.check(commits.length === base, 'Preview only saves nothing', `${commits.length} vs ${base}`)
-  rec.note(`preview note: ${(await page.getByTestId('preview-note').innerText().catch(() => 'none')).replace(/\n+/g, ' / ').slice(0, 300)}`)
-  await rec.step('Untick Preview only, save for real', async () => {
-    await openMore(page)
-    const dry = dock(page).getByRole('checkbox', { name: 'Preview only' })
-    if (await dry.isChecked()) await dry.click()
-    await msg(page).fill('Grade notes v2')
-    await save(page).click()
-  })
-  commits = await waitCommits(rec, repo, base + 1)
-  rec.check(commits.length === base + 1 && commits[0]!.summary === 'Grade notes v2', 'the real save after a preview works', commits[0]?.summary)
-  base = commits.length
-  await page.waitForTimeout(1200)
-
-  // --- message from a file
-  const msgFile = join(repo, '..', 'F-05-message.txt')
-  writeFileSync(msgFile, 'Lighting pass 3\n\nWarmer key light.\nUnicode: é ñ 日本語 🎬\n')
-  writeFileSync(join(repo, 'notes.txt'), 'grade notes v3\n')
-  await page.waitForTimeout(3200)
-  await rec.step('Take the description from a file, message box left empty', async () => {
-    await changesPage(page)
-    await includeAll(page)
-    await msg(page).fill('')
-    await openMore(page)
-    await dock(page).getByLabel('Take the description from a file').fill(msgFile)
-    await page.waitForTimeout(300)
-    await rec.shot('message from file')
-    if (!(await save(page).isDisabled())) await save(page).click()
-  })
-  commits = await waitCommits(rec, repo, base + 1)
-  rec.check(commits.length === base + 1 && commits[0]!.summary === 'Lighting pass 3', '--file gives the message', commits[0]?.summary)
-  rec.check((commits[0]?.message ?? '').includes('日本語 🎬'), 'unicode and emoji in the message survive', (commits[0]?.message ?? '').slice(0, 120))
-  base = commits.length
-  await page.waitForTimeout(1200)
-
-  // --- commit --all
-  writeFileSync(join(repo, 'notes.txt'), 'grade notes v4\n')
-  await page.waitForTimeout(3200)
-  await rec.step('Nothing included. Tick "Include every changed tracked file first"', async () => {
-    await changesPage(page)
-    await openMore(page)
-    await dock(page).getByLabel('Take the description from a file').fill('')
-    await msg(page).fill('Notes v4 with --all')
-    await dock(page).getByRole('checkbox', { name: 'Include every changed tracked file first' }).click()
-    await page.waitForTimeout(300)
-    rec.note(`include count ${await count(page)}, Save disabled ${await save(page).isDisabled()}`)
-    if (!(await save(page).isDisabled())) await save(page).click()
-  })
-  commits = await waitCommits(rec, repo, base + 1)
-  rec.check(commits.length === base + 1 && commits[0]!.summary === 'Notes v4 with --all', '--all saves a tracked edit that was not included', commits[0]?.summary)
-  base = commits.length
-  await page.waitForTimeout(1200)
-
-  // --- allow empty
-  await rec.step('No changes at all. Allow a version with no changes', async () => {
-    await changesPage(page)
-    const visible = await dock(page).isVisible().catch(() => false)
-    rec.note(`save dock visible with no changes: ${visible}`)
-    if (!visible) return
-    await openMore(page)
-    const all = dock(page).getByRole('checkbox', { name: 'Include every changed tracked file first' })
-    if (await all.isChecked()) await all.click()
-    await dock(page).getByRole('checkbox', { name: 'Allow a version with no changes' }).click()
-    await msg(page).fill('Milestone marker')
-    await page.waitForTimeout(300)
-    if (!(await save(page).isDisabled())) await save(page).click()
-  })
-  commits = await waitCommits(rec, repo, base + 1)
-  rec.check(commits.length === base + 1 && commits[0]!.summary === 'Milestone marker', '--allow-empty is reachable in the app when nothing changed', `commits ${commits.length}, newest "${commits[0]?.summary}"`)
-  base = commits.length
 
   // --- long, multi-line message
   const long = `Comp v12\n\n${'Rebalanced the fog layers and fixed the matte edge on the left tower. '.repeat(70)}\n- item one\n- item two`
@@ -247,9 +97,6 @@ test('F-05 Save a version: guards, shortcut and every option', async () => {
   await rec.step('A 5,000 character message with line breaks', async () => {
     await changesPage(page)
     await includeAll(page)
-    await openMore(page)
-    const empty = dock(page).getByRole('checkbox', { name: 'Allow a version with no changes' })
-    if (await empty.isChecked()) await empty.click()
     await msg(page).fill(long)
     await page.waitForTimeout(300)
     await save(page).click()

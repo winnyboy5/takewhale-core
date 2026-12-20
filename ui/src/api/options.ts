@@ -36,13 +36,3 @@ export interface AddOpts {
   ignoreRemoval?: boolean
 }
 
-export interface CommitOpts {
-  messageFile?: string
-  all?: boolean
-  include?: string[]
-  author?: string
-  date?: string
-  allowEmpty?: boolean
-  signoff?: boolean
-  dryRun?: boolean
-}

@@ -293,36 +293,17 @@ test.describe('Changes: staging, saving and unstaging options', () => {
   })
 
   for (const theme of THEMES) {
-    test(`save options reach commit (${theme})`, async ({ page }) => {
+    test(`Save a version sends only the message (#204) (${theme})`, async ({ page }) => {
       await changes(page, theme)
+      await expect(page.getByTestId('commit-more')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Save version' })).toBeDisabled()
       await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Grade pass')
-      await page.getByTestId('commit-more').getByText('More options').click()
-      await check(page, 'Include every changed tracked file first').click()
-      await page.getByLabel('Also include these files').fill('art/a.psd\nart/b.psd')
-      await page.getByLabel('Author').fill('Ana Ruiz <ana@studio.example>')
-      await page.getByLabel('Date').fill('2026-01-15T10:30:00Z')
-      for (const n of ['Allow a version with no changes', 'Add a Signed-off-by line']) await check(page, n).click()
       await expectNoAxeViolations(page)
       await page.getByRole('button', { name: 'Save version' }).click()
       await expect.poll(async () => (await ipcCalls(page, 'repo_commit')).length).toBe(1)
-      expect(await last(page, 'repo_commit')).toMatchObject({
-        message: 'Grade pass',
-        opts: { all: true, include: ['art/a.psd', 'art/b.psd'], author: 'Ana Ruiz <ana@studio.example>', date: '2026-01-15T10:30:00Z', allowEmpty: true, signoff: true },
-      })
+      expect(await last(page, 'repo_commit')).toMatchObject({ message: 'Grade pass', opts: null })
     })
   }
-
-  test('a message file replaces the message box; preview keeps your text', async ({ page }) => {
-    await changes(page, 'light', { repo_commit: { would_commit: true, staged: 3, deleted: 0, staged_paths: [], summary: 'x' } })
-    await page.getByTestId('commit-more').getByText('More options').click()
-    await expect(page.getByRole('button', { name: 'Save version' })).toBeDisabled()
-    await page.getByLabel('Take the description from a file').fill('C:\\msgs\\release.txt')
-    await check(page, 'Preview only').last().click()
-    await expect(page.getByRole('button', { name: 'Save version' })).toHaveCount(0) // IMP-026: the button says what it does
-    await page.getByRole('button', { name: 'Preview', exact: true }).click()
-    await expect(page.getByTestId('preview-note')).toContainText('would save 3 files, 0 deletions')
-    expect(((await last(page, 'repo_commit')).opts as Record<string, unknown>).messageFile).toBe('C:\\msgs\\release.txt')
-  })
 
   test('unstage all and unstage selected', async ({ page }) => {
     await changes(page)

@@ -97,3 +97,18 @@ describe('#206 locking is one click from the file, with the saved name', () => {
     expect(src('shell/inspector/InspectorLock.vue')).toContain('@click="locks.lock(file.path)">Lock this file</Button>')
   })
 })
+
+describe('#204 Save a version is what is included, a message and Save', () => {
+  const dock = src('views/changes/SaveDock.vue')
+  it('the dock has no More options and none of the commit flags', () => {
+    expect(dock).not.toContain('MoreOptions')
+    expect(dock).not.toContain('commit-more')
+    for (const flag of ['--file', '--all', '--include', '--author', '--date', '--allow-empty', '--signoff', '--dry-run']) expect(dock).not.toContain(`flag="${flag}"`)
+    expect(dock).not.toContain('commitForm')
+  })
+  it('it still has the included count, the message and the Save button', () => {
+    expect(dock).toContain('data-testid="include-count"')
+    expect(dock).toContain('label="Message"')
+    expect(dock).toContain('>Save version</Button>')
+  })
+})

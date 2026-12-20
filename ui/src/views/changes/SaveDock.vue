@@ -1,19 +1,17 @@
 <script setup lang="ts">
 // "Save a version": the dock under both Files sections. Included changes become the next version.
+// Only what an artist needs: what is included, a message, Save. The rest stays in `takewhale commit` (#204).
 import { computed } from 'vue'
 import Button from '@/components/Button.vue'
 import Kbd from '@/components/Kbd.vue'
-import MoreOptions from '@/components/MoreOptions.vue'
-import OptionCheck from '@/components/OptionCheck.vue'
-import TextField from '@/components/TextField.vue'
 import Textarea from '@/components/Textarea.vue'
 import { useChangesStore } from '@/stores/changes'
 
 const changes = useChangesStore()
 const busy = computed(() => changes.busy !== null)
-const canCommit = computed(() => changes.canSave && (!changes.needsMessage || changes.message.trim().length > 0) && !busy.value)
+const canCommit = computed(() => changes.canSave && changes.message.trim().length > 0 && !busy.value)
 const hint = computed(() =>
-  changes.stopped ? 'Finish or cancel the step in progress first.' : !changes.canSave ? 'Include at least one change to save a version.' : changes.needsMessage && !changes.message.trim() ? 'Describe what changed to save.' : '',
+  changes.stopped ? 'Finish or cancel the step in progress first.' : !changes.canSave ? 'Include at least one change to save a version.' : !changes.message.trim() ? 'Describe what changed to save.' : '',
 )
 </script>
 
@@ -35,24 +33,10 @@ const hint = computed(() =>
       :disabled="busy"
       @keydown.ctrl.enter.prevent="changes.commit()"
     />
-    <MoreOptions data-testid="commit-more">
-      <TextField v-model="changes.commitForm.messageFile" label="Take the description from a file" hint="Full path of a text file. The box above is then not needed." flag="--file" mono />
-      <OptionCheck v-model="changes.commitForm.all" label="Include every changed tracked file first" flag="--all" />
-      <label class="inc">
-        <span>Also include these files</span>
-        <textarea v-model="changes.commitForm.include" rows="2" placeholder="e.g. art/hero.psd" aria-describedby="inc-hint" class="mono"></textarea>
-        <span id="inc-hint" class="hint">One path per line. <code class="mono flag">--include</code></span>
-      </label>
-      <TextField v-model="changes.commitForm.author" label="Author" hint="Name &lt;email&gt;, instead of your configured identity." flag="--author" placeholder="e.g. Ana Ruiz <ana@studio.example>" mono />
-      <TextField v-model="changes.commitForm.date" label="Date" hint="Like 2026-01-15T10:30:00Z." flag="--date" placeholder="e.g. 2026-01-15T10:30:00Z" mono />
-      <OptionCheck v-model="changes.commitForm.allowEmpty" label="Allow a version with no changes" flag="--allow-empty" />
-      <OptionCheck v-model="changes.commitForm.signoff" label="Add a Signed-off-by line" flag="--signoff" />
-      <OptionCheck v-model="changes.commitForm.dryRun" label="Preview only" hint="Show what would be saved; nothing is." flag="--dry-run" />
-    </MoreOptions>
     <p v-if="changes.preview" class="preview" role="status" data-testid="preview-note">{{ changes.preview }}</p>
     <div class="row">
       <p class="hint"><template v-if="hint">{{ hint }}</template><template v-else><Kbd>Ctrl</Kbd> + <Kbd>Enter</Kbd> to save</template></p>
-      <Button type="submit" variant="primary" :disabled="!canCommit" :loading="changes.busy === 'commit'">{{ changes.commitForm.dryRun ? 'Preview' : 'Save version' }}</Button>
+      <Button type="submit" variant="primary" :disabled="!canCommit" :loading="changes.busy === 'commit'">Save version</Button>
     </div>
   </form>
 </template>
@@ -103,25 +87,6 @@ h2 {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-control);
   background: var(--surface-2);
-}
-.inc {
-  display: grid;
-  gap: var(--space-2);
-  font-size: var(--fs-sm);
-  font-weight: 500;
-}
-.inc textarea {
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-control);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-family: var(--font-mono);
-}
-.inc .hint {
-  color: var(--text-muted);
-  font-weight: 400;
 }
 .row {
   display: flex;

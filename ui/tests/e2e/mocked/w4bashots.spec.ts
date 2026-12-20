@@ -63,7 +63,6 @@ for (const { w, h } of SIZES) {
     test(name('changes-options'), async ({ page }) => {
       await go(page, '/#/changes')
       await page.getByTestId('stage-more').getByText('Include options').click()
-      await page.getByTestId('commit-more').getByText('More options').click()
       await shot(page, 'changes-options', theme, w)
     })
 
