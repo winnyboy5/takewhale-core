@@ -141,7 +141,7 @@ Many actions have a **More options** disclosure that exposes the rest of what th
 
 ### Unlocking encrypted repositories
 
-When an action needs the passphrase of an encrypted repository, the app asks for it once and then runs the action. The passphrase is kept in memory for that repository for the rest of the session, so you are not asked again. It is sent to the `takewhale` program on its standard input only, never on the command line or in logs. Choose **Lock** in the sidebar or the Security section to forget it. Switching or closing the repository, or closing the app, also forgets it.
+When an action needs the passphrase of an encrypted repository, the app asks for it once and then runs the action. The passphrase is kept in memory for that repository for the rest of the session, so you are not asked again. It is sent to the `takewhale` program on its standard input only, never on the command line or in logs. Choose **Lock encryption** in the sidebar, or **Lock now** in the Security section, to forget it. Switching or closing the repository, or closing the app, also forgets it.
 
 ## Activity drawer
 

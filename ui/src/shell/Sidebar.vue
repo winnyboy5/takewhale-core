@@ -85,11 +85,11 @@ const onHub = (h: Hub) => inHub(route.path, h)
 
     <p v-if="isUnlocked" class="enc" data-testid="unlocked-chip">
       <span>Encrypted, unlocked</span>
-      <button type="button" class="link" aria-label="Lock this repository" @click="unlock.lock(repo.path!)">Lock</button>
+      <button type="button" class="link" aria-label="Lock this repository's encryption" @click="unlock.lock(repo.path!)">Lock encryption</button>
     </p>
     <p v-else-if="isLocked" class="enc" data-testid="locked-chip">
       <span>Encrypted, locked</span>
-      <button type="button" class="link" aria-label="Unlock this repository" @click="unlock.unlockRepo(repo.path!).catch(() => {})">Unlock…</button>
+      <button type="button" class="link" aria-label="Unlock this repository's encryption" @click="unlock.unlockRepo(repo.path!).catch(() => {})">Unlock with passphrase…</button>
     </p>
 
     <ul class="items">

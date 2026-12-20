@@ -281,7 +281,7 @@ test('w. Security: unlock prompt, wrong then right passphrase, Lock, push with t
   await page.getByTestId('activity-drawer').getByRole('button', { name: 'Close' }).click()
 
   // Lock forgets it: the next action asks again.
-  await page.getByRole('button', { name: 'Lock this repository' }).click()
+  await page.getByRole('button', { name: "Lock this repository's encryption" }).click()
   await expect(page.getByTestId('unlocked-chip')).toHaveCount(0)
   await goFresh('history', 'History')
   await expect(dlg).toBeVisible()

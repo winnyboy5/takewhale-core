@@ -162,7 +162,7 @@ test('T-08e Cancel on "Unlock this repository": refresh and focus stay quiet, Un
   const enc = page.getByTestId('encryption')
   const dlg = page.getByRole('dialog')
   const asking = () => dlg.getByText('Unlock this repository').first().isVisible().catch(() => false)
-  const unlockBtn = page.getByRole('button', { name: 'Unlock this repository' })
+  const unlockBtn = page.getByRole('button', { name: "Unlock this repository's encryption" })
 
   await toWelcome(page)
   await rec.step('Open the project, turn on encryption with a passphrase, close the recovery code', async () => {
