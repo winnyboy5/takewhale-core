@@ -1075,8 +1075,9 @@ impl Clone for ObjectDatabase {
 /// it to one read through [`ObjectDatabase::get_chunk_with_source`] or
 /// [`ObjectDatabase::stream_object_to_with_source`] (#112).
 ///
-/// The ODB asks only when a base chunk is not loose and its local-pack read
-/// failed (missing, or failed its own checks), and it hash-checks whatever
+/// The ODB asks when a base chunk is not loose and its local-pack read
+/// failed (missing, or failed its own checks), or first when [`Self::holds`]
+/// says the source has the chunk (#185), and it hash-checks whatever
 /// comes back against the id before using it, so a source can add reach but
 /// can never vouch for bytes. A source that has no copy answers `Ok(None)`,
 /// which keeps the ODB's own "not found" error.
@@ -1085,6 +1086,13 @@ pub trait ChunkSource: Send + Sync {
     /// The decompressed bytes of full chunk `id`, `Ok(None)` when this source
     /// does not hold it, or `Err` when it holds it but could not read it.
     async fn fetch_full_chunk(&self, id: &Oid) -> anyhow::Result<Option<Vec<u8>>>;
+
+    /// Whether this source holds full chunk `id`, answered without I/O (#185).
+    /// When it does, a read asks the source first and skips the two local
+    /// lookups that would only miss. Default: unknown, so local comes first.
+    async fn holds(&self, _id: &Oid) -> bool {
+        false
+    }
 }
 
 /// #154: downloads whole objects a partial clone knows about but does not hold
@@ -2958,6 +2966,72 @@ mod tests {
         let oid = Oid::from_hex(base_oid_hex).unwrap();
         assert_eq!(oid.to_hex(), test_oid);
     }
+    /// #185: a source that says it holds a chunk is read first, with no
+    /// storage lookup at all; one that returns wrong bytes is ignored.
+    #[tokio::test]
+    async fn a_chunk_the_source_holds_skips_the_local_lookups() {
+        #[derive(Debug)]
+        struct GetCounting(Arc<dyn StorageBackend>, Arc<std::sync::atomic::AtomicUsize>);
+        #[async_trait::async_trait]
+        impl StorageBackend for GetCounting {
+            async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.0.get(key).await
+            }
+            async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+                self.0.put(key, data).await
+            }
+            async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.0.exists(key).await
+            }
+            async fn delete(&self, key: &str) -> anyhow::Result<()> {
+                self.0.delete(key).await
+            }
+            async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+                self.0.list_objects(prefix).await
+            }
+            async fn head(&self, key: &str) -> anyhow::Result<Option<u64>> {
+                self.0.head(key).await
+            }
+        }
+        struct Held(Vec<u8>);
+        #[async_trait::async_trait]
+        impl ChunkSource for Held {
+            async fn fetch_full_chunk(&self, _id: &Oid) -> anyhow::Result<Option<Vec<u8>>> {
+                Ok(Some(self.0.clone()))
+            }
+            async fn holds(&self, _id: &Oid) -> bool {
+                true
+            }
+        }
+        let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let odb = ObjectDatabase::new(
+            Arc::new(GetCounting(Arc::new(MockBackend::new()), lookups.clone())),
+            10,
+        );
+        let data = b"a chunk that lives only in a cloud pack".to_vec();
+        let id = Oid::hash(&data);
+        let got = odb
+            .get_chunk_with_source(&id, Some(&Held(data.clone())))
+            .await
+            .unwrap();
+        assert_eq!(got, data);
+        assert_eq!(
+            lookups.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no local lookups"
+        );
+
+        // Wrong bytes from the source are not trusted: the read falls back
+        // and, with nothing local, fails.
+        assert!(
+            odb.get_chunk_with_source(&id, Some(&Held(b"other".to_vec())))
+                .await
+                .is_err()
+        );
+    }
+
     /// Storage wrapper that COUNTS `put()` calls and can force `exists()` to
     /// fail, so the write-path dedup guard can be observed in both directions.
     #[derive(Debug)]

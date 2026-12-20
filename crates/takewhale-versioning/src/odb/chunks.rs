@@ -3449,6 +3449,18 @@ impl ObjectDatabase {
         // usage regardless of chain length and to detect cycles. Each iteration
         // reads a tiny meta record; the heavy work (base read + delta apply)
         // happens after the full chain is known.
+        // #185: a chunk the source holds (a server's cloud pack) is read from
+        // it straight away, skipping the delta-meta and loose lookups that
+        // would only miss. Bytes that fail the id check are dropped and the
+        // usual path below runs, so a bad source never decides the answer.
+        if let Some(src) = source
+            && src.holds(chunk_id).await
+            && let Ok(Some(data)) = src.fetch_full_chunk(chunk_id).await
+            && Oid::hash(&data) == *chunk_id
+        {
+            return Ok(data);
+        }
+
         let mut chain: Vec<Oid> = Vec::new(); // leaf-first order
         let mut visited: std::collections::HashSet<Oid> = std::collections::HashSet::new();
         let mut cur = *chunk_id;

@@ -72,6 +72,12 @@ impl CloudPackChunkSource {
 
 #[async_trait::async_trait]
 impl ChunkSource for CloudPackChunkSource {
+    async fn holds(&self, id: &Oid) -> bool {
+        let idx = self.state.pack_index.read().await;
+        idx.get(&self.repo)
+            .is_some_and(|m| m.contains_key(&id.to_hex()))
+    }
+
     async fn fetch_full_chunk(&self, id: &Oid) -> anyhow::Result<Option<Vec<u8>>> {
         let id_hex = id.to_hex();
         let loc = {
