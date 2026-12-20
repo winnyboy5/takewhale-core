@@ -696,3 +696,52 @@ async fn a_tracking_ref_the_server_lacks_is_not_trusted_on_push() {
     run(parent.path(), &["clone", &url, full.to_str().unwrap()]);
     assert_eq!(fs::read(full.join("scene.bin")).unwrap(), v4);
 }
+
+/// #181: a command that downloads promised files one at a time (`show` of
+/// a commit that changed two large files) reads the config, resolves the
+/// credentials and connects once, not once per file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_command_connects_once_for_many_downloads() {
+    let repos_root = TempDir::new().unwrap();
+    let (base_url, _server) = start_test_server(repos_root.path().to_path_buf()).await;
+    fs::create_dir_all(repos_root.path().join("media")).unwrap();
+    let url = format!("{base_url}/media");
+    let source = TempDir::new().unwrap();
+    run(source.path(), &["init", "-q"]);
+    for v in 0..2u64 {
+        fs::write(source.path().join("a.bin"), noise(30 + v, 6 * MIB)).unwrap();
+        fs::write(source.path().join("b.bin"), noise(40 + v, 6 * MIB)).unwrap();
+        run(source.path(), &["add", "a.bin", "b.bin"]);
+        run(source.path(), &["commit", "-m", &format!("v{v}")]);
+    }
+    run(source.path(), &["remote", "add", "origin", &url]);
+    run(source.path(), &["push", "origin", "--all"]);
+    let parent = TempDir::new().unwrap();
+    let part = parent.path().join("part");
+    run(
+        parent.path(),
+        &["clone", "--partial", &url, part.to_str().unwrap()],
+    );
+
+    let out = takewhale()
+        .args(["show", "HEAD~1"])
+        .current_dir(&part)
+        .env("TAKEWHALE_LOG", "debug")
+        .assert()
+        .success();
+    let o = out.get_output();
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let fetches = log.matches("fetching promised objects").count();
+    let connects = log
+        .matches("connecting to the remote for promised objects")
+        .count();
+    assert!(
+        fetches >= 2,
+        "show must download the two old files one by one: {fetches}"
+    );
+    assert_eq!(connects, 1, "{fetches} downloads must share one connection");
+}
