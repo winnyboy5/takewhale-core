@@ -145,6 +145,8 @@ Takewhale exposes a large set of `TAKEWHALE_*` knobs for tuning push/pull concur
 | `TAKEWHALE_PACK_VERIFY_SPAN_BYTES` | Max bytes one ranged GET covers when the server verifies a pack's contents; adjacent entries share a request but each is still hash-checked individually. | `16 MiB` |
 | `TAKEWHALE_REPACK_CHUNKS` | Whether `gc --repack` bundles loose chunks into cloud packs. | `1` (ON) |
 | `TAKEWHALE_BATCH_GET_CONCURRENCY` | Server-side semaphore capacity for batched chunk GET requests. | `4` |
+| `TAKEWHALE_MAX_PACK_JOBS` | How many pack downloads and uploads the server runs at once; past that it answers `503` with `Retry-After`, which clients wait out. | CPU count, at least `4` |
+| `TAKEWHALE_UPLOAD_MEMORY_MB` | MiB of chunk, manifest and proxied-pack upload bodies the server holds at once; past that it answers `503` with `Retry-After`. | `2048`, or a quarter of memory if less |
 | `TAKEWHALE_DISABLE_BATCH_GET` | `1` disables the batch-GET endpoint, forcing per-chunk fallback. | `0` (OFF) |
 | `TAKEWHALE_BFS_PARALLELISM` | Parallel BFS width for reachability walks. | `16` |
 | `TAKEWHALE_PRESIGN_BATCH` / `TAKEWHALE_PRESIGN_CONCURRENCY` | Batch size and concurrency for presigned-URL requests. | `512` / `64` |

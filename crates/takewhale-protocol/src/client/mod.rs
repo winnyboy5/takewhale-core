@@ -2818,6 +2818,8 @@ pub(crate) mod send_control_tests {
         Drop,
         /// Answer `status` with `extra` header lines (each ending `\r\n`).
         Reply(&'static str, &'static str),
+        /// Answer 200 with this JSON body.
+        Json(&'static str),
     }
 
     pub(crate) async fn scripted(steps: Vec<Step>) -> (String, Arc<Mutex<Vec<Instant>>>) {
@@ -2849,6 +2851,14 @@ pub(crate) mod send_control_tests {
                     Step::Reply(status, extra) => {
                         let r = format!(
                             "HTTP/1.1 {status}\r\n{extra}content-length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = sock.write_all(r.as_bytes()).await;
+                        let _ = sock.flush().await;
+                    }
+                    Step::Json(body) => {
+                        let r = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
                         );
                         let _ = sock.write_all(r.as_bytes()).await;
                         let _ = sock.flush().await;

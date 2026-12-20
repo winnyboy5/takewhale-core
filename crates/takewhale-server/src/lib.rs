@@ -38,6 +38,7 @@ pub mod encryption;
 pub mod handlers;
 pub mod instance_lock;
 pub mod locks;
+pub mod overload;
 pub mod security;
 pub mod state;
 
@@ -429,13 +430,18 @@ async fn count_routed_requests(
 }
 
 fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -> Router {
+    // #183: route layers that answer 503 + Retry-After past the load limits.
+    let pack_gate = || middleware::from_fn_with_state(Arc::clone(&state), overload::pack_gate);
+    let upload_gate = || middleware::from_fn_with_state(Arc::clone(&state), overload::upload_gate);
     // Create Git protocol routes
     let mut git_router = Router::new()
         .route("/{repo}/info/refs", get(handlers::get_refs))
         .route("/{repo}/objects/want", post(handlers::request_objects))
         .route(
             "/{repo}/objects/pack",
-            get(handlers::download_pack).post(handlers::upload_pack),
+            get(handlers::download_pack)
+                .post(handlers::upload_pack)
+                .layer(pack_gate()),
         )
         // Chunk transfer endpoints for large files (push and pull/clone)
         .route("/{repo}/chunks/check", post(handlers::check_chunks_exist))
@@ -476,7 +482,8 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
             "/{repo}/chunks/{chunk_id}",
             get(handlers::download_chunk)
                 .put(handlers::upload_chunk)
-                .layer(DefaultBodyLimit::max(MAX_CHUNK_BODY)),
+                .layer(DefaultBodyLimit::max(MAX_CHUNK_BODY))
+                .layer(upload_gate()),
         )
         // Chunk-delta sidecar endpoints: lets clients pull deltas during
         // clone/fetch instead of inflated full chunks (preserves storage savings).
@@ -488,13 +495,15 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
             "/{repo}/chunk-deltas/{chunk_id}",
             get(handlers::download_chunk_delta)
                 .put(handlers::upload_chunk_delta)
-                .layer(DefaultBodyLimit::max(MAX_CHUNK_BODY)),
+                .layer(DefaultBodyLimit::max(MAX_CHUNK_BODY))
+                .layer(upload_gate()),
         )
         .route(
             "/{repo}/manifests/{oid}",
             get(handlers::download_manifest)
                 .put(handlers::upload_manifest)
-                .layer(DefaultBodyLimit::max(MAX_MANIFEST_BODY)),
+                .layer(DefaultBodyLimit::max(MAX_MANIFEST_BODY))
+                .layer(upload_gate()),
         )
         // Raw file serving endpoints (read-only, repo:read permission)
         .route(
@@ -512,7 +521,10 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
             "/{repo}/packs/upload-urls",
             post(handlers::presign_pack_uploads),
         )
-        .route("/{repo}/packs/{pack_id}", put(handlers::upload_pack_proxy))
+        .route(
+            "/{repo}/packs/{pack_id}",
+            put(handlers::upload_pack_proxy).layer(upload_gate()),
+        )
         .route("/{repo}/chunks/locate", post(handlers::locate_chunks))
         // DC-7/D4 key escrow. Both 404 when `[encryption]` is off, so a server
         // without the feature is indistinguishable from one that predates it.

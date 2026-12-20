@@ -476,6 +476,10 @@ impl ProtocolClient {
         let want_url = want_url.to_string();
         let want_req = want_req.clone();
         let mut attempt = 0u32;
+        // #183: one busy budget for the whole request, across new wants.
+        let busy_since = std::time::Instant::now();
+        let budget = crate::client::pack_put_retry_budget_secs();
+        let mut busy = 0u32;
         loop {
             let response = crate::client::send_control(
                 "POST /objects/want",
@@ -500,18 +504,50 @@ impl ProtocolClient {
                 want_response.request_id
             );
 
-            let sent = crate::client::send_control(
-                "GET /objects/pack",
-                crate::client::Retry::Never,
-                || {
-                    http.get(&pack_url)
-                        .header("X-Request-ID", &want_response.request_id)
-                        .send()
-                },
-            )
-            .await;
+            // #183: a busy server answers 503 with Retry-After before it
+            // looks at the request id, so the same GET is waited out and sent
+            // again, within the retry budget, without a new want.
+            let sent = loop {
+                let sent = crate::client::send_control(
+                    "GET /objects/pack",
+                    crate::client::Retry::Never,
+                    || {
+                        http.get(&pack_url)
+                            .header("X-Request-ID", &want_response.request_id)
+                            .send()
+                    },
+                )
+                .await;
+                if let Ok(r) = &sent
+                    && r.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                    && let Some(ra) = r.headers().get(reqwest::header::RETRY_AFTER)
+                {
+                    let wait = crate::client::rate_limit_backoff(busy, Some(ra));
+                    if !crate::client::pack_put_should_give_up(
+                        busy,
+                        busy_since.elapsed(),
+                        wait.as_millis() as u64,
+                        std::time::Duration::from_secs(budget),
+                        24,
+                    ) {
+                        tracing::warn!(
+                            attempt = busy + 1,
+                            wait_ms = wait.as_millis() as u64,
+                            "server busy (503 with Retry-After); waiting before asking for the pack again"
+                        );
+                        tokio::time::sleep(wait).await;
+                        busy += 1;
+                        continue;
+                    }
+                }
+                break sent;
+            };
             let retryable = match &sent {
                 Err(e) => !e.is_builder(),
+                // A busy answer whose wait ran past the budget is final.
+                Ok(r) if r.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+                    !r.headers().contains_key(reqwest::header::RETRY_AFTER)
+                }
                 Ok(r) => matches!(r.status().as_u16(), 502..=504),
             };
             if retryable && attempt + 1 < PACK_ATTEMPTS {
@@ -2172,5 +2208,36 @@ Content-Type: application/octet-stream
             result.is_err(),
             "a permanently truncating server must exhaust the budget and error,              not retry forever"
         );
+    }
+}
+
+#[cfg(test)]
+mod busy_pack_tests {
+    use crate::client::send_control_tests::{Step, scripted};
+
+    /// #183: a busy server's 503 with Retry-After on the pack GET is waited
+    /// out and the same request sent again, without a new want.
+    #[tokio::test]
+    async fn a_busy_pack_get_is_waited_out_with_the_same_request() {
+        let (url, seen) = scripted(vec![
+            Step::Json(r#"{"request_id":"r"}"#),
+            Step::Reply("503 Service Unavailable", "retry-after: 0\r\n"),
+            Step::Reply("503 Service Unavailable", "retry-after: 0\r\n"),
+            Step::Reply("200 OK", ""),
+        ])
+        .await;
+        let base = url.trim_end_matches("/x").to_string();
+        let client = crate::ProtocolClient::new(base.clone());
+        let req = crate::WantRequest {
+            want: vec!["w".into()],
+            have: Vec::new(),
+            filter: None,
+        };
+        let resp = client
+            .request_pack(&format!("{base}/objects/want"), &req)
+            .await
+            .expect("the pack arrives once the server is free");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(seen.lock().unwrap().len(), 4, "one want, three GETs");
     }
 }

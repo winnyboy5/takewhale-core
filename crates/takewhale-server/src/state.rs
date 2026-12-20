@@ -298,6 +298,10 @@ pub struct AppState {
     /// Storage written into each repo created through `POST /admin/repos` when
     /// the request names none. `None` keeps the repo on its own filesystem.
     pub default_storage: Option<takewhale_config::StorageConfig>,
+
+    /// #183: limits on pack work and upload memory, past which requests are
+    /// answered 503 with Retry-After.
+    pub load: Arc<crate::overload::LoadLimits>,
 }
 
 impl AppState {
@@ -354,6 +358,7 @@ impl AppState {
             metrics: None,
             encryption_master: None,
             default_storage: None,
+            load: Arc::new(crate::overload::LoadLimits::from_env()),
         }
     }
 
@@ -396,6 +401,7 @@ impl AppState {
             metrics: None,
             encryption_master: None,
             default_storage: None,
+            load: Arc::new(crate::overload::LoadLimits::from_env()),
         }
     }
 
@@ -459,7 +465,14 @@ impl AppState {
             metrics: None,
             encryption_master: None,
             default_storage: None,
+            load: Arc::new(crate::overload::LoadLimits::from_env()),
         })
+    }
+
+    /// #183: use `limits` for pack work and upload memory.
+    pub fn with_load_limits(mut self, limits: crate::overload::LoadLimits) -> Self {
+        self.load = Arc::new(limits);
+        self
     }
 
     /// Override the presigned URL TTL (called from `main` after reading config).
