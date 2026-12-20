@@ -566,11 +566,7 @@ impl CherryPickCmd {
             tree: tree_oid,
             parents: vec![current_oid],
             author: original_commit.author.clone(),
-            committer: takewhale_versioning::Signature {
-                name: original_commit.committer.name.clone(),
-                email: original_commit.committer.email.clone(),
-                timestamp: chrono::Utc::now(),
-            },
+            committer: crate::author::committer_now(repo_root, "cherry-pick").await?,
             message,
         };
 
@@ -689,11 +685,7 @@ impl CherryPickCmd {
                 tree,
                 parents: vec![tip],
                 author: picked.author.clone(),
-                committer: takewhale_versioning::Signature {
-                    name: picked.committer.name.clone(),
-                    email: picked.committer.email.clone(),
-                    timestamp: chrono::Utc::now(),
-                },
+                committer: crate::author::committer_now(repo_root, "cherry-pick").await?,
                 message,
             };
             tip = copy.write(odb.as_ref()).await?;

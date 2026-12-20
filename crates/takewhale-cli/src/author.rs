@@ -55,6 +55,27 @@ pub fn author_missing(action: &str) -> CodedError {
     )
 }
 
+/// The committer of a commit this command writes on someone else's behalf
+/// (#186): rebase and cherry-pick keep each commit's author, but the person
+/// running the command, now, is its committer. Refuses like a commit does when
+/// no identity is configured.
+pub async fn committer_now(
+    repo_root: &Path,
+    action: &str,
+) -> Result<takewhale_versioning::Signature> {
+    let (name, email) = resolve_author(repo_root, None, action).await?;
+    Ok(takewhale_versioning::Signature::now(name, email))
+}
+
+/// Who a reflog entry is by (#186): the configured identity, or
+/// `unknown`/`unknown` when none is set. A reflog line records a ref move, so
+/// it never blocks the command the way a missing author blocks a commit.
+pub async fn reflog_identity(repo_root: &Path) -> (String, String) {
+    resolve_author(repo_root, None, "record")
+        .await
+        .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()))
+}
+
 /// Resolve `(name, email)`. `flag` is the `--author "Name <email>"` value.
 pub async fn resolve_author(
     repo_root: &Path,

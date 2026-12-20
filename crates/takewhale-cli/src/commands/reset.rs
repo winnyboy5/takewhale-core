@@ -232,11 +232,13 @@ impl ResetCmd {
         }
 
         // Record to reflog
+        // #186: the configured identity, not a placeholder.
+        let (rl_name, rl_email) = crate::author::reflog_identity(&repo_root).await;
         let reflog_entry = ReflogEntry::now(
             old_oid,
             target_oid,
-            "Takewhale",
-            "takewhale@local",
+            &rl_name,
+            &rl_email,
             &format!("reset: moving to {}", &target_oid.to_hex()[..7]),
         );
         reflog.append("HEAD", &reflog_entry).await?;

@@ -1043,13 +1043,9 @@ impl BranchCmd {
             old_oid.to_hex().get(..8).unwrap_or("00000000"),
             branch_name
         );
-        let entry = ReflogEntry::now(
-            old_oid,
-            target_commit_oid,
-            "user",
-            "user@takewhale",
-            &reflog_msg,
-        );
+        // #186: the configured identity, not a placeholder.
+        let (rl_name, rl_email) = crate::author::reflog_identity(&repo_root).await;
+        let entry = ReflogEntry::now(old_oid, target_commit_oid, &rl_name, &rl_email, &reflog_msg);
         let _ = reflog.append("HEAD", &entry).await;
 
         // Clear the index (staging area) when switching branches

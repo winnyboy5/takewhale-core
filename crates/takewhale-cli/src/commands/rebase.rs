@@ -650,10 +650,7 @@ impl RebaseCmd {
                 tree: merged_tree,
                 parents: vec![new_parent],
                 author: original_commit.author.clone(),
-                committer: Signature::now(
-                    original_commit.committer.name.clone(),
-                    original_commit.committer.email.clone(),
-                ),
+                committer: crate::author::committer_now(repo_root, "rebase").await?,
                 message: original_commit.message.clone(),
             };
 
@@ -887,10 +884,7 @@ impl RebaseCmd {
                 tree: tree_oid,
                 parents: vec![state.new_parent],
                 author: original.author.clone(),
-                committer: Signature::now(
-                    original.committer.name.clone(),
-                    original.committer.email.clone(),
-                ),
+                committer: crate::author::committer_now(repo_root, "rebase").await?,
                 message: original.message.clone(),
             };
             resolved.check_case_collisions(&odb).await?;

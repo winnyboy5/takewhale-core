@@ -323,11 +323,13 @@ impl MergeCmd {
                     .await
                     .context("Failed to update working directory after squash merge")?;
                 let reflog = Reflog::new(&storage_path);
+                // #186: the configured identity, not a placeholder.
+                let (rl_name, rl_email) = crate::author::reflog_identity(&repo_root).await;
                 let entry = ReflogEntry::now(
                     our_oid,
                     commit_oid,
-                    "user",
-                    "user@takewhale",
+                    &rl_name,
+                    &rl_email,
                     &format!("merge {}: squash merge (ff)", branch),
                 );
                 let _ = reflog.append("HEAD", &entry).await;
@@ -374,8 +376,9 @@ impl MergeCmd {
                 // Record reflog entry
                 let reflog = Reflog::new(&storage_path);
                 let reflog_msg = format!("merge {}: fast-forward", branch);
-                let entry =
-                    ReflogEntry::now(our_oid, their_oid, "user", "user@takewhale", &reflog_msg);
+                // #186: the configured identity, not a placeholder.
+                let (rl_name, rl_email) = crate::author::reflog_identity(&repo_root).await;
+                let entry = ReflogEntry::now(our_oid, their_oid, &rl_name, &rl_email, &reflog_msg);
                 let _ = reflog.append("HEAD", &entry).await;
 
                 if output::machine_mode() {
@@ -479,8 +482,9 @@ impl MergeCmd {
             } else {
                 format!("merge {}: merge commit", branch)
             };
-            let entry =
-                ReflogEntry::now(our_oid, commit_oid, "user", "user@takewhale", &reflog_msg);
+            // #186: the configured identity, not a placeholder.
+            let (rl_name, rl_email) = crate::author::reflog_identity(&repo_root).await;
+            let entry = ReflogEntry::now(our_oid, commit_oid, &rl_name, &rl_email, &reflog_msg);
             let _ = reflog.append("HEAD", &entry).await;
             merged_oid = Some(commit_oid);
 
@@ -736,13 +740,9 @@ impl MergeCmd {
         // Record reflog
         let reflog = Reflog::new(&takewhale_dir);
         let reflog_msg = "merge: continue (resolved conflicts)".to_string();
-        let entry = ReflogEntry::now(
-            current_oid,
-            commit_oid,
-            "user",
-            "user@takewhale",
-            &reflog_msg,
-        );
+        // #186: the configured identity, not a placeholder.
+        let (rl_name, rl_email) = crate::author::reflog_identity(&repo_root).await;
+        let entry = ReflogEntry::now(current_oid, commit_oid, &rl_name, &rl_email, &reflog_msg);
         let _ = reflog.append("HEAD", &entry).await;
 
         // Clean up merge state after successful commit
