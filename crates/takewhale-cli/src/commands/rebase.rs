@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use takewhale_versioning::{
     CheckoutManager, Commit, Index, LcaFinder, MergeEngine, MergeStrategy, ObjectDatabase,
-    ObjectType, Oid, Ref, RefDatabase, Signature, Tree, apply_merge_to_workdir, resolve_revision,
+    ObjectType, Oid, Ref, RefDatabase, Tree, apply_merge_to_workdir, resolve_revision,
 };
 
 use super::super::output::{self, ConflictStop};

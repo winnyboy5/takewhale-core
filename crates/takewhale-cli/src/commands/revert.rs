@@ -486,7 +486,7 @@ impl RevertCmd {
             // Reflog
             let reflog = Reflog::new(storage_path);
             // #186: the configured identity, not a placeholder.
-            let (rl_name, rl_email) = crate::author::reflog_identity(&repo_root).await;
+            let (rl_name, rl_email) = crate::author::reflog_identity(repo_root).await;
             let entry = ReflogEntry::now(
                 head_oid,
                 new_commit_oid,
