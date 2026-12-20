@@ -191,6 +191,9 @@ impl CherryPickCmd {
     }
 
     async fn start_cherrypick(&self, repo_root: &PathBuf) -> Result<Outcome> {
+        // #186: the runner is each new commit's committer; refuse before
+        // anything is written when no identity is configured.
+        crate::author::committer_now(repo_root, "cherry-pick").await?;
         // X1: a stop after the first version cannot be continued or skipped
         // without mixing the versions, so refuse before anything is written.
         if self.no_commit && self.commits.len() > 1 {
@@ -595,6 +598,9 @@ impl CherryPickCmd {
     /// refuses the whole copy (`would_conflict`) with nothing written to the
     /// branch, so the person can switch there and copy with the resolver.
     async fn pick_onto(&self, repo_root: &std::path::Path, branch: &str) -> Result<Outcome> {
+        // #186: the runner is each new commit's committer; refuse before
+        // anything is written when no identity is configured.
+        crate::author::committer_now(repo_root, "cherry-pick").await?;
         if self.no_commit {
             return Err(output::CodedError::new(
                 "invalid_args",
@@ -733,6 +739,9 @@ impl CherryPickCmd {
     }
 
     async fn continue_cherrypick(&self, repo_root: &PathBuf) -> Result<Outcome> {
+        // #186: the runner is each new commit's committer; refuse before
+        // anything is written when no identity is configured.
+        crate::author::committer_now(repo_root, "cherry-pick").await?;
         let state_path = repo_root.join(".takewhale/CHERRY_PICK_STATE");
         if !state_path.exists() {
             anyhow::bail!("No cherry-pick in progress");

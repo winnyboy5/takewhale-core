@@ -7,6 +7,7 @@
 //! placeholder.
 
 use assert_cmd::Command;
+use predicates::prelude::PredicateBooleanExt;
 use std::fs;
 use std::path::Path;
 use takewhale_versioning::{Commit, RefDatabase};
@@ -95,4 +96,25 @@ fn reflog_names_the_runner() {
     let text = String::from_utf8_lossy(&out);
     assert!(text.contains("\"committer\":\"Bob\""), "reflog: {text}");
     assert!(!text.contains("Takewhale\""), "no placeholder: {text}");
+}
+
+/// Without an identity, cherry-pick refuses before touching the working
+/// tree, so nothing is left half-applied.
+#[test]
+fn cherry_pick_without_identity_changes_nothing() {
+    let t = two_branches();
+    let mut c = tw(t.path(), "unused");
+    c.env_remove("TAKEWHALE_AUTHOR_NAME")
+        .env_remove("TAKEWHALE_AUTHOR_EMAIL")
+        .args(["cherry-pick", "feature"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "author identity is not configured",
+        ))
+        .stderr(predicates::str::contains("--author").not());
+    assert!(
+        !t.path().join("f.txt").exists(),
+        "the pick must not be applied"
+    );
 }

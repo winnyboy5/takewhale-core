@@ -35,6 +35,12 @@ pub async fn configured_author(repo_root: &Path) -> Result<(Option<String>, Opti
 }
 
 pub fn author_missing(action: &str) -> CodedError {
+    // Only commit takes --author; naming it for rebase or cherry-pick misleads.
+    let flag = if action == "commit" {
+        "\n\nor pass --author \"Your Name <you@example.com>\"."
+    } else {
+        ""
+    };
     CodedError::new(
         "author_missing",
         format!(
@@ -49,8 +55,7 @@ pub fn author_missing(action: &str) -> CodedError {
              \x20\x20takewhale config set author.email you@example.com\n\n\
              or for a single command:\n\n\
              \x20\x20TAKEWHALE_AUTHOR_NAME=\"Your Name\" \
-             TAKEWHALE_AUTHOR_EMAIL=\"you@example.com\" takewhale {action} ...\n\n\
-             or pass --author \"Your Name <you@example.com>\"."
+             TAKEWHALE_AUTHOR_EMAIL=\"you@example.com\" takewhale {action} ...{flag}"
         ),
     )
 }
@@ -63,7 +68,16 @@ pub async fn committer_now(
     repo_root: &Path,
     action: &str,
 ) -> Result<takewhale_versioning::Signature> {
-    let (name, email) = resolve_author(repo_root, None, action).await?;
+    // Resolved once per process: a long rebase reads the config once, and a
+    // deprecation warning in it shows once. Only a success is kept.
+    static WHO: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    let (name, email) = match WHO.get() {
+        Some(who) => who.clone(),
+        None => {
+            let who = resolve_author(repo_root, None, action).await?;
+            WHO.get_or_init(|| who).clone()
+        }
+    };
     Ok(takewhale_versioning::Signature::now(name, email))
 }
 

@@ -376,6 +376,9 @@ impl RebaseCmd {
             upstream_oid,
             commit_oids.clone(),
         );
+        // #186: the runner is each new commit's committer; refuse before
+        // anything is written when no identity is configured.
+        crate::author::committer_now(&repo_root, "rebase").await?;
         state.save(&repo_root)?;
 
         // Rebase commits one by one
@@ -774,6 +777,9 @@ impl RebaseCmd {
         if !RebaseState::in_progress(repo_root) {
             anyhow::bail!("No rebase in progress");
         }
+        // #186: the runner is each new commit's committer; refuse before
+        // anything is written when no identity is configured.
+        crate::author::committer_now(repo_root, "rebase").await?;
 
         let mut state = RebaseState::load(repo_root)?;
 
