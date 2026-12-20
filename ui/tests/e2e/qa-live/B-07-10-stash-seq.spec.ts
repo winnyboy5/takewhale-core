@@ -1,13 +1,14 @@
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test, type Page } from '@playwright/test'
-import { CORPUS, WORK } from './env'
+import { CORPUS, WORK, launchApp, quitApp } from './env'
 import { ensureBig } from './big'
 import { Recorder, closeTerm, workDir } from './rec'
 import { choose, dialogText, flat, go, openRepo, refocus, toWelcome, visibleErrors } from './gui'
 import { intCheck, sha256, walk } from './integrity'
 
-// B-07 stash, B-08 rebase, B-09 cherry-pick, B-10 bisect. Each case builds its own small repository.
+// B-07 stash, B-08 rebase, B-09 cherry-pick, B-10 bisect, B-11 cherry-pick without a name (#186).
+// Each case builds its own small repository.
 interface Commit { oid: string; parents: string[]; summary: string }
 const banner = (n: number) => `creative-pairs/ai/banner_v${n}.ai`
 const P1 = 'freepik__talk__71826.jpeg'
@@ -414,4 +415,41 @@ test('B-10 Bisect over 16 versions', async () => {
   await intCheck(rec, repo)
   await rec.finish()
   await closeTerm()
+})
+
+test('B-11 Cherry-pick without a name: refused before anything changes (#186)', async () => {
+  // The repository is built by the harness CLI, which has an identity; the app runs without
+  // TAKEWHALE_AUTHOR_* and with a throwaway HOME (as in G-01a), so it has no name to
+  // record. A copy must then be refused up front: no version, no file, no state left.
+  const home = join(WORK, 'B-11-home')
+  rmSync(home, { recursive: true, force: true }); mkdirSync(home, { recursive: true })
+  await quitApp()
+  await launchApp({ HOME: home }, ['TAKEWHALE_AUTHOR_NAME', 'TAKEWHALE_AUTHOR_EMAIL'])
+  const rec = await Recorder.start('B-11', 'cherry-pick-no-identity', { gui: true })
+  const page = rec.page!
+  try {
+    // The harness CLI still has the author set (CLI_ENV), so the setup commits work.
+    const { repo, k } = await seqRepo(rec, 'B-11')
+    const logBefore = (await k.log()).map((c) => c.oid)
+    const treeBefore = await k.tree()
+    await rec.step('Open Advanced tools > cherry-pick on main, copy "feat: extra art"', async () => {
+      await open(page, repo, 'settings/advanced'); await tool(page, /cherry-pick/i)
+      await choose(page, 'From branch', 'feat')
+      await choose(page, 'Copy this version', /feat: extra art/)
+      await page.getByRole('button', { name: 'Copy version' }).first().click(); await page.waitForTimeout(600)
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Copy version' }).click(); await page.waitForTimeout(6000)
+    })
+    const said = await says(page, 'pick')
+    rec.note(`no identity: ${said}`)
+    rec.check(/name and email/i.test(said) && !raw(said), 'the copy is refused, asking for a name and email in plain words', said.slice(0, 300))
+    rec.check(JSON.stringify((await k.log()).map((c) => c.oid)) === JSON.stringify(logBefore), 'no version was made')
+    rec.check(JSON.stringify(await k.tree()) === JSON.stringify(treeBefore), 'no file changed (nothing half-applied)')
+    rec.check(k.left().length === 0, 'no cherry-pick is left in progress', k.left().join(','))
+    await intCheck(rec, repo)
+  } finally {
+    await rec.finish()
+    await closeTerm()
+    await quitApp()
+    await launchApp()
+  }
 })

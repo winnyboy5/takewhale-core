@@ -2,7 +2,7 @@
 # Generalizes dev-tests\standalone-deep-v11\scripts\run_remote.ps1 onto the qa-suite contract.
 # For each backend in $QA.Backends: start a per-run takewhale-server (scripts\lib\remote.ps1),
 # push a mixed fixture set, clone, hash-parity, fetch, pull, single-file download, branch
-# delete on remote, tag push/pull, partial clone (#154). Missing credentials -> backend recorded as SKIP, phase
+# delete on remote, tag push/pull, partial clone (#154, #180). Missing credentials -> backend recorded as SKIP, phase
 # still passes; any parity/op failure on a non-skipped backend fails the phase.
 #
 # Output: $QA.Logs\remote_results.tsv (backend, op, sizeMB, sec, MBps, parity, detail)
@@ -324,6 +324,19 @@ foreach ($backend in $QA.Backends) {
         $r = Invoke-TW $PC @("fsck") $Phase -TimeoutSec 1200
         $counted = $r.Out -match 'not downloaded yet \(partial clone\): [1-9]'
         Rec $backend "partial-fsck" "" $r.Sec (($r.Exit -eq 0) -and $counted) "exit=$($r.Exit) promised-counted=$counted"
+
+        # #180: the clone pushes only to the server it came from. Pointing
+        # 'origin' at another URL (here a different repo path on the same
+        # server) must refuse the push before anything is sent; pointing it
+        # back must push again.
+        $moved = "$($srv.Url)-moved"
+        Invoke-TW $PC @("remote", "set-url", "origin", $moved) $Phase | Out-Null
+        $r = Invoke-TW $PC @("push", "origin", "qa-partial-$backend") $Phase -TimeoutSec 600
+        $refused = ($r.Exit -ne 0) -and ($r.Out -match 'this partial clone came from')
+        Invoke-TW $PC @("remote", "set-url", "origin", $srv.Url) $Phase | Out-Null
+        $back = Invoke-TW $PC @("push", "origin", "qa-partial-$backend") $Phase -TimeoutSec 600
+        Rec $backend "partial-url-guard" "" $r.Sec ($refused -and ($back.Exit -eq 0)) `
+          "moved-exit=$($r.Exit) refused-with-reason=$refused back-exit=$($back.Exit)"
       }
     }
     # back to the incremental commit: drop the scene commits made above

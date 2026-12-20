@@ -15,6 +15,8 @@
 #   A11 chunk-delta chain depth over a run of similar versions -> stays <= MAX_DELTA_DEPTH
 #   A12 fabricated chunk-delta cycle / self-loop -> fsck detects and terminates
 #   A13 per-chunk fallback (packs disabled) -> completes without tripping rate limits
+#   A20 oversized chunk / chunk-delta upload -> 413 before the body is buffered (#184)
+#   A21 one pack job at a time -> parallel clones still finish, byte for byte (#183)
 #
 # Output: $QA.Logs\abuse_results.tsv (drill, pass, detail)
 
@@ -1225,6 +1227,116 @@ function Drill-A13-PerChunkFallbackNoRateLimit {
 }
 
 # ---------------------------------------------------------------------------
+# A20 (#184): a chunk or chunk-delta upload larger than one pack entry is
+# refused with 413 before the server buffers it, instead of being held up to
+# the 2 GiB request limit. One byte over the cap: 5 + 64 MiB + 64 KiB + 1.
+# ---------------------------------------------------------------------------
+function Drill-A20-OversizedUploadRefused {
+  $drill = "A20-oversized-upload-413"
+  $srv = $null
+  try {
+    $srv = Start-QaServer -Backend "local" -Phase "$Phase-A20"
+    $over = New-Object byte[] (5 + 64MB + 64KB + 1)
+    $id = "a" * 64
+    $got = @()
+    foreach ($path in @("chunks", "chunk-deltas")) {
+      $code = 0
+      try {
+        $resp = Invoke-WebRequest -Uri "$($srv.Url)/$path/$id" -Method Put -Body $over `
+          -ContentType "application/octet-stream" -Headers @{ "x-takewhale-delta-base" = ("b" * 64) } `
+          -UseBasicParsing -TimeoutSec 120 -ErrorAction Stop
+        $code = [int]$resp.StatusCode
+      } catch {
+        if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode } else { $code = -1 }
+      }
+      $got += "$path=$code"
+    }
+    $pass = ($got -join " ") -eq "chunks=413 chunk-deltas=413"
+    Rec $drill $pass ("{0} (expected 413 for a body one byte over the cap)" -f ($got -join " "))
+  } catch {
+    if ("$_" -match "^SKIP:") { Rec $drill "SKIP" "$_" } else { Rec $drill $false "unexpected error: $_" }
+  } finally {
+    Stop-QaServer $srv
+  }
+}
+
+# ---------------------------------------------------------------------------
+# A21 (#183): with the server limited to one pack job at a time, parallel
+# clones must still all finish with the right bytes: a clone that finds the
+# server busy gets 503 with Retry-After and waits it out. How many busy answers
+# the server gave is reported; whether any occur depends on timing, and the
+# busy path itself is proven deterministically by cli_server_busy_test.
+# ---------------------------------------------------------------------------
+function Drill-A21-BusyServerWaitedOut {
+  $drill = "A21-busy-server-waited-out"
+  $srv = $null
+  $prevJobs = $env:TAKEWHALE_MAX_PACK_JOBS
+  $procs = @()
+  try {
+    $env:TAKEWHALE_MAX_PACK_JOBS = "1"
+    $srv = Start-QaServer -Backend "local" -Phase "$Phase-A21"
+    $repo = New-SandboxRepo "a21-busy" $Phase
+    for ($i = 0; $i -lt 3; $i++) {
+      New-QaBinaryFixture (Join-Path $repo "part$i.bin") 12 (92100 + $i)
+    }
+    $want = @{}
+    for ($i = 0; $i -lt 3; $i++) { $want["part$i.bin"] = Get-QaHash (Join-Path $repo "part$i.bin") }
+    Invoke-TW $repo @("add", ".") $Phase | Out-Null
+    Invoke-TW $repo @("commit", "-m", "busy") $Phase | Out-Null
+    Invoke-TW $repo @("remote", "add", "origin", $srv.Url) $Phase | Out-Null
+    $push = Invoke-TW $repo @("push", "-u", "origin", "main") $Phase -TimeoutSec 1800
+
+    $n = 4
+    $dests = @()
+    for ($k = 0; $k -lt $n; $k++) {
+      $dest = Join-Path $QA.Work "a21-clone-$k"
+      Remove-Item $dest -Recurse -Force -ErrorAction SilentlyContinue
+      $dests += $dest
+      $p = Start-Process -FilePath $QA.TW -ArgumentList @("clone", "`"$($srv.Url)`"", "`"$dest`"") `
+        -PassThru -NoNewWindow `
+        -RedirectStandardOutput (Join-Path $QA.Logs "a21-clone-$k.out") `
+        -RedirectStandardError (Join-Path $QA.Logs "a21-clone-$k.err")
+      # PS 5.1: read .Handle while the process runs, or .ExitCode stays $null.
+      $null = $p.Handle
+      $procs += $p
+    }
+    $exits = @()
+    foreach ($p in $procs) {
+      if (-not $p.WaitForExit(1800 * 1000)) {
+        try { $p.Kill() } catch {}
+        $exits += "timeout"
+      } else {
+        # The untimed wait lets redirected output finish, so ExitCode is set.
+        $p.WaitForExit()
+        $exits += $p.ExitCode
+      }
+    }
+    $bad = 0
+    foreach ($dest in $dests) {
+      foreach ($f in $want.Keys) {
+        $fp = Join-Path $dest $f
+        if (-not (Test-Path $fp) -or ((Get-QaHash $fp) -ne $want[$f])) { $bad++ }
+      }
+    }
+    $busy = 0
+    if ($srv.OutLog -and (Test-Path $srv.OutLog)) {
+      $log = Get-Content $srv.OutLog -Raw -EA SilentlyContinue
+      if ($log) { $busy = ([regex]::Matches($log, 'status=503')).Count }
+    }
+    $allOk = (($exits | Where-Object { "$_" -ne "0" }).Count -eq 0)
+    $pass = ($push.Exit -eq 0) -and $allOk -and ($bad -eq 0)
+    Rec $drill $pass ("push=$($push.Exit) clone-exits=$($exits -join ',') mismatched-files=$bad " +
+      "busy-answers=$busy (TAKEWHALE_MAX_PACK_JOBS=1, $n parallel clones)")
+  } catch {
+    if ("$_" -match "^SKIP:") { Rec $drill "SKIP" "$_" } else { Rec $drill $false "unexpected error: $_" }
+  } finally {
+    foreach ($p in $procs) { if (-not $p.HasExited) { try { $p.Kill() } catch {} } }
+    Stop-QaServer $srv
+    $env:TAKEWHALE_MAX_PACK_JOBS = $prevJobs
+  }
+}
+
+# ---------------------------------------------------------------------------
 Write-QaLog $Phase "=== 07_abuse start ==="
 
 # TW_QA_DRILLS runs just the named drills; empty = all. Same shape as 10_scale.
@@ -1808,6 +1920,8 @@ if (_Want "A16") { Drill-A16-EncryptionLifecycle }
 if (_Want "A17") { Drill-A17-EncryptionRecovery }
 if (_Want "A18") { Drill-A18-CloneResumeAfterKill }
 if (_Want "A19") { Drill-A19-CloneSetupFailureStillCleansUp }
+if (_Want "A20") { Drill-A20-OversizedUploadRefused }
+if (_Want "A21") { Drill-A21-BusyServerWaitedOut }
 
 Write-QaLog $Phase "=== 07_abuse done: overall=$(if ($script:AllPass) { 'PASS' } else { 'FAIL' }) ==="
 # Teardown: reclaim this phase's own work/ scratch so a long campaign cannot run the
