@@ -1,299 +1,171 @@
 # takewhale log
 
-Show commit history.
+`log` shows the history of saved versions, newest first.
+You can filter it by count, date, author, message, branch or file.
 
-## Synopsis
+## When to use it
+
+- You want to see what was saved, by whom and when.
+- You need a version id for `diff`, `reset`, `cherry-pick` or `bisect`.
+- You want to see what one branch has that another does not.
+
+## Usage
 
 ```bash
-takewhale log [OPTIONS] [<revision>] [[--] <path>...]
+takewhale log [OPTIONS] [REVISION] [PATHS]...
 ```
 
-## Description
+`REVISION` is where the history starts: a branch, tag, version id or `HEAD~N`. It defaults to `HEAD`. It can also be a range (see below).
 
-Shows the commit logs, displaying commit history with metadata, messages, and statistics. Takewhale log provides enhanced insights including compression metrics, deduplication statistics, and storage efficiency trends over time.
+`PATHS` keep only versions that touched those files. Give a revision first, for example `takewhale log HEAD hero.psd`.
 
-The log output shows commits in reverse chronological order by default, with the most recent commits appearing first.
+> **Warning:** `takewhale log -- hero.psd` does not work. Takewhale reads the file name as a revision and fails. Write `takewhale log HEAD hero.psd` instead.
 
-## Options
+## Flags
 
-### Output Format
+| Flag | What it does | Default |
+|---|---|---|
+| `-n`, `--max-count <NUM>` | Show at most this many versions. `-5` works as a shortcut. | all |
+| `--skip <NUM>` | Skip this many versions first. | 0 |
+| `--oneline` | One line per version: short id and subject. | off |
+| `--graph` | Draw the branch lines beside each version. | off |
+| `--stat` | List the files each version changed. | off |
+| `--author <PATTERN>` | Only versions whose author name or email contains this text. | all |
+| `--grep <PATTERN>` | Only versions whose message contains this text. | all |
+| `--since <DATE>` | Only versions on or after this date. | none |
+| `--until <DATE>` | Only versions on or before this date. | none |
+| `--format <TMPL>` | Print each version with a template (see below). | full layout |
+| `--all` | Start from every branch. | off |
+| `-v`, `--verbose` | Print more. | off |
+| `-q`, `--quiet` | Print less. | off |
 
-#### `--oneline`
-Condensed output showing one commit per line with short OID and message.
+The [global options](./README.md#options-every-command-takes) work too.
 
-#### `--format=<template>`
-Format each commit using a template string. Supported placeholders: `%H` (full BLAKE3 OID), `%h` (short OID), `%s` (subject), `%aN`/`%an` (author name), `%ae` (author email), `%ad` (author date), `%n` (newline).
+- `--author` and `--grep` match exact text. Upper and lower case count.
+- `--since` and `--until` take `YYYY-MM-DD` or an RFC 3339 time such as `2026-01-31T14:30:00Z`. Words like "2 weeks ago" are not accepted.
 
-#### `-n <number>`, `--max-count=<number>`
-Limit number of commits to show.
+## Template placeholders
 
-#### `--skip=<number>`
-Skip the first N commits before showing output.
-
-#### `--since=<date>`
-Show commits more recent than specified date.
-
-#### `--until=<date>`
-Show commits older than specified date.
-
-#### `--author=<pattern>`
-Filter commits by author name or email.
-
-#### `--grep=<pattern>`
-Filter commits by message content.
-
-#### `--all`
-Show commits from all branches.
-
-#### `-- <path>...`
-Show only commits affecting specified paths.
-
-### Display Options
-
-#### `--graph`
-Draw ASCII graph showing branch and merge history.
-
-#### `--stat`
-Show file change statistics for each commit.
-
-## Format Placeholders
-
-Custom format strings support these placeholders:
-
-| Placeholder | Meaning |
-|-------------|---------|
-| `%H` | Full BLAKE3 commit OID (64 hex chars) |
-| `%h` | Abbreviated OID (first 7 chars) |
-| `%s` | Subject (first line of message) |
-| `%aN`, `%an` | Author name |
-| `%ae` | Author email |
-| `%ad` | Author date |
-| `%n` | Literal newline |
-| `%%` | Literal `%` |
+| Placeholder | Shows |
+|---|---|
+| `%H` | Full version id (64 hex characters). |
+| `%h` | Short id (7 characters). |
+| `%s` | Subject: the first line of the message. |
+| `%an`, `%aN` | Author name. |
+| `%ae` | Author email. |
+| `%ad` | Author date. |
+| `%n` | A new line. |
+| `%%` | A `%` sign. |
 
 ## Examples
 
-### Basic log
+Full history:
 
 ```bash
-$ takewhale log
-commit a3c8f9d2e1b4f6a8c5d7e9f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1
-Author: Alice Developer <alice@example.com>
-Date:   Mon Jan 15 14:30:22 2024 -0800
-
-    Add promotional video assets
-
-    Uploaded 5 new video files for Q1 marketing campaign.
-    Includes various resolution versions and format variants.
-
-    Compression: 410.2 MB → 75.9 MB (81.5% savings)
-    Deduplication: 8 chunks (12.3 MB saved)
-    Files: 5 added
-
-commit b4d7e1a9f2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9
-Author: Bob Designer <bob@example.com>
-Date:   Sun Jan 14 09:15:47 2024 -0800
-
-    Update brand identity assets
-
-    - Updated logo files with new color scheme
-    - Added high-res versions for print media
-    - Removed deprecated logo variants
-
-    Compression: 156.8 MB → 28.4 MB (81.9% savings)
-    Files: 12 changed (8 added, 3 modified, 1 deleted)
+takewhale log
 ```
 
-### One-line format
+```text
+commit a1ee6322add3e06faf422888889efd61e32ba1e85e05b2cc6c2944551683723c
+Author: Sam Lee <sam@example.com>
+Date:   2026-12-20 23:14:20.751128071 UTC
+
+    Edit notes
+```
+
+One line each:
 
 ```bash
-$ takewhale log --oneline
-a3c8f9d Add promotional video assets
-b4d7e1a Update brand identity assets
-c5e9f2b Quick fix: correct video resolution
-d6f0a3c Initial commit with base assets
+takewhale log --oneline
 ```
 
-### Limited count
+```text
+a1ee632 Edit notes
+0ca0dbe Add hero
+```
+
+The last 3 versions:
 
 ```bash
-$ takewhale log -n 3
-commit a3c8f9d...
-...
-
-commit b4d7e1a...
-...
-
-commit c5e9f2b...
-...
+takewhale log -n 3
 ```
 
-### Graph view
+Your own template:
 
 ```bash
-$ takewhale log --graph --oneline --all
-* a3c8f9d (HEAD -> main) Add promotional video assets
-* b4d7e1a Update brand identity assets
-| * c5e9f2b (feature/video-opt) Optimize video encoding
-|/
-* d6f0a3c Initial commit with base assets
+takewhale log --format="%h - %an : %s"
 ```
 
-### Date range filtering
+```text
+a1ee632 - Sam Lee : Edit notes
+0ca0dbe - Sam Lee : Add hero
+```
+
+Files changed in the last version:
 
 ```bash
-$ takewhale log --since="2 weeks ago" --until="3 days ago"
-commit b4d7e1a...
-Author: Bob Designer <bob@example.com>
-Date:   Sun Jan 14 09:15:47 2024 -0800
-
-    Update brand identity assets
-...
+takewhale log --stat -n 1
 ```
 
-### Author filtering
+```text
+ notes.txt | modified
+ 1 file(s) changed, 0 added, 1 modified, 0 deleted
+```
+
+Versions that touched one file:
 
 ```bash
-$ takewhale log --author="Alice" --oneline
-a3c8f9d Add promotional video assets
-e7g1b4d Add product photography
-f8h2c5e Major redesign of homepage assets
+takewhale log --oneline HEAD hero.psd
 ```
 
-### Path-specific history
+Versions in a date range:
 
 ```bash
-$ takewhale log -- videos/
-commit a3c8f9d...
-Author: Alice Developer <alice@example.com>
-Date:   Mon Jan 15 14:30:22 2024 -0800
-
-    Add promotional video assets
-
-    Files in videos/ directory:
-    - videos/promo_1080p.mp4 (added)
-    - videos/promo_4k.mp4 (added)
-    - videos/promo_mobile.mp4 (added)
+takewhale log --since 2026-01-01 --until 2026-12-31
 ```
 
-### Stat output
+Every branch, as a graph:
 
 ```bash
-$ takewhale log --stat -n 1
-commit a3c8f9d2e1b4f6a8c5d7e9f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1
-Author: Alice Developer <alice@example.com>
-Date:   2024-01-15 14:30:22
-
-    Add promotional video assets
-
- videos/promo_1080p.mp4 | new file
- videos/promo_4k.mp4    | new file
- videos/promo_mobile.mp4 | new file
- assets/thumbnail.jpg   | new file
- metadata.json          | modified
- 5 file(s) changed, 4 added, 1 modified, 0 deleted
+takewhale log --all --graph --oneline
 ```
 
-### Custom format
+## Compare two branches with a range
+
+A range picks versions by which branch has them.
+
+```mermaid
+gitGraph
+    commit id: "A"
+    branch feature
+    checkout feature
+    commit id: "F1"
+    commit id: "F2"
+    checkout main
+    commit id: "M1"
+```
+
+- `main..feature` shows what `feature` has that `main` does not: `F1` and `F2`.
+- `main...feature` shows what either side has that the other does not: `F1`, `F2` and `M1`.
+- An empty side means `HEAD`, as in `..feature` or `main..`.
 
 ```bash
-$ takewhale log --format="%h - %an : %s" -n 3
-a3c8f9d - Alice Developer : Add promotional video assets
-b4d7e1a - Bob Designer : Update brand identity assets
-c5e9f2b - Alice Developer : Quick fix: correct video resolution
+takewhale log --oneline main..feature
+takewhale log --oneline main...feature
 ```
 
-### Search commit messages
+`--all` cannot be used with a range. Takewhale stops and asks you to drop one of them.
 
-```bash
-$ takewhale log --grep="video" --oneline
-a3c8f9d Add promotional video assets
-c5e9f2b Quick fix: correct video resolution
-h0j4e7g Add training video series
-```
+## Common errors
 
-### Branch history
-
-```bash
-$ takewhale log feature/video-opt --oneline
-c5e9f2b Optimize video encoding parameters
-i1k5f8h Add batch processing script
-j2l6g9i Update compression profiles
-```
-
-## Starting Revisions
-
-`log` walks history from a starting revision (branch, tag, commit hash,
-`HEAD~N`, or a full ref path), or from a range:
-
-- `A..B`: commits reachable from `B` but not from `A` ("what `B` has that
-  `A` does not").
-- `A...B`: commits reachable from either side but not from both.
-- An empty side means `HEAD` (`..feature`, `main..`).
-
-`--all` cannot be combined with a range.
-
-```bash
-# What feature adds on top of main
-$ takewhale log main..feature --oneline
-
-# Both sides since they split
-$ takewhale log main...feature --oneline
-```
-
-```bash
-# Commits reachable from a branch
-$ takewhale log feature/video-opt
-
-# Commits reachable from a tag
-$ takewhale log v1.0.0
-
-# Starting N commits back
-$ takewhale log HEAD~5
-
-# All branches
-$ takewhale log --all
-```
-
-## Exit Status
-
-- **0**: Success, commits displayed
-- **1**: Error accessing repository or objects
-
-## Notes
-
-### Performance Tips
-
-For very large histories:
-```bash
-# Limit depth
-$ takewhale log -n 100
-
-# Filter early
-$ takewhale log --since="1 month ago"
-```
-
-### Commit OIDs
-
-All commit OIDs are BLAKE3 hashes (64 hex characters). `--oneline` displays the
-first 7 characters; `--format=%H` prints the full 64-character OID.
-
-
-## Common options
-
-Accepted by this command in addition to the options above.
-
-| Flag | Description |
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-q`, `--quiet` | Suppress output |
-| `-v`, `--verbose` | Enable verbose output |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `Invalid revision: <word>` | `log` read your word as a revision. Check the name. For a file, put a revision first: `takewhale log HEAD <file>`. |
+| `--since: could not parse "<text>" as a date` | Use `YYYY-MM-DD` or an RFC 3339 time. |
+| `No commits to show` | No version matched your filters. Check case in `--grep` and `--author`. |
 
-- [takewhale show](./show.md) - Show commit details
-- [takewhale diff](./diff.md) - Show changes between commits
-- [takewhale branch](./branch.md) - List, create, or delete branches
-- [takewhale reflog](./reflog.md) - Show reference log
+## See also
+
+- [show](./show.md): see one version in detail.
+- [diff](./diff.md): compare versions.
+- [reflog](./reflog.md): where branches pointed before.

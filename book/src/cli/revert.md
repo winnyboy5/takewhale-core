@@ -1,151 +1,115 @@
 # takewhale revert
 
-Revert a commit by creating a new inverse commit.
+`revert` undoes a saved version by saving a new version that does the opposite. History stays as it was, so it is safe for versions you already pushed.
 
-## Synopsis
+## When to use it
+
+- A pushed version broke something and you want it undone.
+- You want to undo one old version but keep everything after it.
+
+> **Tip:** For versions you have not pushed, [reset](./reset.md) is often simpler.
+
+## Usage
 
 ```bash
 takewhale revert [OPTIONS] <COMMITS>...
 takewhale revert --continue
-takewhale revert --abort
 takewhale revert --skip
+takewhale revert --abort
 ```
 
-## Description
+`COMMITS` are one or more versions: a full or short id, a branch, or `HEAD~N`.
 
-Creates new commits that undo the changes introduced by the specified commits.
-Unlike `takewhale reset`, `revert` **preserves history** — the original commits
-remain, and new "revert" commits are added. Safe to use on pushed commits.
-The working directory is automatically updated to reflect the reverted state.
+## What revert does
 
-Multiple commits are reverted in reverse order (newest first).
+This picture shows a new version that undoes an older one.
 
-## Arguments
+```mermaid
+flowchart LR
+    A["Version A"] --> B["Version B: bad change"]
+    B --> C["Version C"]
+    C --> R["Revert of B"]
+```
 
-#### `<COMMITS>`
-One or more commits to revert. Accepts full or short OIDs and branch-relative
-refs (e.g., `HEAD~2`).
+- Takewhale undoes the versions in the order you list them.
+- Each undo is saved as a new version. Its message is `Revert "<old message>"`, then `This reverts commit <id>.`
+- Your files are updated to match.
+- The new version carries your name and email. If they are not set, `revert` refuses with `author_missing`.
 
-## Options
+## Flags
 
-#### `-n`, `--no-commit`
-Apply the inverse changes to the working tree without creating commits.
-Allows inspection and editing before committing. Takes one version at a time:
-with several versions the command refuses and changes nothing. Undo them one
-at a time, or leave out `-n` to save each one.
+| Flag | What it does | Default |
+|---|---|---|
+| `-n`, `--no-commit` | Apply the undo to your files and stage it, but do not save. One version at a time only. | Off |
+| `-m`, `--message <MESSAGE>` | Use your own message for the new version. | `Revert "<old message>"` |
+| `--continue` | Go on after you fixed a conflict. | Off |
+| `--skip` | Drop the version that stopped, and go on with the rest. | Off |
+| `--abort` | Cancel the revert and go back to where you started. | Off |
+| `-q`, `--quiet` | Print only errors. | Off |
 
-#### `-m <MESSAGE>`, `--message <MESSAGE>`
-Override the auto-generated revert commit message.
-
-#### `--continue`
-Continue reverting after manually resolving conflicts. Not listed in the `Options:` section of
-`revert --help` (it's omitted from that listing), but it is fully functional and shown in
-`revert --help`'s own `EXAMPLES:` section.
-
-#### `--abort`
-Abort a multi-commit revert in progress and restore pre-revert state.
-
-#### `--skip`
-Skip the current commit during a multi-commit revert sequence.
-
-If the rest is refused after `--continue` or `--skip` (for example a file you
-edited would be overwritten), the versions not yet undone stay listed. Fix
-the cause, then run `--continue` again, or `--skip` to drop the next one.
-
-After a conflict, finish with `--continue`; a plain `commit` refuses while the revert is stopped.
-
-`revert` refuses to start while any change is staged. Commit it, or unstage it with `takewhale reset <path>`.
-
-#### `-q`, `--quiet`
-Suppress output.
-
-#### `-v`, `--verbose`
-Enable verbose output.
-
-#### `--color <WHEN>`
-Colored output: `always`, `auto`, or `never`. Default: `auto`. Global option, shared by every
-`takewhale` subcommand.
-
-#### `-C`, `--repository <PATH>`
-Run as if `revert` was started in `<PATH>` instead of the current directory. Global option, shared
-by every `takewhale` subcommand.
-
-#### `-h`, `--help`
-Print help for `revert` and exit.
-
-#### `-V`, `--version`
-Print the `takewhale` version and exit.
+`--continue` works but is not listed in the flag list of `revert --help`.
 
 ## Examples
 
-### Revert the most recent commit
+### Undo the latest version
 
 ```bash
-$ takewhale revert HEAD
-[main abc1234] Revert "Add experimental render pass"
-1 file changed, 145 MB removed
+takewhale revert HEAD
 ```
 
-### Revert a specific commit
+### Undo an older version
 
 ```bash
-$ takewhale revert def5678
-[main ghi9012] Revert "Update hero texture"
+takewhale revert 3f9a2c1
 ```
 
-### Revert multiple commits (listed explicitly)
+### Undo several versions
 
 ```bash
-$ takewhale revert HEAD HEAD~1 HEAD~2
-Reverting: Update audio mix (3/3)
-Reverting: Add V2 render assets (2/3)
-Reverting: Adjust lighting rig (1/3)
-3 revert commits created.
+takewhale revert HEAD HEAD~1
 ```
 
-### Revert without committing (inspect first)
+Each one is saved as its own new version.
+
+### Check the undo before you save it
 
 ```bash
-$ takewhale revert --no-commit HEAD
-Changes staged but not committed. Review and then:
-  takewhale commit -m "Revert recent changes"
+takewhale revert --no-commit HEAD
+takewhale status
+takewhale commit -m "Undo the lighting change"
 ```
 
-### Handle conflicts during revert
+### Fix a conflict and go on
 
 ```bash
-$ takewhale revert abc1234
-CONFLICT (content): Merge conflict in scene.psd
-error: could not revert abc1234 -- resolve conflicts manually
-
-# Resolve conflicts, then:
-$ takewhale add scene.psd
-$ takewhale revert --continue
-
-# Or skip this commit:
-$ takewhale revert --skip
-
-# Or abort entirely:
-$ takewhale revert --abort
+takewhale revert 3f9a2c1
+# Revert stops and lists the files
+takewhale add scene.psd
+takewhale revert --continue
 ```
 
-## When to Use Revert vs Reset
+Or skip that version with `takewhale revert --skip`. Or cancel everything with `takewhale revert --abort`.
 
-| Situation | Command |
-|-----------|---------|
-| Undo commits that haven't been pushed | [`reset`](./reset.md) |
-| Undo pushed commits (preserve history) | `revert` |
-| Keep the change but remove from branch | [`reset`](./reset.md) |
-| Undo a specific old commit in history | `revert <hash>` |
+If the rest is refused after `--continue` or `--skip`, the versions not yet undone stay listed. Fix the cause, then run `--continue` again.
 
-## Exit Status
+## Rules to know
 
-- **0**: Success
-- **1**: Conflicts detected (manual resolution required), or the commit was not found
-- **2**: Invalid options (usage error)
+- `revert` refuses to start while any change is staged. Save it, or unstage it with `takewhale reset <path>`.
+- While a revert is stopped, a plain `commit` refuses. Use `revert --continue`.
 
-## See Also
+## Common errors
 
-- [takewhale reset](./reset.md) - Reset branch pointer (rewrites history)
-- [takewhale cherry-pick](./cherry-pick.md) - Apply commits from another branch
-- [takewhale log](./log.md) - Find commits to revert
+| Message | What to do |
+|---|---|
+| `--no-commit takes one version at a time.` | Undo one version at a time, or leave out `-n`. Nothing was changed. |
+| `A revert is already in progress.` | Run `revert --continue` or `revert --abort`. |
+| `Revert stopped due to conflicts` | Fix the files, `add` them, then `revert --continue`. |
+| `No revert in progress` | There is nothing to continue, skip or cancel. |
+| `Must specify at least one commit to revert` | Name a version, for example `HEAD`. |
+| `cannot revert: author identity is not configured` | Set `author.name` and `author.email`. See [config](./config.md). |
+
+## See also
+
+- [takewhale reset](./reset.md): move a branch back
+- [takewhale cherry-pick](./cherry-pick.md): copy a version from another branch
+- [takewhale log](./log.md): find the version to undo

@@ -1,110 +1,121 @@
 # takewhale fetch
 
-Download objects and refs from a remote repository without merging.
+`fetch` downloads new versions from a server without changing your files or branches.
+It updates your remote branches, such as `origin/main`, so you can look before you merge.
 
-## Synopsis
+## When to use it
+
+- You want to see what others pushed, before you join it.
+- You want to learn about new branches on the server.
+- You want to tidy away remote branches that were deleted on the server (`--prune`).
+
+To download and join in one step, use [pull](./pull.md).
+
+## Usage
 
 ```bash
 takewhale fetch [OPTIONS] [REMOTE] [BRANCH]
 ```
 
-## Description
+- `REMOTE` is the remote name. It defaults to `origin`.
+- `BRANCH` is the branch to fetch. It defaults to your current branch.
 
-Fetches branches and objects from a remote repository, updating remote-tracking
-refs. Does **not** modify the local working tree — use `takewhale pull` to fetch
-and merge in one step. Objects are downloaded via presigned-URL direct-from-backend
-transfer, with server-proxy fallback.
+## Flags
 
-## Arguments
+| Flag | What it does | Default |
+|---|---|---|
+| `--all` | Fetch every branch of the remote, several at once. | current branch only |
+| `-p`, `--prune` | Remove remote branches that no longer exist on the server. | off |
+| `-q`, `--quiet` | Print less. | off |
+| `-v`, `--verbose` | Print more, such as the remote URL. | off |
 
-#### `[REMOTE]`
-Remote name (default: `origin`).
+The [global options](./README.md#options-every-command-takes) work too.
+`TAKEWHALE_FETCH_BRANCH_CONCURRENCY` sets how many branches `--all` fetches at once. The default is 4. Set it to 1 to fetch one at a time.
 
-#### `[BRANCH]`
-Specific branch to fetch. If omitted, fetches the current branch only; use `--all` for every branch.
+## What fetch changes
 
-A plain `fetch` also looks at the other branches on the server. Each branch
-made since your last fetch or clone gets a remote-tracking ref and is listed as
-`+ New branch on server: <name>`. Its files are not downloaded until you use
-it, for example with `takewhale branch switch <name>`. This is the same as
-`clone`, and `fsck` stays clean.
+This picture shows what `fetch` touches and what it leaves alone.
 
-If the remote is not set up, `fetch` fails with the machine error code
-`remote_missing`.
+```mermaid
+flowchart LR
+    S["Server"] -- "fetch" --> R["Remote branches<br/>origin/main"]
+    R -. "merge or pull" .-> L["Your branch<br/>main"]
+    L --- W["Your files:<br/>not touched"]
+```
 
-## Options
+`fetch` also downloads tags.
 
-#### `--all`
-Fetch every branch of the remote (up to `TAKEWHALE_FETCH_BRANCH_CONCURRENCY`, default 4, in parallel).
+### New branches on the server
 
-#### `-p`, `--prune`
-Remove remote-tracking refs that no longer exist on the remote.
+A plain `fetch` also checks the server's other branches. A branch made since your last fetch or clone gets a remote branch and is listed:
 
-#### `-q`, `--quiet`
-Suppress progress output.
+```text
+  + New branch on server: look-dev
+```
 
-#### `-v`, `--verbose`
-Show detailed transfer information.
+Its files are not downloaded yet. `takewhale branch switch look-dev` downloads them when you need them. `fsck` stays clean meanwhile.
+
+In a partial clone, a fetch from `origin` leaves new large files on the server too.
 
 ## Examples
 
-### Fetch from origin
+Fetch your current branch from `origin`:
 
 ```bash
-$ takewhale fetch
-From http://media-server.example.com/my-project
-   abc1234..def5678  main       -> origin/main
-   new branch        feature/vfx -> origin/feature/vfx
+takewhale fetch
 ```
 
-### Fetch specific branch
+```text
+📥 Fetching from origin...
+  → main -> 6736c0a6
 
-```bash
-$ takewhale fetch origin feature/lighting
+✅ Fetched 1 branches (0 already up to date)
 ```
 
-### Fetch all branches
+Fetch from another remote:
 
 ```bash
-$ takewhale fetch --all
+takewhale fetch upstream
 ```
 
-### Prune deleted remote branches
+Fetch one branch:
 
 ```bash
-$ takewhale fetch --prune
-From http://media-server.example.com/my-project
- - [deleted]         (none)     -> origin/feature/old
+takewhale fetch origin feature-lighting
 ```
 
-## After Fetching
+Fetch every branch:
 
 ```bash
-# Review changes from remote
-takewhale log origin/main --oneline
+takewhale fetch --all
+```
 
-# Merge fetched changes
+Remove remote branches deleted on the server:
+
+```bash
+takewhale fetch --prune
+```
+
+## After a fetch
+
+```bash
+# See what the server has that you do not
+takewhale log --oneline main..origin/main
+
+# Join it into your branch
 takewhale merge origin/main
 ```
 
-## Exit Status
+## Common errors
 
-- **0**: Success
-- **1**: Network error or remote not found
-
-
-## Common options
-
-Accepted by this command in addition to the options above.
-
-| Flag | Description |
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `Remote 'origin' not found in configuration` | Add the remote: `takewhale remote add origin <url>`. With `--machine` the code is `remote_missing`. |
+| `Branch '<name>' not found on remote` | Check the branch name. `takewhale branch list -r` shows remote branches. |
+| A 401 or login error | Log in with [auth](./auth.md). |
 
-- [takewhale pull](./pull.md) - Fetch and merge in one step
-- [takewhale remote](./remote.md) - Manage remotes
-- [takewhale merge](./merge.md) - Merge branches
+## See also
+
+- [pull](./pull.md): fetch and merge in one step.
+- [remote](./remote.md): manage remotes.
+- [merge](./merge.md): join fetched versions.

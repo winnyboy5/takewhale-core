@@ -1,157 +1,140 @@
-# CLI Reference
+# CLI overview
 
-Takewhale command-line interface reference documentation.
+The `takewhale` command does everything Takewhale can do, from a terminal.
+This page shows how the commands are grouped, the options every command takes, and the shortcuts you can type.
 
-## Command Taxonomy
+## How the commands are grouped
+
+This map shows the five command groups. Each group has its own page in this book.
 
 ```mermaid
-graph LR
-    subgraph Setup
-        init
-        clone
-        remote
-    end
-    subgraph "File Ops"
-        add
-        commit
-        status
-        diff
-        show
-        ls-files
-    end
-    subgraph "Branch & History"
-        branch
-        merge
-        rebase
-        cherry-pick
-        log
-        reset
-        revert
-        reflog
-        stash
-        bisect
-        tag
-    end
-    subgraph Remote
-        push
-        pull
-        fetch
-        auth
-    end
-    subgraph "Media & Sparse"
-        media
-        sparse-checkout
-    end
-    subgraph Utility
-        gc
-        fsck
-        verify
-        stats
-        config
-        key
-        lock
-        version
-        completions
-    end
+flowchart LR
+    T["takewhale"] --> S["Core commands<br/>init, config, add, commit,<br/>status, ls-files, log, diff, show"]
+    T --> B["Branches and history<br/>branch, merge, rebase, cherry-pick,<br/>bisect, stash, reset, restore,<br/>revert, tag, lock"]
+    T --> R["Remote operations<br/>clone, remote, fetch, push,<br/>pull, download, auth"]
+    T --> M["Media and sparse<br/>media, sparse-checkout"]
+    T --> K["Maintenance<br/>gc, fsck, verify, stats,<br/>reflog, key"]
 ```
 
-## Command Categories
+## Commands by task
 
-### Core Commands
-Essential commands for daily workflows:
-- [init](./init.md) - Initialize repository
-- [add](./add.md) - Stage files
-- [commit](./commit.md) - Create commits
-- [status](./status.md) - Show working tree status
-- [log](./log.md) - Show commit history
-- [diff](./diff.md) - Show differences
-- [show](./show.md) - Show object details
-- [ls-files](./ls-files.md) - List working-folder files with their status
+### Save your work
 
-### Branch Management
-Working with branches:
-- [branch](./branch.md) - Create, list, delete branches
-- [merge](./merge.md) - Merge branches
-- [rebase](./rebase.md) - Rebase branches
-- [cherry-pick](./cherry-pick.md) - Apply commits from another branch
-- [bisect](./bisect.md) - Binary search through commit history
-- [stash](./stash.md) - Stash uncommitted changes
-- [reset](./reset.md) - Reset current branch to a commit
-- [revert](./revert.md) - Revert a commit by creating an inverse commit
-- [tag](./tag.md) - Create and manage tags
-- [lock](./lock.md) - Manage server-enforced file locks
+Group page: [Core commands](./core-commands.md).
 
-### Remote Operations
-Collaborating with remotes:
-- [clone](./clone.md) - Clone a remote repository
-- [remote](./remote.md) - Manage remote repositories
-- [fetch](./fetch.md) - Fetch from remote without merging
-- [push](./push.md) - Push changes to remote
-- [pull](./pull.md) - Fetch and merge from remote
-- [download](./download.md) - Download a single file from a remote repository by path
+- [init](./init.md): make a new repository.
+- [config](./config.md): read and change settings, such as your name and email.
+- [add](./add.md): choose the files for the next version.
+- [commit](./commit.md): save a version.
+- [status](./status.md): see what changed.
+- [ls-files](./ls-files.md): list every file with its status.
+- [log](./log.md): see the history.
+- [diff](./diff.md): see what changed between versions.
+- [show](./show.md): see one version or object.
 
-### Media and Working Tree
-- [media](./media.md) - Inspect media file metadata (image/video/audio/PSD/3D)
-- [sparse-checkout](./sparse-checkout.md) - Manage sparse checkout (partial working tree)
+### Work with branches
 
-### History and Diagnostics
-Inspecting repository state:
-- [reflog](./reflog.md) - Show reference log (history of HEAD and branch movements)
+Group page: [Branch management](./branch-management.md).
 
-### Maintenance
-Repository maintenance:
-- [gc](./gc.md) - Garbage collection
-- [fsck](./fsck.md) - File system check
-- [verify](./verify.md) - Verify object integrity
-- [stats](./stats.md) - Repository statistics
-- [config](./config.md) - Read and change configuration
-- [key](./key.md) - Manage the repository encryption key
+- [branch](./branch.md): list, make, switch, rename, protect and delete branches.
+- [merge](./merge.md): join one branch into another.
+- [rebase](./rebase.md): move your versions onto another branch.
+- [cherry-pick](./cherry-pick.md): copy single versions from another branch.
+- [bisect](./bisect.md): find the version that broke something.
+- [stash](./stash.md): park unsaved changes for later.
+- [reset](./reset.md): move the branch back to an older version.
+- [restore](./restore.md): put files back to a saved version.
+- [revert](./revert.md): undo a version by saving its opposite.
+- [tag](./tag.md): name a version.
+- [lock](./lock.md): claim a file on the server so others do not edit it.
+
+### Share with a server
+
+Group page: [Remote operations](./remote-operations.md).
+
+- [clone](./clone.md): copy a repository from a server.
+- [remote](./remote.md): add and list servers.
+- [fetch](./fetch.md): download new versions without changing your files.
+- [push](./push.md): upload your versions.
+- [pull](./pull.md): download and join new versions.
+- [download](./download.md): download one file, with or without a repository.
+- [auth](./auth.md): log in to a server and manage accounts.
+
+### Media and partial working folders
+
+Group page: [Media and sparse checkout](./media-sparse.md).
+
+- [media](./media.md): read details of images, video, audio, PSD and 3D files.
+- [sparse-checkout](./sparse-checkout.md): keep only some folders on disk.
+
+### Keep the repository healthy
+
+Group page: [Maintenance](./maintenance.md).
+
+- [gc](./gc.md): delete data nothing uses and pack the rest.
+- [fsck](./fsck.md): check the repository for damage and repair it.
+- [verify](./verify.md): run a quick integrity check.
+- [stats](./stats.md): show repository numbers.
+- [reflog](./reflog.md): show where branches pointed before.
+- [key](./key.md): turn on and manage at-rest encryption.
 
 ### Other
-- `version` - Show version information
-- `completions` - Generate shell completions
 
-## Git-Compatibility Shims
+- `takewhale version`: show version information.
+- `takewhale completions <SHELL>`: print shell completions.
 
-Takewhale preprocesses arguments before parsing to provide familiar git muscle-memory
-(`preprocess_args` in `crates/takewhale-cli/src/main.rs`):
+## Options every command takes
 
-| You type | Becomes |
-|----------|---------|
-| `takewhale checkout <ref>` | `takewhale branch switch <ref>` |
-| `takewhale checkout -b <ref>` | `takewhale branch switch -c <ref>` |
-| `takewhale co <ref>` | `takewhale branch switch <ref>` |
+| Flag | What it does | Default |
+|---|---|---|
+| `-C`, `--repository <PATH>` | Run as if you started in `PATH`. | current folder |
+| `-v`, `--verbose` | Print more detail. | off |
+| `-q`, `--quiet` | Print less. | off |
+| `--color <WHEN>` | Colour output: `always`, `auto` or `never`. | `auto` |
+| `--log-format <FORMAT>` | Log format: `pretty`, `full`, `compact` or `json`. You can also set `TAKEWHALE_LOG_FORMAT`. | not set |
+| `--machine` | For programs: one JSON result on stdout, progress lines (NDJSON) on stderr. A prompt fails with `needs_input`. Every command except `completions` supports it. | off |
+| `--secret-stdin` | With `--machine`: read secrets (passphrase, password, recovery code) from stdin, one line per prompt. | off |
+| `-h`, `--help` | Print help. | |
+| `-V`, `--version` | Print the version. | |
+
+> **Tip:** Each page in this section lists only the command's own flags. The flags above work everywhere.
+
+## Shortcuts you can type
+
+Takewhale turns some familiar commands into its own before it runs them.
+
+| You type | Takewhale runs |
+|---|---|
+| `takewhale checkout <branch>` | `takewhale branch switch <branch>` |
+| `takewhale checkout -b <branch>` | `takewhale branch switch -c <branch>` |
+| `takewhale co <branch>` | `takewhale branch switch <branch>` |
 | `takewhale log -5` | `takewhale log -n 5` |
 | `takewhale reflog -5` | `takewhale reflog -n 5` |
-| `takewhale branch` (no args) | `takewhale branch list` |
-| `takewhale tag` (no args) | `takewhale tag list` |
-| `takewhale tag <name>` (unrecognized word) | `takewhale tag create <name>` |
-| `takewhale remote` (no args) | `takewhale remote list` |
-| `takewhale lock` (no args) | `takewhale lock list` |
-| `takewhale lock <path>` (unrecognized word) | `takewhale lock create <path>` |
+| `takewhale branch` | `takewhale branch list` |
+| `takewhale tag` | `takewhale tag list` |
+| `takewhale tag <name>` | `takewhale tag create <name>` |
+| `takewhale remote` | `takewhale remote list` |
+| `takewhale lock` | `takewhale lock list` |
+| `takewhale lock <path>` | `takewhale lock create <path>` |
 
-Note: `takewhale branch <name>` does **not** shim to `branch create <name>` — an
-unrecognized word after `branch` is left untouched and clap rejects it as an
-unrecognized subcommand (fixed as BUG-CLI-B2; `branch <name>` used to silently
-create a branch named after any typo).
+`takewhale branch <name>` is not a shortcut. It fails, so a typo never makes a branch. Use `takewhale branch create <name>`.
 
-## Global Options
+## Exit codes
 
-Available for all commands:
-- `-C <path>` - Run as if started in this directory
-- `--help` - Show command help
-- `--version` - Show Takewhale version
-- `--verbose`, `-v` - Verbose output
-- `--quiet`, `-q` - Suppress output
-- `--color <when>` - Colorize output (auto/always/never)
-- `--log-format <pretty|full|compact|json>` - Log output format (env `TAKEWHALE_LOG_FORMAT`)
-- `--machine` - One JSON envelope on stdout, NDJSON progress on stderr (see CLI_REFERENCE.md)
-- `--secret-stdin` - With `--machine`, read secrets from stdin
+- `0`: the command worked.
+- `1`: the command failed. The message says why.
+- `2`: the command line was wrong, such as an unknown flag.
+- `130`: you pressed Ctrl+C. Files are never left half-written, but an operation may be only partly done. Run `takewhale status` to check.
 
-## Environment Variables
+## Environment variables you meet often
 
-- `TAKEWHALE_REPO` - Repository root path (set automatically by `-C`)
-- `TAKEWHALE_AUTHOR_NAME` - Author name override
-- `TAKEWHALE_AUTHOR_EMAIL` - Author email override
+| Variable | What it does |
+|---|---|
+| `TAKEWHALE_AUTHOR_NAME` | Your name for this command. Beats both config files. |
+| `TAKEWHALE_AUTHOR_EMAIL` | Your email for this command. Beats both config files. |
+| `TAKEWHALE_TOKEN` | Login token for servers. Beats stored logins. |
+| `TAKEWHALE_API_KEY` | API key for servers. Beats stored logins. |
+| `TAKEWHALE_NO_KEYRING` | Do not use the OS keychain. |
+| `TAKEWHALE_LOG` | Turn on diagnostic logs, for example `TAKEWHALE_LOG=debug`. |
 
-See [Environment Variables](../reference/environment.md) for complete list.
+See [Environment Variables](../reference/environment.md) for the full list.

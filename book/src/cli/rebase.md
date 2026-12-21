@@ -1,8 +1,16 @@
 # takewhale rebase
 
-Replay the commits unique to a branch onto a new base.
+`rebase` replays the versions of your branch on top of another branch. Use it to bring your branch up to date without a merge version.
 
-## Synopsis
+## When to use it
+
+- `main` moved on and you want your branch to start from the new `main`.
+- You want a straight history with no merge versions.
+- You need to continue, skip or cancel a rebase that stopped on a conflict.
+
+> **Warning:** Rebase makes new versions with new ids. If you already pushed the branch, you will need `push --force-with-lease` afterwards.
+
+## Usage
 
 ```bash
 takewhale rebase [OPTIONS] <UPSTREAM> [BRANCH]
@@ -11,93 +19,99 @@ takewhale rebase --skip
 takewhale rebase --abort
 ```
 
-## Description
+- `UPSTREAM` is the branch to build on. It can be a branch, tag, commit id or a tracking ref such as `origin/main`.
+- `BRANCH` is the branch to move. The default is the branch you are on.
+- `--continue`, `--skip` and `--abort` take no `UPSTREAM`.
 
-Finds the common ancestor of `BRANCH` (default: current branch) and
-`UPSTREAM`, then replays each commit unique to `BRANCH` on top of `UPSTREAM`
-in order, producing new commits with new OIDs.
+## What a rebase does
 
-`UPSTREAM` accepts a branch name, a tag, a full or abbreviated commit OID, or
-a remote-tracking ref such as `origin/main`.
+This picture shows your two versions moved on top of the newest `main`.
 
-Each commit is replayed as a real three-way merge (base = the commit's own
-parent, ours = the new parent so far, theirs = the commit itself), not a
-verbatim copy of its tree — so changes already present in `UPSTREAM` are kept
-rather than clobbered.
+```mermaid
+flowchart LR
+    subgraph Before
+        A1["Base"] --> M1["main: new"]
+        A1 --> F1["yours: 1"] --> F2["yours: 2"]
+    end
+    subgraph After
+        A2["Base"] --> M2["main: new"] --> N1["yours: 1 again"] --> N2["yours: 2 again"]
+    end
+```
 
-`UPSTREAM` is required except with `--continue`, `--skip`, or `--abort`,
-which resume or discard a rebase already in progress and take no upstream
-argument.
+1. Takewhale finds where your branch split from `UPSTREAM`.
+2. It replays each of your versions, oldest first, on top of `UPSTREAM`.
+3. Each replay combines changes, so work already in `UPSTREAM` is kept.
+4. Each new version keeps its original message and author. You are recorded as the committer, so your name and email must be set.
 
-## Options
+## Flags
 
-| Flag | Description |
-|---|---|
-| `--keep-empty` | Keep commits that become empty after replay, instead of dropping them |
-| `--abort` | Discard the in-progress rebase and restore HEAD to where it was before rebase started |
-| `--skip` | Drop the commit that stopped the rebase on conflict and continue with the rest |
-| `-q`, `--quiet` | Suppress non-error output |
-| `-v`, `--verbose` | Print merge base, per-commit progress |
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
+| Flag | What it does | Default |
+|---|---|---|
+| `--keep-empty` | Keep versions that end up with no changes. | Off (dropped) |
+| `--continue` | Save your conflict fix and replay the rest. | Off |
+| `--skip` | Drop the version that stopped, and replay the rest. | Off |
+| `--abort` | Cancel the rebase and put the branch and files back as before. | Off |
+| `-q`, `--quiet` | Print only errors. | Off |
+| `-v`, `--verbose` | Also print the split point and each step. | Off |
 
-`--continue` resumes a rebase that stopped on conflict: it commits the
-resolution under the original commit's message and author, then keeps
-replaying the remaining commits. If your resolution leaves the files equal to the new base, `--continue` still commits it; `cherry-pick` and `revert` refuse an empty commit instead.
-
-While a rebase is stopped, your files show the new base with the clashing
-commit's changes on top, so what you see is what `--continue` will save.
-`--abort` puts every tracked file back to how it was before the rebase.
-
-`rebase` refuses with an error before writing anything if the working tree
-has uncommitted changes (and also if any change is staged: commit it or run `takewhale reset <path>` first), and refuses to start a second rebase while one is
-already in progress.
+`--continue` works but is not listed in `rebase --help`.
 
 ## Examples
 
-### Rebase the current branch onto main
+### Build your branch on the newest main
 
 ```bash
 takewhale rebase main
 ```
 
-### Rebase a specific branch onto a tracking ref
+### Move a named branch onto the server's main
 
 ```bash
 takewhale rebase origin/main feature/audio-fix
 ```
 
-### Resolve a conflict and continue
+### Fix a conflict and go on
 
 ```bash
-# rebase stops, reporting the conflicting path(s)
-vim video.mp4          # or edit/replace as needed
-takewhale add video.mp4
+takewhale rebase main
+# Rebase stops and lists the files
+takewhale add shots/hero.psd
 takewhale rebase --continue
 ```
 
-Binary conflicts never get inline markers (that would corrupt the file); one
-side is written to the working tree and flagged unresolved instead. Staging
-the path with `add` is the acknowledgement `--continue` needs, whether or not
-you changed the content.
+While a rebase is stopped, your files show the new base with the clashing change on top. What you see is what `--continue` saves.
 
-### Drop a commit instead of resolving it
+A binary file never gets conflict markers. One side is on disk. Running `add` on it is how you accept it, even if you did not change it.
+
+### Drop the version that clashes
 
 ```bash
 takewhale rebase --skip
 ```
 
-### Abandon the rebase
+### Cancel the rebase
 
 ```bash
 takewhale rebase --abort
 ```
 
-## See Also
+## Your unsaved work is safe
 
-- [takewhale merge](./merge.md) - Join branches together
-- [takewhale branch](./branch.md) - Manage branches
-- [takewhale commit](./commit.md) - Record changes
-- [takewhale reflog](./reflog.md) - Show reference logs
+`rebase` refuses before it writes anything when you have unsaved changes, or any staged change. Save them with `commit`, or unstage with `takewhale reset <path>`.
+
+## Common errors
+
+| Message | What to do |
+|---|---|
+| `A rebase is already in progress. Use --continue, --skip, or --abort.` | Finish or cancel the current rebase first. |
+| `Cannot continue: <n> path(s) still unresolved` | Run `takewhale add <path>` for each listed file. |
+| `No rebase in progress` | There is nothing to continue, skip or cancel. |
+| `No common ancestor found` | The two branches share no history. Check the branch names. |
+| `The last rebase stop did not finish writing.` | Run `takewhale rebase --abort` and start again. |
+| `cannot rebase: author identity is not configured` | Set `author.name` and `author.email`. See [config](./config.md). |
+
+## See also
+
+- [takewhale merge](./merge.md): join branches with a merge version
+- [takewhale push](./push.md): `--force-with-lease` after a rebase
+- [takewhale reflog](./reflog.md): find where a branch was before

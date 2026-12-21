@@ -1,176 +1,122 @@
 # takewhale stash
 
-Save and restore uncommitted changes.
+`stash` sets your unsaved changes aside and gives you clean files. Later you bring the changes back. Use it when you must switch tasks but are not ready to save a version.
 
-## Synopsis
+## When to use it
+
+- You need to switch branch, but your work is half done.
+- You want to pull, but your changes are in the way.
+- You want to try something and keep your current edits safe.
+
+## Usage
 
 ```bash
-takewhale stash save [-m <MESSAGE>] [-u] [PATHS...]
-takewhale stash push [-m <MESSAGE>] [-u] [PATHS...]
+takewhale stash push [-m <MESSAGE>] [PATHS]...
+takewhale stash save [MESSAGE] [PATHS]...
 takewhale stash list
-takewhale stash show [<STASH>]
-takewhale stash apply [<STASH>]
-takewhale stash pop [<STASH>]
-takewhale stash drop [<STASH>]
+takewhale stash show [STASH]
+takewhale stash apply [STASH] [--index] [--force]
+takewhale stash pop [STASH] [--index] [--force]
+takewhale stash drop [STASH]
 takewhale stash clear [--force]
 ```
 
-## Description
+`STASH` is a number. `0` is the newest stash and the default. `stash list` shows each one as `stash@{n}`, but you type only the number.
 
-Stash allows you to save uncommitted changes to a stack and restore them later.
-Useful when you need to switch branches without committing work-in-progress.
+## Stash in, stash out
 
-Stash entries are stored in `.takewhale/stash/` as numbered entries.
+This picture shows changes going into the stash and coming back.
 
-## Subcommands
-
-### `save` / `push`
-
-Save current changes to the stash. `push` is the git-style form of `save`: both take `-m`, `-u` and `PATHS`; only `save` also accepts the message as a bare argument (`stash save "WIP"`).
-
-```bash
-takewhale stash save [-m <MESSAGE>] [-u] [PATHS...]
+```mermaid
+flowchart LR
+    A["Unsaved changes"] -->|"stash push"| S["Stash list"]
+    S -->|"stash apply"| B["Changes back, stash kept"]
+    S -->|"stash pop"| C["Changes back, stash removed"]
+    S -->|"stash drop"| D["Stash removed"]
 ```
 
-Options:
-- `-m`, `--message <MESSAGE>` — Descriptive message for the stash entry
-- `-u`, `--include-untracked` — Accepted for compatibility. New files are always stashed, with or without it
-- `PATHS` — Stash only specific files/directories (optional)
-- `-q`, `--quiet` — Suppress output
+New files are always stashed. The list of stashes is kept in `.takewhale/STASH_LIST`.
 
-### `list`
+## Subcommands and flags
 
-Show all stash entries.
+| Subcommand | What it does |
+|---|---|
+| `push` | Set aside your changes. With `PATHS`, only those files or folders. |
+| `save` | Same as `push`. It also takes the message as a plain word: `stash save "WIP"`. |
+| `list` | List stashes as `stash@{n}: <message>`. `-v` adds branch, id and date. |
+| `show` | Show one stash: message, branch, id and date. |
+| `apply` | Bring one stash back. The stash stays in the list. |
+| `pop` | Bring one stash back and remove it from the list. |
+| `drop` | Remove one stash without bringing it back. |
+| `clear` | Remove every stash. Asks first. |
 
-```bash
-takewhale stash list
-```
-
-### `show`
-
-Show the diff of a stash entry.
-
-```bash
-takewhale stash show [<STASH>]
-```
-
-`STASH` defaults to `stash@{0}` (most recent).
-
-### `apply`
-
-Apply a stash entry without removing it from the stack.
-
-```bash
-takewhale stash apply [<STASH>]
-```
-
-### `pop`
-
-Apply and remove the most recent (or specified) stash entry.
-
-```bash
-takewhale stash pop [<STASH>]
-```
-
-### `drop`
-
-Remove a stash entry without applying it.
-
-```bash
-takewhale stash drop [<STASH>]
-```
-
-### `clear`
-
-Remove all stash entries. Prompts for confirmation unless `--force` is specified.
-
-```bash
-takewhale stash clear [--force]
-```
-
-Options:
-- `-f`, `--force` — Skip confirmation prompt (useful in scripts/CI)
+| Flag | Used with | What it does | Default |
+|---|---|---|---|
+| `-m`, `--message <MESSAGE>` | `push`, `save` | Message for the stash. | `WIP on branch` |
+| `-u`, `--include-untracked` | `push`, `save` | Accepted for old scripts. New files are always stashed anyway. | Off |
+| `--index` | `apply`, `pop` | Also bring back which changes were staged. | Off |
+| `-f`, `--force` | `apply`, `pop` | Overwrite unsaved changes that differ from the stash. | Off |
+| `-p`, `--patch` | `show` | Not supported yet. It is refused with an error. | Off |
+| `-f`, `--force` | `clear` | Clear without asking. Needed outside a terminal. | Off |
+| `-q`, `--quiet` | all | Print only errors. | Off |
 
 ## Examples
 
-### Save current changes
+### Set work aside
 
 ```bash
-$ takewhale stash save -m "WIP: texture adjustments"
-Stashed changes in stash@{0}: WIP: texture adjustments
+takewhale stash push -m "WIP: texture tweaks"
 ```
 
-### List stashes
+### Set aside only one folder
 
 ```bash
-$ takewhale stash list
-stash@{0}: WIP: texture adjustments (3 files, 145 MB)
-stash@{1}: Experimental lighting rig
-stash@{2}: Audio sync fixes
+takewhale stash push -m "audio only" audio/
 ```
 
-### Apply and remove latest stash
+### See your stashes
 
 ```bash
-$ takewhale stash pop
-Applying stash@{0}: WIP: texture adjustments
-3 files restored
+takewhale stash list
 ```
 
-### Apply an older stash
+### Bring back the newest stash and remove it
 
 ```bash
-$ takewhale stash apply stash@{2}
+takewhale stash pop
 ```
 
-### Stash including untracked files
+### Bring back an older stash and keep it
 
 ```bash
-$ takewhale stash save --include-untracked -m "Work in progress"
+takewhale stash apply 2
 ```
 
-### Clear all stashes in a script
+### Clear every stash in a script
 
 ```bash
-$ takewhale stash clear --force
-All stash entries cleared.
+takewhale stash clear --force
 ```
 
-## Exit Status
+## Your unsaved work is safe
 
-- **0**: Success
-- **1**: No stash entries found or stash index out of range
+`apply` and `pop` refuse when your current unsaved changes differ from what the stash would write. This keeps work that exists nowhere else. For `pop` it also keeps the stash, so nothing is lost. Add `--force` only if you are sure.
 
+Stashes have a fixed internal author, so `stash` works even before you set your name and email.
 
-## Subcommand options
+## Common errors
 
-`push`:
-- `-m`, `--message <MESSAGE>` — Stash message
-- `-u`, `--include-untracked` — Accepted for compatibility. New files are always stashed
-
-`show`:
-- `-p`, `--patch` — Not supported yet: refused with an error
-
-`pop` and `apply`:
-- `--index` — Reinstate index (staged) changes as well as the working tree
-- `-f`, `--force` — Overwrite uncommitted changes that differ from the stash.
-  Without it these refuse rather than destroying work that exists nowhere else;
-  for `pop` in particular, which is apply-then-drop, an unguarded clobber would
-  lose both the working edit and the stash entry that could have restored it.
-
-## Common options
-
-Accepted by this command in addition to the options above.
-
-| Flag | Description |
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-v`, `--verbose` | Enable verbose output |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `No changes to stash` | There is nothing to set aside. |
+| `No stashes found` | The stash list is empty. |
+| `Stash entry <n> not found` | Check the number with `takewhale stash list`. |
+| `stash show --patch is not supported yet` | Leave out `-p`. Use `takewhale diff` after `stash apply`. |
+| `not a terminal. Use 'takewhale stash clear --force'` | Add `--force` in scripts. |
+| A refusal that lists files that would be overwritten | Save or restore those files, or add `--force`. |
 
-- [takewhale status](./status.md) - Show working tree status
-- [takewhale branch](./branch.md) - Switch branches
-- [takewhale reset](./reset.md) - Reset working tree changes
+## See also
+
+- [takewhale status](./status.md): see your unsaved changes
+- [takewhale branch](./branch.md): switch branch
+- [takewhale restore](./restore.md): throw away changes instead

@@ -1,150 +1,112 @@
 # takewhale sparse-checkout
 
-Materialize only part of the working tree.
+`sparse-checkout` keeps only some folders or files of a repository on your disk. Use it when a project is large and you only work on part of it.
 
-## Synopsis
+## When to use it
+
+- You only need a few folders of a big project.
+- Your disk is filling up with files you never open.
+- You want the full set of files back after working on part.
+
+## Usage
 
 ```bash
-takewhale sparse-checkout <SUBCOMMAND>
+takewhale sparse-checkout set [--patterns] <PATTERN>...
+takewhale sparse-checkout list
+takewhale sparse-checkout disable
 ```
 
-## Description
+`ls` is another name for `list`.
 
-Sparse checkout lets a large media repository keep only a subset of tracked
-files on disk. Patterns are stored in `.takewhale/info/sparse-checkout`. The
-file being absent, or having no pattern lines, means sparse checkout is
-**disabled** — full checkout, every path included.
+## What is on your disk
 
-Two pattern styles:
-
-- **Cone mode** (default): each pattern is a directory prefix, included
-  recursively. Files in the repository root are **not** kept unless a pattern
-  names them. This differs from Git's cone mode, which always keeps root files.
-- **Pattern mode** (`--patterns`): gitignore-style globs, where a match means
-  *include* — the inverse of `.takewhaleignore`, where a match means exclude.
-
-## Semantics
-
-- Excluded files are never written by ordinary checkout operations (branch
-  switch, clone, reset, merge, etc.).
-- A file that already exists on disk but is sparse-excluded is **never
-  deleted** by those operations either — it is simply outside the cone, not
-  a deletion target.
-- Materializing newly-included files and removing newly-excluded ones is the
-  explicit job of `sparse-checkout set` and `sparse-checkout disable` — not
-  of ordinary checkout.
-- `takewhale status` treats a sparse-excluded path as absent, not as a
-  deletion: it never appears in `deleted`/porcelain `D` output.
-
-This is Takewhale's own model, not a port of git's sparse-checkout — there is
-no git interop goal.
-
-### What actually changes
-
-Nothing about history or storage. The object database still holds every file
-at HEAD; sparse checkout only decides which of them exist as bytes in your
-working directory. That is the whole feature, and it is why narrowing the
-cone is safe: no commit, no object, and no other clone is affected.
+This picture shows two folders included and two left out. All four stay in the repository.
 
 ```mermaid
 flowchart LR
-    subgraph ODB["object database - unchanged by sparse checkout"]
-        O1["assets/textures/*"]
-        O2["assets/audio/*"]
-        O3["assets/video/*"]
-        O4["docs/*"]
-    end
-    subgraph WT["working tree after: set assets/textures assets/audio"]
-        W1["assets/textures/* (on disk)"]
-        W2["assets/audio/* (on disk)"]
-        W3["assets/video/* (absent)"]
-        W4["docs/* (absent)"]
-    end
-    O1 --> W1
-    O2 --> W2
-    O3 -.->|excluded| W3
-    O4 -.->|excluded| W4
+    R["Repository: all files"] --> A["assets/textures: on disk"]
+    R --> B["assets/audio: on disk"]
+    R -.-> C["assets/video: not on disk"]
+    R -.-> D["docs: not on disk"]
 ```
 
-`status` reports the absent paths as absent, not as deletions — they never
-show up as `deleted` or porcelain `D`.
+- History and storage do not change. Sparse checkout only decides which files exist on your disk.
+- No version, no other clone and no server is affected.
+- `status` does not list a left-out file as deleted.
+- Switching branch, merge, reset and clone never write a left-out file, and never delete one that is already on disk.
 
-### How `set` decides, file by file
+The patterns live in `.takewhale/info/sparse-checkout`. If that file is missing or empty, sparse checkout is off.
 
-`set` compares the old filter against the new one across every file tracked
-at HEAD. Only the two paths that cross the boundary do any work:
+## Two kinds of pattern
 
-```mermaid
-flowchart TD
-    F["each tracked file at HEAD"] --> Q{"in the OLD cone?"}
-    Q -->|yes| A{"in the NEW cone?"}
-    Q -->|no| B{"in the NEW cone?"}
-    A -->|yes| N1["leave alone"]
-    A -->|no| DEL["delete from disk"]
-    B -->|yes| MAT["materialize from ODB"]
-    B -->|no| N2["leave alone - was never on disk"]
-```
-
-**Before any of that runs, and before the patterns are written**, `set`
-checks for locally modified files that the new cone would exclude. If it
-finds any it refuses outright and changes nothing — the pattern file is left
-exactly as it was. Narrowing a cone deletes files, and uncommitted work must
-never be what gets deleted. Commit or stash those files, then re-run.
+| Kind | How to use | What a pattern means |
+|---|---|---|
+| Folder mode | the default | A folder path. Everything inside it is included. Files in the top folder are left out unless a pattern names them. |
+| Pattern mode | `--patterns` | A glob, like in `.takewhaleignore`. A match means include, which is the opposite of an ignore file. |
 
 ## Subcommands
 
-#### `set <PATTERN>... [--patterns]`
-Write the given patterns to `.takewhale/info/sparse-checkout` and apply them
-immediately against the current `HEAD` tree: newly-excluded tracked files are
-removed from disk, newly-included ones are materialized.
+| Subcommand | What it does |
+|---|---|
+| `set <PATTERN>...` | Save the patterns and apply them now. Newly left-out files are deleted from disk. Newly included files are written. |
+| `list` | Print the mode (`cone` for folder mode, or `pattern`) and the patterns. Prints `Sparse checkout is disabled (full working tree).` when it is off. |
+| `disable` | Turn sparse checkout off and write every left-out file back. |
 
-#### `list` (alias `ls`)
-Print the active mode (`cone` or `pattern`) and pattern list. Prints "Sparse
-checkout is disabled" if there's no active pattern file.
+| Flag | What it does | Default |
+|---|---|---|
+| `--patterns` | On `set`: read each PATTERN as a glob, not a folder path. | Folder mode |
+| `-q`, `--quiet` | Print only errors. | Off |
 
-#### `disable`
-Remove the pattern file and materialize every tracked file that was excluded
-— restores the full working tree, byte-identical to a fresh full checkout.
+## Your unsaved work is safe
+
+Before `set` changes anything, it looks for files with unsaved changes that would be deleted or overwritten. If it finds any, it refuses and leaves the old patterns in place. Save those files with `commit`, or set them aside with `stash push`, then run `set` again.
+
+## Partial clones
+
+In a partial clone (made with `clone --partial`), large files are left on the server until needed.
+
+- `set` downloads the large files of newly included folders first. If the download fails, nothing changes.
+- `disable` downloads the large files that were left out.
+- `clone --partial --sparse <DIR>` never downloads large files outside the chosen folders.
 
 ## Examples
 
-### Cone mode: include two directories
+### Keep two folders
 
 ```bash
-$ takewhale sparse-checkout set assets/textures assets/audio
-✔ Sparse checkout set: 2 pattern(s) (cone mode) — 143 file(s) removed, 0 file(s) added
+takewhale sparse-checkout set assets/textures assets/audio
 ```
 
-### Pattern mode: gitignore-style globs
+Takewhale prints how many files it removed and added.
+
+### Keep all PNG and WAV files
 
 ```bash
-$ takewhale sparse-checkout set --patterns '*.png' '*.wav'
+takewhale sparse-checkout set --patterns '*.png' '*.wav'
 ```
 
-### List active patterns
+### See the active patterns
 
 ```bash
-$ takewhale sparse-checkout list
-Mode: cone
-assets/textures
-assets/audio
+takewhale sparse-checkout list
 ```
 
-### Restore the full tree
+### Get every file back
 
 ```bash
-$ takewhale sparse-checkout disable
-✔ Sparse checkout disabled; 143 file(s) restored.
+takewhale sparse-checkout disable
 ```
 
-## Exit Status
+## Common errors
 
-- **0**: Success
-- **1**: Not inside a repository, or an I/O error materializing/removing a file
+| Message | What to do |
+|---|---|
+| A refusal that lists files with unsaved changes | Save or stash those files, then run `set` again. |
+| `No commits yet; patterns saved, nothing to materialize.` | This is not an error. The patterns apply once you save a version. |
+| `Failed to remove '<path>'` or `Failed to materialize '<path>'` | Another program may have the file open. Close it and run the command again. |
 
-## See Also
+## See also
 
-- [takewhale status](./status.md) - Working tree status (sparse-excluded
-  paths never show as deleted)
-- [takewhale branch](./branch.md) - Branch switch keeps the active sparse
-  filter
+- [takewhale clone](./clone.md): `--partial` and `--sparse`
+- [takewhale status](./status.md): left-out files never show as deleted
+- [takewhale branch](./branch.md): switching keeps the active patterns

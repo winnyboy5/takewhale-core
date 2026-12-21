@@ -1,160 +1,158 @@
 # takewhale config
 
-Get and set repository configuration.
+`config` reads and changes settings, such as the name and email saved on your versions.
+It works on this repository's settings, or with `--global` on your user-wide name and email.
 
-## Synopsis
+## When to use it
+
+- You set your name and email before your first save.
+- You tune upload or download speed for one repository.
+- You check which settings exist and what they default to.
+
+## Usage
 
 ```bash
-takewhale config get <KEY>
-takewhale config set <KEY> [VALUE]
-takewhale config unset <KEY>
-takewhale config list
+takewhale config get <KEY> [--global]
+takewhale config set <KEY> [VALUE] [--global]
+takewhale config unset <KEY> [--global]
+takewhale config list [--global]
 takewhale config schema
 ```
 
-## Description
+## Subcommands
 
-`config` reads and writes the settings stored in the current repository's
-`.takewhale/config.toml`. It is deliberately **not** a general TOML editor: it
-accepts a closed set of keys and rejects anything else.
-
-That refusal is the point. Silently accepting a mistyped key such as
-`auther.name` would leave you believing an identity was configured when it was
-not, and the next `commit` would refuse for a reason that looked unrelated. An
-unrecognised key is treated as a typo, and the error lists every key that is
-supported.
-
-Edits are made in place: comments and keys the command does not manage are kept,
-the new value is checked against the real configuration before anything is
-written, and the file is replaced atomically. All keys are optional; unset keys
-fall back to the built-in defaults.
-
-Run `takewhale config schema` to see every key with its type, default,
-description, allowed range and whether it is a secret. The desktop app builds
-its Settings page from the same list.
-
-## Settable keys
-
-| Key | Meaning |
+| Subcommand | What it does |
 |---|---|
-| `author.name` | Name recorded on commits you create |
-| `author.email` | Email recorded on commits you create (must look like an address) |
-| `performance.upload_concurrency` | Concurrent uploads during push (1 or more) |
-| `performance.download_concurrency` | Concurrent downloads during pull and fetch (1 or more) |
-| `performance.pack_workers` | Pack-write workers used when this repository is served |
-| `storage.create_dirs` | Filesystem backend: create missing directories (default `true`) |
-| `storage.sync` | Filesystem backend: sync writes to disk, slower but safer (default `false`) |
-| `storage.file_permissions` | Filesystem backend: octal permissions for stored files (default `0644`) |
-| `storage.region` | S3 backend: bucket region |
-| `storage.endpoint` | S3 backend: custom endpoint for MinIO and other S3-compatible services |
-| `storage.access_key_id` | S3 backend: access key ID (secret) |
-| `storage.secret_access_key` | S3 backend: secret access key (secret) |
-| `storage.credentials_path` | GCS backend: service-account JSON file; unset uses Application Default Credentials |
-| `remotes.<name>.url` | URL of the remote called `<name>` |
-| `remotes.<name>.fetch` | Fetch URL, when it differs from the URL |
-| `remotes.<name>.push` | Push URL, when it differs from the URL |
-| `remotes.<name>.token` | Bearer token for the remote (secret) |
-| `remotes.<name>.api_key` | API key for the remote (secret) |
+| `get <KEY>` | Print one value. Fails if the key is not set. |
+| `set <KEY> [VALUE]` | Set a value. Leave out `VALUE` for a secret, and you are asked for it. |
+| `unset <KEY>` | Remove a value, so the default applies again. |
+| `list` | List every settable key and its value. |
+| `schema` | Describe every key: type, default and meaning. |
 
-`author.name` and `author.email` are the two `commit`, `merge`, annotated `tag`
-and `revert` require; without them (or the equivalent command-line flag) they
-refuse with `author_missing` rather than recording an empty or guessed identity.
+## Flags
 
-### User-wide identity
+| Flag | What it does | Default |
+|---|---|---|
+| `--global` | Use your user-wide file `~/.takewhaleconfig` instead of this repository. Works with `get`, `set`, `unset` and `list`. Accepts only `author.name` and `author.email`. | off |
 
-Add `--global` to `config set`, `get`, `list` or `unset` to use your user-wide
-file, `~/.takewhaleconfig` (home is `HOME`, then `USERPROFILE`). `--global`
-accepts only `author.name` and `author.email`; any other key is refused.
+The [global options](./README.md#options-every-command-takes) work too.
+
+## Set your name and email
+
+Do this once per computer. Every repository then uses it.
 
 ```bash
-takewhale config set author.name "Your Name" --global
-takewhale config set author.email you@example.com --global
+takewhale config set --global author.name "Sam Lee"
+takewhale config set --global author.email sam@example.com
 ```
 
-Precedence: an author given on the command line, then `TAKEWHALE_AUTHOR_NAME` / `TAKEWHALE_AUTHOR_EMAIL`,
-then the repository's config, then the user-wide config.
+```text
+✓ author.name = Sam Lee (user-wide)
+✓ author.email = sam@example.com (user-wide)
+```
 
-Storage identity (the backend type, bucket, base path and prefix) and the
-repository's own identity fields are left out on purpose, because changing them
-would orphan stored objects. Branch tracking and branch protection are managed
-by `branch` and `pull`.
+Set it for one repository only by leaving out `--global`:
 
-The `performance.*` upload and download keys are honoured by `push`, `pull` and
-`fetch`. `clone` does not read them: a clone has no repository configuration
-until it has finished creating one, so use the environment variables described
-in [Environment Variables](../reference/environment.md) to tune a clone.
+```bash
+takewhale config set author.name "Sam Lee"
+takewhale config set author.email sam@example.com
+```
+
+### Which name wins
+
+Takewhale looks for your name and email in this order. The first one it finds wins.
+
+```mermaid
+flowchart LR
+    A["Command flag<br/>(such as --author)"] --> B["TAKEWHALE_AUTHOR_NAME<br/>and _EMAIL"]
+    B --> C["Repository<br/>config.toml"]
+    C --> D["User-wide<br/>~/.takewhaleconfig"]
+    D --> E["None: the command refuses"]
+```
+
+Takewhale never guesses a name. With none set, these commands stop with the error `author_missing`: `commit`, `merge`, `pull` when it merges, `revert`, `rebase`, `cherry-pick`, annotated `tag` and `lock`.
+
+`~/.takewhaleconfig` lives in your home folder. Takewhale finds home from `HOME`, then `USERPROFILE`, and uses it only when it is a full path.
+
+> **Tip:** `config get author.name` reads one file only: the repository, or the user-wide file with `--global`. It does not show which one wins.
+
+## Settings you can change
+
+Run `takewhale config schema` for the full, current list.
+
+| Key | What it does | Default |
+|---|---|---|
+| `author.name` | Name saved on your versions. | not set |
+| `author.email` | Email saved on your versions. Must look like an address. | not set |
+| `performance.upload_concurrency` | Parallel chunk uploads on push. | `TAKEWHALE_UPLOAD_CONCURRENCY`, then 32 |
+| `performance.download_concurrency` | Parallel chunk downloads on pull and fetch. | `TAKEWHALE_DOWNLOAD_CONCURRENCY`, then 32 |
+| `performance.pack_workers` | Pack-write workers when a server serves this repository. | `TAKEWHALE_PACK_WORKERS`, then 8 |
+| `storage.create_dirs` | Local disk storage: make missing folders. | `true` |
+| `storage.sync` | Local disk storage: sync each write to disk. Slower, safer. | `false` |
+| `storage.file_permissions` | Local disk storage: permissions for stored files. | `0644` |
+| `storage.region` | S3 storage: bucket region. | not set |
+| `storage.endpoint` | S3 storage: custom endpoint, for MinIO and other S3-compatible services. | not set |
+| `storage.access_key_id` | S3 storage: access key id. Secret. | not set |
+| `storage.secret_access_key` | S3 storage: secret access key. Secret. | not set |
+| `storage.credentials_path` | GCS storage: service-account JSON file. | Application Default Credentials |
+| `remotes.<name>.url` | Server URL of the remote `<name>`. | not set |
+| `remotes.<name>.fetch` | Fetch URL, when it differs from the URL. | not set |
+| `remotes.<name>.push` | Push URL, when it differs from the URL. | not set |
+| `remotes.<name>.token` | Login token for the remote. Secret. Kept in the OS keychain, never in `config.toml`. | not set |
+| `remotes.<name>.api_key` | API key for the remote. Secret. Kept in plain text in `config.toml`. | not set |
+
+Some settings are left out on purpose:
+
+- The storage type, bucket, base path and prefix. Changing them would lose stored data.
+- Branch tracking and branch protection. Use [branch](./branch.md) and [pull](./pull.md).
+
+`push`, `pull` and `fetch` read the `performance.*` keys. `clone` does not, because the repository does not exist yet. Use environment variables to tune a clone.
 
 ## Secrets
 
-Keys marked secret are never printed by `get` or `list`. To set one without
-putting it on the command line, leave the value out. In a terminal you are
-prompted for it; from a program, add the global `--machine --secret-stdin` flags
-and write the value as one line on standard input:
+`get` and `list` never print a secret value. They print `set` instead.
+
+To set a secret without putting it on the command line, leave out the value. In a terminal you are asked for it. From a program, send it on stdin:
 
 ```bash
 echo "the-secret" | takewhale --machine --secret-stdin config set storage.secret_access_key
 ```
 
-Under `--machine`, passing a secret as an argument is refused with
-`invalid_args`. Note that these particular keys are stored in plain text in
-`config.toml`. For a remote's token, prefer
-adding the remote with a token (see [remote](./remote.md)), which keeps it in the OS keychain.
-
-## Subcommands
-
-| Subcommand | Arguments | Description |
-|---|---|---|
-| `get` | `<KEY>` | Print a single value; exits non-zero if the key is not set |
-| `set` | `<KEY> [VALUE]` | Set a value (omit `VALUE` for a secret) |
-| `unset` | `<KEY>` | Remove a value, restoring the default |
-| `list` | none | List every settable key and its current value |
-| `schema` | none | Describe every settable key: type, default, documentation |
-
-## Options
-
-| Flag | Description |
-|---|---|
-| `-v`, `--verbose` | Enable verbose output |
-| `-q`, `--quiet` | Suppress output |
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `--machine` | One JSON result on stdout, for programs and the desktop app |
-| `--secret-stdin` | With `--machine`: read a secret value from stdin |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
+> **Warning:** `storage.access_key_id`, `storage.secret_access_key` and `remotes.<name>.api_key` are stored in plain text in `config.toml`. Prefer a token kept in the OS keychain.
 
 ## Examples
 
-### Set the identity commits are recorded under
-
-```bash
-takewhale config set author.name "Your Name"
-takewhale config set author.email you@example.com
-```
-
-### Read one value, or list everything settable
+Read one value:
 
 ```bash
 takewhale config get author.email
+```
+
+List every key and its value:
+
+```bash
 takewhale config list
 ```
 
-### See every key, its type and its default
-
-```bash
-takewhale config schema
-```
-
-### Remove a setting, restoring the default
+Remove a setting so the default applies:
 
 ```bash
 takewhale config unset performance.upload_concurrency
 ```
 
+## Common errors
+
+| Message | What to do |
+|---|---|
+| `unknown config key "auther.name". Supported keys: …` | You mistyped a key. Pick one from the list. |
+| `--global supports only author.name and author.email` | Set other keys without `--global`. |
+| `author.name is not set` | `get` found no value in that file. Set it, or try `--global`. |
+| `… must be true or false` | Give `true` or `false`. |
+| `… must be at least …` | Give a number in the allowed range. `schema` shows the range. |
+
 ## See also
 
-- [commit](./commit.md): requires an author identity
-- [remote](./remote.md): add remotes and store their tokens
-- [Configuration](../reference/config.md): the full `config.toml` schema,
-  including the many settings this command does not manage
-- [Environment Variables](../reference/environment.md): runtime tuning knobs
+- [commit](./commit.md): needs your name and email.
+- [remote](./remote.md): add servers and store their tokens.
+- [Configuration reference](../reference/config.md): every `config.toml` setting.
+- [Environment Variables](../reference/environment.md)

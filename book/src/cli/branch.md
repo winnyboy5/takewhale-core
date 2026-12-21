@@ -1,148 +1,180 @@
 # takewhale branch
 
-Create, list, rename, protect, and delete branches.
+`branch` lists, makes, switches, renames, protects and deletes branches.
+A branch is a named line of versions. You can work on one without touching the others.
 
-## Synopsis
+## When to use it
+
+- You start new work and want it apart from `main`.
+- You move between lines of work.
+- You tidy up branches you no longer need.
+
+## Usage
 
 ```bash
-takewhale branch <subcommand> [options]
-
-takewhale branch list [-r|--remote] [-a|--all] [-v|--verbose]
-takewhale branch create <name> [<start-point>] [-u <upstream>] [--track|--no-track]
-takewhale branch switch <branch> [-c|--create] [--track] [-f|--force]
-takewhale branch delete <branches>... [-D|--force] [-d|--delete-merged] [-r|--remote]
-takewhale branch rename [<old-name>] <new-name> [-f|--force]
-takewhale branch show [<branch>] [-v|--verbose]
-takewhale branch protect <branch> [--unprotect]
+takewhale branch list [-r | -a] [-v]
+takewhale branch create <NAME> [START_POINT] [-u <UPSTREAM>] [--track | --no-track]
+takewhale branch switch <BRANCH> [-c] [--track] [-f]
+takewhale branch delete <BRANCHES>... [-d | -D] [-r]
+takewhale branch rename <OLD_OR_NEW> [NEW_NAME] [-f]
+takewhale branch show [BRANCH] [-v]
+takewhale branch protect <BRANCH> [--unprotect]
 ```
 
-## Description
+`branch` needs a subcommand. Plain `takewhale branch` runs `branch list`. `takewhale branch <name>` fails on purpose. Use `branch create <name>`.
 
-Branches are lightweight references to commits stored under `refs/heads/`,
-enabling parallel development workflows.
+`takewhale checkout <branch>` and `takewhale co <branch>` run `branch switch`.
 
-`branch` requires a subcommand. As git-style sugar, a bare `takewhale branch`
-runs `branch list`. `takewhale branch <name>` is not accepted; use
-`branch create <name>`. The `takewhale checkout <name>` / `takewhale co <name>`
-shims translate to `branch switch <name>`.
+## Subcommands and flags
 
-## Subcommands
+### list (alias `ls`)
 
-### `list` (alias: `ls`)
+| Flag | What it does | Default |
+|---|---|---|
+| `-r`, `--remote` | List remote branches. | off |
+| `-a`, `--all` | List local and remote branches. | off |
+| `-v`, `--verbose` | Show more per branch. | off |
 
-List branches. This is the default when `branch` is run with no arguments.
+### create
 
-| Option | Description |
-|--------|-------------|
-| `-r`, `--remote` | List remote branches |
-| `-a`, `--all` | List all branches (local and remote) |
-| `-v`, `--verbose` | Show verbose output |
-| `-q`, `--quiet` | Quiet mode |
+Makes a branch at `START_POINT`. It does not switch to it.
 
-### `create <name> [<start-point>]`
+| Flag | What it does | Default |
+|---|---|---|
+| `START_POINT` | Version to start from. | `HEAD` |
+| `-u`, `--set-upstream <UPSTREAM>` | Track this remote branch, as `<remote>/<branch>`. | none |
+| `--track` | Track a remote branch. | off |
+| `--no-track` | Do not track. | off |
 
-Create a new branch at `<start-point>` (defaults to HEAD).
+### switch (aliases `checkout`, `co`)
 
-| Option | Description |
-|--------|-------------|
-| `-u`, `--set-upstream <upstream>` | Set upstream branch |
-| `--track` / `--no-track` | Control remote-branch tracking |
-| `-q`, `--quiet` | Quiet mode |
+Moves you to a branch and updates your files.
 
-### `switch <branch>` (shims: `checkout`, `co`)
+| Flag | What it does | Default |
+|---|---|---|
+| `-c`, `--create` | Make the branch, then switch to it. | off |
+| `--track` | With `-c` and a name like `origin/feat-a`: make local `feat-a` from it and track it. | off |
+| `-f`, `--force` | Switch even with local changes. | off |
 
-Switch to a branch, updating the working tree.
+### delete (alias `rm`)
 
-If the branch exists only on a remote, for example after a clone (a clone
-downloads the main branch only), `switch` downloads it, creates the local branch
-and sets its upstream. Without a connection it stops and changes nothing:
-"This branch is not downloaded yet. Connect to the server and try again."
+| Flag | What it does | Default |
+|---|---|---|
+| `-d`, `--delete-merged` | Delete only if merged. | off |
+| `-D`, `--force` | Delete even if not merged. Protection still applies. | off |
+| `-r`, `--remote` | Delete remote-tracking branches, such as `origin/feature`. | off |
 
-A branch made on the server after your last fetch is found too. `switch` asks
-the remote of the current branch's upstream, else `origin`, and shows the same
-progress as `fetch`. If neither your repository nor the server has the branch,
-it fails with "Branch '<name>' is not here or on the server." (machine error
-code `branch_not_found`).
+Without `-D`, `delete` refuses a branch that is not merged.
 
-| Option | Description |
-|--------|-------------|
-| `-c`, `--create` | Create and switch to a new branch |
-| `--track` | With `--create` and a `<remote>/<name>` argument, create local `<name>` from the tracking ref and set it to track the remote branch |
-| `-f`, `--force` | Switch even with local changes |
-| `-q`, `--quiet` | Quiet mode |
+### rename (aliases `move`, `mv`)
 
-`switch` carries a staged new file over to the target. It refuses, naming the file, only when the target has a different file at that path; `-f` overrides. A refused switch leaves HEAD where it was.
+One name renames the current branch. Two names rename the first to the second.
 
-### `delete <branches>...` (alias: `rm`)
+| Flag | What it does | Default |
+|---|---|---|
+| `-f`, `--force` | Overwrite a branch that already has the new name. | off |
 
-Delete one or more branches.
+### show
 
-| Option | Description |
-|--------|-------------|
-| `-d`, `--delete-merged` | Delete only if merged |
-| `-D`, `--force` | Force delete (ignore merge status) |
-| `-r`, `--remote` | Delete remote-tracking branches (e.g. `origin/feature`) |
-| `-q`, `--quiet` | Quiet mode |
+Shows details of a branch. It uses the current branch when you give none. `-v` shows more.
 
-### `rename [<old-name>] <new-name>` (aliases: `move`, `mv`)
+### protect
 
-With one argument, renames the current branch; with two, renames `<old-name>`
-to `<new-name>`. `-f`/`--force` overwrites an existing name.
+Stops a branch from being deleted or renamed. `--unprotect` removes the protection.
 
-### `show [<branch>]`
+The [global options](./README.md#options-every-command-takes) work with every subcommand.
 
-Show information about a branch (current branch when omitted). `-v` for
-verbose output.
+## Branches that are only on the server
 
-### `protect <branch>`
+A clone downloads the main branch only. Other branches stay on the server until you need one.
 
-Protect a branch against deletion and rename (see
-`[protected_branches]` in the [Configuration Reference](../reference/config.md)).
-`--unprotect` removes protection.
+This picture shows what `switch` does with a branch you do not have yet.
+
+```mermaid
+flowchart TD
+    S["branch switch feature"] --> L{"Local branch?"}
+    L -- yes --> D["Switch to it"]
+    L -- no --> R{"On the server?"}
+    R -- yes --> G["Download it, track it, switch"]
+    R -- no --> E["Error: not here or on the server"]
+```
+
+- `switch` asks the remote of your current branch's upstream, else `origin`. It shows the same progress as `fetch`.
+- It also finds branches made on the server after your last fetch.
+- With no connection it stops and changes nothing: "This branch is not downloaded yet. Connect to the server and try again."
 
 ## Examples
 
+List branches:
+
 ```bash
-# List all local branches (bare `branch` does the same)
-$ takewhale branch list
-
-# List everything, verbose
-$ takewhale branch list -a -v
-
-# Create a branch from HEAD, then from a specific commit
-$ takewhale branch create feature-textures
-$ takewhale branch create hotfix abc123
-
-# Create and switch in one step
-$ takewhale branch switch -c feature-audio
-
-# Track a remote branch locally
-$ takewhale branch switch --track -c origin/feature-lighting
-
-# Rename the current branch
-$ takewhale branch rename new-name
-
-# Delete a merged branch; force-delete an unmerged one
-$ takewhale branch delete -d feature-done
-$ takewhale branch delete -D feature-abandoned
-
-# Protect main
-$ takewhale branch protect main
+takewhale branch list
 ```
 
+```text
+  feature
+* main
+```
 
-## Common options
+Make a branch from `HEAD`, or from a version:
 
-Accepted by this command in addition to the options above.
+```bash
+takewhale branch create feature-textures
+takewhale branch create hotfix a1ee632
+```
 
-| Flag | Description |
+Make a branch and switch to it:
+
+```bash
+takewhale branch switch -c feature-audio
+```
+
+Work on a branch from the server:
+
+```bash
+takewhale branch switch --track -c origin/feature-lighting
+```
+
+Rename the current branch:
+
+```bash
+takewhale branch rename new-name
+```
+
+Delete a merged branch, then an unmerged one:
+
+```bash
+takewhale branch delete feature-done
+takewhale branch delete -D feature-abandoned
+```
+
+Protect `main`:
+
+```bash
+takewhale branch protect main
+```
+
+## Staged files and switching
+
+`switch` carries a staged new file over to the other branch. It refuses only when the other branch has a different file at that path. The message names the file. `-f` switches anyway. A refused switch leaves you where you were.
+
+## Common errors
+
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `Branch '<name>' already exists` | Pick another name, or use `rename -f` to overwrite. |
+| `Invalid branch name: <name>` | A name cannot hold `..` or start or end with `/`. |
+| `Cannot delete the current branch <name>` | Switch to another branch first. |
+| `The branch(es) <names> are not fully merged; use -D to delete anyway` | Merge first, or use `-D`. |
+| `The branch(es) <names> are protected; unprotect them first` | Run `branch protect <name> --unprotect`. |
+| `Branch '<name>' is protected; unprotect it first` | `rename` refuses a protected branch. Unprotect it first. |
+| `Branch '<name>' is not here or on the server.` | Check the name. With `--machine` the code is `branch_not_found`. |
+| `This branch is no longer on the server.` | Someone deleted it on the server. |
+| `More than one remote has a branch called '<name>'` | Use `branch create --track` with the remote you want. |
 
-- [takewhale merge](./merge.md)
-- [takewhale tag](./tag.md)
-- [Branch Model](../architecture/branching.md)
+## See also
+
+- [merge](./merge.md): join branches.
+- [tag](./tag.md): name a version.
+- [fetch](./fetch.md): learn about new server branches.
+- [Branch model](../architecture/branching.md)
