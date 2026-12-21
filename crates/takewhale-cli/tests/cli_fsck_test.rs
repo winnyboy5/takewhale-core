@@ -325,7 +325,8 @@ fn quarantine_of_a_still_missing_object_survives_fsck_and_gc() {
     // the quarantine folder is.
     let _ = fsck_text(repo, &[]);
     let _ = fsck_text(repo, &["--repair"]);
-    for args in [&["gc"][..], &["gc", "--repack"][..]] {
+    // -v: since #216 the phase lines (with "reachability") show only with -v.
+    for args in [&["gc", "-v"][..], &["gc", "--repack", "-v"][..]] {
         let out = takewhale().args(args).current_dir(repo).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(

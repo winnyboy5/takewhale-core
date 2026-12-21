@@ -207,7 +207,7 @@ fn test_gc_regenerates_bitmaps_for_branch_tips() {
     // Two branch tips (main, feature) -> two bitmaps regenerated, none
     // pruned (nothing unreachable yet).
     takewhale()
-        .arg("gc")
+        .args(["gc", "-v"]) // #216: the bitmap line shows with -v
         .current_dir(temp_dir.path())
         .assert()
         .success()
@@ -270,7 +270,7 @@ fn test_gc_prunes_bitmap_for_deleted_branch() {
     // regenerate exactly the surviving (main/A) one. Reflog protection is
     // disabled so B is truly unreachable (like git's gc.reflogExpire=now).
     takewhale()
-        .arg("gc")
+        .args(["gc", "-v"]) // #216: the bitmap line shows with -v
         .env("TAKEWHALE_GC_REFLOG_HORIZON_DAYS", "0")
         .current_dir(temp_dir.path())
         .assert()
@@ -297,7 +297,7 @@ fn test_gc_skips_bitmap_maintenance_when_disabled() {
     add_and_commit(temp_dir.path(), "a.txt", "content a", "commit A");
 
     takewhale()
-        .arg("gc")
+        .args(["gc", "-v"]) // #216: the bitmap step only prints with -v
         .env("TAKEWHALE_BITMAP", "0")
         .current_dir(temp_dir.path())
         .assert()

@@ -279,11 +279,43 @@ impl GcStats {
     }
 
     /// Print statistics summary
-    fn print_summary(&self, quiet: bool) {
+    fn print_summary(&self, quiet: bool, verbose: bool, dry_run: bool) {
         if quiet {
             return;
         }
 
+        // #216: by default one line; the full table (and the phases above it) with -v.
+        if !verbose {
+            let removed = self.objects_deleted
+                + self.manifests_deleted
+                + self.chunks_deleted
+                + self.blob_deltas_deleted
+                + self.chunk_deltas_deleted;
+            let freed = self.bytes_reclaimed
+                + self.chunk_bytes_reclaimed
+                + self.blob_delta_bytes_reclaimed
+                + self.chunk_delta_bytes_reclaimed;
+            // In a dry run the counts are what would go, so say so.
+            let (rm, fr) = if dry_run {
+                ("would remove", "would free")
+            } else {
+                ("removed", "freed")
+            };
+            crate::output::success(&format!(
+                "gc: checked {} objects, {rm} {}, {fr} {} ({:.2}s)",
+                self.objects_scanned,
+                removed,
+                Self::format_bytes(freed),
+                self.duration_secs
+            ));
+        } else {
+            self.print_table();
+        }
+        self.print_large_and_errors();
+    }
+
+    /// The full statistics table (`gc -v`).
+    fn print_table(&self) {
         println!("\n{}", style("=== GC Statistics ===").bold().cyan());
         println!(
             "{:<25} {}",
@@ -363,6 +395,11 @@ impl GcStats {
             );
         }
 
+        println!("{:<25} {:.2}s", "Time taken:", self.duration_secs);
+    }
+
+    /// Large-file results and errors: shown with or without -v.
+    fn print_large_and_errors(&self) {
         for (label, n) in [
             (words::STORED, self.large_stored_as_differences),
             (words::KEPT_REMOTE, self.large_kept_remote),
@@ -396,8 +433,6 @@ impl GcStats {
                 words::SKIPPED_HELP
             );
         }
-
-        println!("{:<25} {:.2}s", "Time taken:", self.duration_secs);
 
         if !self.errors.is_empty() {
             println!(
@@ -2039,7 +2074,7 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
     }
 
     // Step 1: Build reachability graph
-    if !opts.quiet {
+    if opts.verbose && !opts.quiet {
         println!(
             "{} Building reachability graph from refs + index...",
             style("→").cyan()
@@ -2047,7 +2082,7 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
     }
     let mut reachable = gc.build_reachability_set(&repo_root).await?;
     // Steps 2-3: list all objects and identify everything unreachable
-    if !opts.quiet {
+    if opts.verbose && !opts.quiet {
         println!("{} Scanning object database...", style("→").cyan());
         println!("{} Identifying unreachable objects...", style("→").cyan());
     }
@@ -2123,7 +2158,7 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
         }
         stats.unreachable_objects = unreachable.len() as u64;
         stats.duration_secs = start.elapsed().as_secs_f64();
-        stats.print_summary(opts.quiet);
+        stats.print_summary(opts.quiet, opts.verbose, opts.dry_run);
         return Ok(stats);
     }
 
@@ -2169,7 +2204,7 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
             }
 
             // Step 4: Delete objects
-            if !opts.quiet {
+            if opts.verbose && !opts.quiet {
                 println!("{} Deleting unreachable objects...", style("→").cyan());
             }
             let delete_stats = gc.delete_objects(&unreachable, false, opts.verbose).await?;
@@ -2189,7 +2224,7 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
     }
 
     // Step 5: Chunk & manifest garbage collection
-    if !opts.quiet {
+    if opts.verbose && !opts.quiet {
         println!(
             "\n{} Scanning for orphaned chunks and manifests...",
             style("→").cyan()
@@ -2197,7 +2232,7 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
     }
 
     if orphan_manifests.is_empty() && orphan_chunks.is_empty() {
-        if !opts.quiet {
+        if opts.verbose && !opts.quiet {
             println!(
                 "{} No orphaned chunks or manifests found.",
                 style("✓").green()
@@ -2262,7 +2297,7 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
     }
 
     // Step 6: Blob-level delta garbage collection (deltas/ namespace)
-    if !opts.quiet {
+    if opts.verbose && !opts.quiet {
         println!(
             "\n{} Scanning for orphaned blob-level deltas...",
             style("→").cyan()
@@ -2289,7 +2324,7 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
     }
 
     // Step 7: Chunk-level delta garbage collection (chunk-deltas/ namespace)
-    if !opts.quiet {
+    if opts.verbose && !opts.quiet {
         println!(
             "{} Scanning for orphaned chunk-level deltas...",
             style("→").cyan()
@@ -2336,7 +2371,7 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
         || !orphan_blob_deltas.is_empty()
         || !orphan_chunk_deltas.is_empty();
 
-    if !has_any_orphans && !opts.quiet {
+    if !has_any_orphans && opts.verbose && !opts.quiet {
         println!(
             "{} Repository is clean — no unreachable data found.",
             style("✓").green()
@@ -2353,12 +2388,12 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
     // entirely under --dry-run (writes nothing) or when TAKEWHALE_BITMAP
     // disables it. A failure here never fails the gc run.
     if !opts.dry_run && takewhale_versioning::bitmap_enabled() {
-        if !opts.quiet {
+        if opts.verbose && !opts.quiet {
             println!("\n{} Updating reachability bitmaps...", style("→").cyan());
         }
         match gc.regenerate_and_prune_bitmaps(&reachable).await {
             Ok((regenerated, pruned)) => {
-                if !opts.quiet && (regenerated > 0 || pruned > 0) {
+                if opts.verbose && !opts.quiet && (regenerated > 0 || pruned > 0) {
                     println!(
                         "{} Regenerated {} bitmap(s), pruned {} orphaned bitmap(s)",
                         style("✓").green(),
@@ -2374,7 +2409,7 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
     }
 
     stats.duration_secs = start.elapsed().as_secs_f64();
-    stats.print_summary(opts.quiet);
+    stats.print_summary(opts.quiet, opts.verbose, opts.dry_run);
 
     Ok(stats)
 }
@@ -2391,7 +2426,7 @@ async fn repack_step(gc: &GarbageCollector, opts: &GcOptions, stats: &mut GcStat
         }
         return;
     }
-    if !opts.quiet {
+    if opts.verbose && !opts.quiet {
         println!("\n{} Repacking loose objects...", style("→").cyan());
     }
 

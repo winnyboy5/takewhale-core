@@ -80,25 +80,10 @@ takewhale gc --dry-run
 
 ```text
 ℹ Running in dry-run mode (no changes will be made)
-→ Building reachability graph from refs + index...
-→ Scanning object database...
-→ Identifying unreachable objects...
-
-→ Scanning for orphaned chunks and manifests...
-✓ No orphaned chunks or manifests found.
-
-→ Scanning for orphaned blob-level deltas...
-→ Scanning for orphaned chunk-level deltas...
-✓ Repository is clean — no unreachable data found.
-
-=== GC Statistics ===
-Objects scanned:          7
-Reachable objects:        7
-Unreachable objects:      0
-Objects deleted:          0
-Space reclaimed:          0 bytes
-Time taken:               0.01s
+✅ gc: checked 7 objects, would remove 0, would free 0 bytes (0.01s)
 ```
+
+Add `-v` to see each step and the full statistics table.
 
 Clean up without being asked:
 

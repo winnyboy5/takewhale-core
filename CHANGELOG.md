@@ -59,6 +59,8 @@ server bugs with cloud packs and adds size and load limits on the server.
 - **One style for "Created …" lines (#216).** `commit`, `cherry-pick`, `branch
   create` and `tag create` print a ✅ line with a 12-digit id (the full id with
   `-v`). Short ids work anywhere a version is asked for.
+  `gc` prints one summary line ("✅ gc: checked N objects, removed M, freed X");
+  its steps and the statistics table show with `-v`.
 - **Subcommand help leads with its own options (#219).** The options every
   command shares (`--verbose`, `--color`, `-C`, `--log-format`, `--machine`,
   `--secret-stdin`) now sit under a "Global options" heading after them.

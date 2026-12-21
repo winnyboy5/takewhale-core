@@ -55,3 +55,25 @@ fn create_lines_share_one_style_and_a_short_id() {
     // The short id works as a revision.
     tw(d, &["branch", "create", "d", &id]);
 }
+
+/// #216: `gc` on a clean repository prints one summary line; the phases
+/// and the statistics table come with -v.
+#[test]
+fn gc_prints_one_line_by_default_and_the_table_with_v() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    tw(d, &["init", "-q", "."]);
+    fs::write(d.join("a.txt"), "a").unwrap();
+    tw(d, &["add", "a.txt"]);
+    tw(d, &["commit", "-m", "one"]);
+    let out = tw(d, &["gc"]);
+    let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1, "{out}");
+    assert!(lines[0].starts_with("✅ gc: checked "), "{out}");
+    assert!(lines[0].contains("removed 0, freed 0 bytes"), "{out}");
+    let dry = tw(d, &["gc", "--dry-run"]);
+    assert!(dry.contains("would remove 0, would free 0 bytes"), "{dry}");
+    let v = tw(d, &["gc", "-v"]);
+    assert!(v.contains("Building reachability graph"), "{v}");
+    assert!(v.contains("=== GC Statistics ==="), "{v}");
+}
