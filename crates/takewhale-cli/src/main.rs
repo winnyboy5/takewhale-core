@@ -224,8 +224,19 @@ fn subcommand_pos(args: &[String]) -> Option<usize> {
     None
 }
 
-/// First arg after `branch` that is not a global flag (or its value).
-fn branch_first_arg(rest: &[String]) -> Option<&str> {
+/// A word after `cmd` that is not a flag and not one of its subcommands
+/// (names or aliases, straight from clap).
+fn is_new_name(word: &str, cmd: &str) -> bool {
+    !word.starts_with('-')
+        && word != "help"
+        && Cli::command()
+            .find_subcommand(cmd)
+            .is_some_and(|c| c.find_subcommand(word).is_none())
+}
+
+/// First arg after `branch`, `tag` or `lock` that is not a global flag (or
+/// its value).
+fn first_word_after(rest: &[String]) -> Option<&str> {
     let mut it = rest.iter().map(String::as_str);
     let mut first = None;
     while let Some(a) = it.next() {
@@ -252,12 +263,26 @@ fn git_tip(args: &[String]) -> Option<&'static str> {
     match args[pos].as_str() {
         // The first arg after `branch` that is not a global flag: a git-style
         // `-d`/`-m` there means delete/rename, a subcommand word means not git.
-        "branch" => match branch_first_arg(rest) {
+        "branch" => match first_word_after(rest) {
             Some("-d" | "-D" | "--delete") => {
                 Some("to delete a branch: takewhale branch delete <name> (add -D to force)")
             }
             Some("-m" | "-M" | "--move") => {
                 Some("to rename a branch: takewhale branch rename [<old>] <new>")
+            }
+            Some(w) if is_new_name(w, "branch") => {
+                Some("to make a branch: takewhale branch create <name>")
+            }
+            _ => None,
+        },
+        // #211: a bare name after `tag` / `lock` no longer creates.
+        "tag" => match first_word_after(rest) {
+            Some(w) if is_new_name(w, "tag") => Some("to make a tag: takewhale tag create <name>"),
+            _ => None,
+        },
+        "lock" => match first_word_after(rest) {
+            Some(w) if is_new_name(w, "lock") => {
+                Some("to lock a file: takewhale lock create <path>")
             }
             _ => None,
         },
@@ -324,16 +349,11 @@ fn preprocess_args(args: Vec<String>) -> Vec<String> {
         }
 
         // 3. Bare subcommands: `branch`, `tag`, `remote` and `lock` with no
-        //    positional become `<cmd> list`. A non-verb positional (BUG-006)
-        //    becomes `tag create <name>`, `lock create <path>` or
-        //    `remote list <word>` (which clap rejects). `branch` leaves
-        //    unknown words to clap (BUG-CLI-B2, below).
-        let default_action: Option<&'static str> = match subcmd {
-            "branch" | "tag" | "lock" => Some("create"),
-            "remote" => Some("list"),
-            _ => None,
-        };
-        if let Some(positional_action) = default_action {
+        //    positional become `<cmd> list`. A non-verb positional after
+        //    `remote` becomes `remote list <word>` (which clap rejects). After
+        //    `branch`, `tag` and `lock` it is left to clap, which rejects it;
+        //    usage_exit then names the `create` form (#211, BUG-CLI-B2).
+        if matches!(subcmd, "branch" | "tag" | "lock" | "remote") {
             // Known verbs come from clap itself (names AND aliases), so an
             // alias like `tag rm` is never mistaken for a tag name. A
             // hardcoded list here once drifted and missed `ls`/`rm`.
@@ -349,23 +369,30 @@ fn preprocess_args(args: Vec<String>) -> Vec<String> {
                 .take_while(|a| a.starts_with('-'))
                 .any(|a| a == "-h" || a == "--help");
 
-            let next_positional = args[pos + 1..]
-                .iter()
-                .find(|a| !a.starts_with('-'))
-                .map(|s| s.as_str());
+            // Skip global flags' values too, so `tag -C repo` still lists.
+            let next_positional = {
+                let mut it = args[pos + 1..].iter().map(String::as_str);
+                let mut found = None;
+                while let Some(a) = it.next() {
+                    if matches!(a, "-C" | "--repository" | "--color" | "--log-format") {
+                        it.next();
+                    } else if !a.starts_with('-') {
+                        found = Some(a);
+                        break;
+                    }
+                }
+                found
+            };
             let inject: Option<&str> = match next_positional {
                 None if has_help => None, // --help → don't inject, let clap show real help
                 None => Some("list"),
                 Some(s) if is_verb(s) => None,
-                // BUG-CLI-B2: an unrecognized word after `branch` used to be
-                // silently routed to `create` (so `branch unprotect` created
-                // a branch named "unprotect"). `branch`'s own after_help
-                // says `branch <name>` isn't valid, so leave unknown words
-                // untouched here and let clap reject them as an unrecognized
-                // subcommand instead of guessing. `tag`/`remote` keep the
-                // create/list sugar.
-                Some(_) if subcmd == "branch" => None,
-                Some(_) => Some(positional_action),
+                // BUG-CLI-B2 / #211: an unrecognized word after `branch`,
+                // `tag` or `lock` used to be routed to `create` (so
+                // `branch unprotect` made a branch named "unprotect", and a
+                // typo after `tag` made a tag). Leave it to clap to reject.
+                Some(_) if subcmd == "remote" => Some("list"),
+                Some(_) => None,
             };
             if let Some(verb) = inject {
                 let mut result = Vec::with_capacity(args.len() + 1);
@@ -494,7 +521,15 @@ fn usage_exit(e: clap::Error, args: &[String]) -> ! {
     // Tips read the args as typed: preprocess_args turns `branch -d` into
     // `branch list -d`, which would hide the git form.
     let typed: Vec<String> = std::env::args().collect();
-    let tip = e.use_stderr().then(|| git_tip(&typed)).flatten();
+    let mut tip = e.use_stderr().then(|| git_tip(&typed)).flatten();
+    // When clap already guessed a verb (`tag delte v1` -> `delete`, `create`),
+    // its suggestion covers the typo; a "create" tip would only point away.
+    if tip.is_some_and(|t| t.contains(" create <"))
+        && e.get(clap::error::ContextKind::SuggestedSubcommand)
+            .is_some()
+    {
+        tip = None;
+    }
     if e.use_stderr() && args.iter().any(|a| a == "--machine") {
         let mut msg = e.render().to_string().trim().to_string();
         if let Some(tip) = tip {
@@ -967,14 +1002,16 @@ mod tests {
     }
 
     /// Subcommand aliases (`tag rm`, `tag ls`, `lock ls`) are verbs, not
-    /// names: the create-sugar must not wrap them (`tag rm v1` once became
-    /// `tag create rm v1`). A bare name still gets the sugar.
+    /// names (`tag rm v1` once became `tag create rm v1`).
     #[test]
     fn shorthand_leaves_aliases_alone() {
         assert_eq!(pre(&["m", "tag", "rm", "v1"]), ["m", "tag", "rm", "v1"]);
         assert_eq!(pre(&["m", "tag", "ls"]), ["m", "tag", "ls"]);
         assert_eq!(pre(&["m", "lock", "ls"]), ["m", "lock", "ls"]);
-        assert_eq!(pre(&["m", "tag", "v1"]), ["m", "tag", "create", "v1"]);
+        // #211: a bare name is left to clap (which rejects it), not created.
+        assert_eq!(pre(&["m", "tag", "v1"]), ["m", "tag", "v1"]);
+        assert_eq!(pre(&["m", "lock", "a.psd"]), ["m", "lock", "a.psd"]);
+        assert!(Cli::try_parse_from(pre(&["m", "tag", "v1"])).is_err());
         assert_eq!(pre(&["m", "tag"]), ["m", "tag", "list"]);
         assert!(Cli::try_parse_from(pre(&["m", "tag", "rm", "v1"])).is_ok());
     }

@@ -56,6 +56,9 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **A bare name after `tag` or `lock` makes nothing (#211).** `takewhale tag v2`
+  and `takewhale lock <path>` used to create; now they stop, like `branch v2`,
+  and print the `create` form. Type `tag create` / `lock create`.
 - **`reset --hard` before the first version asks too (#210).** With files staged
   and nothing committed, it asks (or needs `--yes`) before it unstages them.
   `reset` and `reset --hard` there say how many entries they unstaged (also as

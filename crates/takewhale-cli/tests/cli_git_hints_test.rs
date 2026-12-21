@@ -81,3 +81,70 @@ fn other_usage_errors_get_no_git_tip() {
         .stderr(predicate::str::contains("tip: to delete").not())
         .stderr(predicate::str::contains("takewhale has no").not());
 }
+
+/// #211: a bare name after `tag`, `lock` or `branch` no longer creates
+/// anything; all three refuse it the same way and name the `create` form.
+#[test]
+fn bare_names_after_tag_lock_and_branch_create_nothing() {
+    let t = tempfile::TempDir::new().unwrap();
+    takewhale()
+        .args(["init", "-q", "."])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    std::fs::write(t.path().join("a.txt"), "a").unwrap();
+    for args in [&["add", "a.txt"][..], &["commit", "-m", "one"]] {
+        takewhale()
+            .args(args)
+            .env("TAKEWHALE_AUTHOR_NAME", "T")
+            .env("TAKEWHALE_AUTHOR_EMAIL", "t@example.com")
+            .current_dir(t.path())
+            .assert()
+            .success();
+    }
+    for (cmd, want) in [
+        ("tag", "tip: to make a tag: takewhale tag create <name>"),
+        (
+            "branch",
+            "tip: to make a branch: takewhale branch create <name>",
+        ),
+        ("lock", "tip: to lock a file: takewhale lock create <path>"),
+    ] {
+        let name = if cmd == "lock" { "a.txt" } else { "v2" };
+        takewhale()
+            .args([cmd, name])
+            .current_dir(t.path())
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(want));
+    }
+    takewhale()
+        .args(["tag", "list"])
+        .current_dir(t.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("v2").not());
+}
+
+/// A typo of a verb keeps clap's own suggestion and gets no "create" tip;
+/// global flags with values before nothing else still list.
+#[test]
+fn verb_typos_get_no_create_tip_and_flags_still_list() {
+    let t = tempfile::TempDir::new().unwrap();
+    takewhale()
+        .args(["init", "-q", "."])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(["tag", "delte", "v1"])
+        .current_dir(t.path())
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("delete"))
+        .stderr(predicate::str::contains("tag create").not());
+    takewhale()
+        .args(["tag", "-C", t.path().to_str().unwrap()])
+        .assert()
+        .success();
+}

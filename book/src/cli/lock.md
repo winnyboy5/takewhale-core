@@ -20,7 +20,7 @@ takewhale lock list [--json] [--remote <REMOTE>]
 
 `PATH` is the file's path inside the repository.
 
-Shortcuts: `takewhale lock` runs `lock list`. `takewhale lock <path>` runs `lock create <path>`. `lock ls` is the same as `lock list`.
+Shortcuts: `takewhale lock` runs `lock list`, and `lock ls` is the same as `lock list`. To lock a file, type `lock create <path>`: a bare `takewhale lock <path>` locks nothing and prints that form.
 
 ## Flags
 

@@ -103,6 +103,8 @@ Group page: [Maintenance](./maintenance.md).
 
 Takewhale turns some familiar commands into its own before it runs them.
 
+To make a branch, tag or lock, always type `create`. A bare name after `branch`, `tag` or `lock` (for example `takewhale tag v2`) makes nothing: Takewhale stops and prints the `create` form.
+
 | You type | Takewhale runs |
 |---|---|
 | `takewhale checkout <branch>` | `takewhale branch switch <branch>` |
@@ -114,10 +116,8 @@ Takewhale turns some familiar commands into its own before it runs them.
 | `takewhale reflog -5` | `takewhale reflog -n 5` |
 | `takewhale branch` | `takewhale branch list` |
 | `takewhale tag` | `takewhale tag list` |
-| `takewhale tag <name>` | `takewhale tag create <name>` |
 | `takewhale remote` | `takewhale remote list` |
 | `takewhale lock` | `takewhale lock list` |
-| `takewhale lock <path>` | `takewhale lock create <path>` |
 
 ## Coming from git
 

@@ -1264,16 +1264,19 @@ function Check-40-ShorthandVerbsTag {
   $repo = New-SandboxRepo "c40-tag-verbs" $Phase
   New-QaTextCommit $repo "t.txt" "base`n" "base"
   $c1 = Invoke-TW $repo @("tag", "create", "v1") $Phase
-  $c2 = Invoke-TW $repo @("tag", "v2") $Phase   # bare name is still the create shorthand
+  $c2 = Invoke-TW $repo @("tag", "create", "v2") $Phase
+  # #211: a bare name creates nothing; it fails with the create tip.
+  $bare = Invoke-TW $repo @("tag", "v3") $Phase
+  $bareRefused = ($bare.Exit -ne 0) -and ($bare.Out -match "tag create <name>")
   $ls = Invoke-TW $repo @("tag", "ls") $Phase
   $lsBoth = ($ls.Exit -eq 0) -and ($ls.Out -match "v1") -and ($ls.Out -match "v2")
   $rm = Invoke-TW $repo @("tag", "rm", "-f", "v1") $Phase
   $list = Invoke-TW $repo @("tag", "list") $Phase
-  $gone = ($list.Out -notmatch "v1") -and ($list.Out -match "v2")
+  $gone = ($list.Out -notmatch "v1") -and ($list.Out -match "v2") -and ($list.Out -notmatch "v3")
   # The old bug turned `tag rm v1` into `tag create rm v1`: no tag may be named rm/ls.
   $noJunk = $list.Out -notmatch '(?m)^\W*(rm|ls)\b'
-  $pass = ($c1.Exit -eq 0) -and ($c2.Exit -eq 0) -and $lsBoth -and ($rm.Exit -eq 0) -and $gone -and $noJunk
-  Rec $id "tag ls lists, tag rm deletes, bare name still creates" $pass "create-exit=$($c1.Exit) bare-create-exit=$($c2.Exit) ls-exit=$($ls.Exit) ls-shows-v1-v2=$lsBoth rm-exit=$($rm.Exit) v1-gone-v2-kept=$gone no-tag-named-rm-or-ls=$noJunk"
+  $pass = ($c1.Exit -eq 0) -and ($c2.Exit -eq 0) -and $lsBoth -and ($rm.Exit -eq 0) -and $gone -and $noJunk -and $bareRefused
+  Rec $id "tag ls lists, tag rm deletes, bare name creates nothing" $pass "create-exit=$($c1.Exit) create-v2-exit=$($c2.Exit) bare-name-refused=$bareRefused ls-exit=$($ls.Exit) ls-shows-v1-v2=$lsBoth rm-exit=$($rm.Exit) v1-gone-v2-kept=$gone no-tag-named-rm-or-ls=$noJunk"
 }
 
 # CHK41 - stash show -p is refused with its own message (d9a8ce0e), not a stub that exits 0.
