@@ -24,7 +24,7 @@ Use the endpoint shown on your bucket's page in Backblaze. It has the form `http
 |---------|--------------|---------|
 | `endpoint` | The B2 S3 address for your bucket's region | required for B2 |
 | `bucket` | The bucket name. The bucket must exist already | required |
-| `region` | Required by the config check. For any `endpoint`, Takewhale signs requests as `us-east-1` | required |
+| `region` | The region requests are signed for. Use the region your provider shows for the bucket | required |
 | `prefix` | A folder inside the bucket | `""` |
 | `access_key_id` | The B2 application key ID | needed, unless the server has it in the environment |
 | `secret_access_key` | The B2 application key | needed, unless the server has it in the environment |

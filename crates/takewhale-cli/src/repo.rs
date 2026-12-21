@@ -820,32 +820,20 @@ async fn create_inner_storage_backend(
                      storage.secret_access_key in .takewhale/config.toml."
                 );
             }
-            if let Some(endpoint) = &s3_config.endpoint {
-                // S3-compatible (MinIO, DigitalOcean Spaces, etc.)
-                let storage = takewhale_storage::MinIOBackend::new_with_prefix(
-                    endpoint,
-                    &s3_config.bucket,
-                    s3_config.access_key_id.as_deref().unwrap_or(""),
-                    s3_config.secret_access_key.as_deref().unwrap_or(""),
-                    &s3_config.prefix,
-                )
+            // An `endpoint` means an S3-compatible service (MinIO, B2, Spaces,
+            // R2); none means AWS. Both are signed for the configured region.
+            let config = takewhale_storage::minio::MinIOConfig::for_s3(
+                s3_config.endpoint.as_deref().filter(|e| !e.is_empty()),
+                &s3_config.bucket,
+                s3_config.access_key_id.as_deref().unwrap_or(""),
+                s3_config.secret_access_key.as_deref().unwrap_or(""),
+                &s3_config.prefix,
+                &s3_config.region,
+            )?;
+            let storage = takewhale_storage::MinIOBackend::with_config(config)
                 .await
-                .context("Failed to initialize S3-compatible storage backend")?;
-                Ok(Arc::new(storage))
-            } else {
-                // AWS S3
-                let aws_endpoint = format!("https://s3.{}.amazonaws.com", s3_config.region);
-                let storage = takewhale_storage::MinIOBackend::new_with_prefix(
-                    &aws_endpoint,
-                    &s3_config.bucket,
-                    s3_config.access_key_id.as_deref().unwrap_or(""),
-                    s3_config.secret_access_key.as_deref().unwrap_or(""),
-                    &s3_config.prefix,
-                )
-                .await
-                .context("Failed to initialize AWS S3 storage backend")?;
-                Ok(Arc::new(storage))
-            }
+                .context("Failed to initialize S3 storage backend")?;
+            Ok(Arc::new(storage))
         }
         takewhale_config::StorageConfig::Azure(azure_config) => {
             // Credential choice is the config enum's job now; this match is
@@ -1109,6 +1097,61 @@ mod tests {
         assert!(
             format!("{err:#}").contains("S3 credentials are missing"),
             "{err:#}"
+        );
+    }
+
+    /// Start a fake S3 that answers every request 200 and reports the first
+    /// request's Authorization header, so a test can read the signing region.
+    async fn fake_s3() -> (String, tokio::sync::oneshot::Receiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut tx = Some(tx);
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 16 * 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                if let Some(tx) = tx.take() {
+                    let auth = req
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                        .unwrap_or_default()
+                        .to_owned();
+                    let _ = tx.send(auth);
+                }
+            }
+        });
+        (url, rx)
+    }
+
+    /// An S3-compatible endpoint (B2, Spaces, MinIO) is signed with the
+    /// configured `region`, not always `us-east-1`; a B2 or Spaces bucket in
+    /// another region refuses a us-east-1 signature.
+    #[tokio::test]
+    async fn s3_compatible_endpoint_signs_with_the_configured_region() {
+        let (url, seen) = fake_s3().await;
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join(".takewhale");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            format!(
+                "[storage]\nbackend = \"s3\"\nbucket = \"media\"\nregion = \"eu-central-003\"\n\
+                 endpoint = \"{url}\"\naccess_key_id = \"ak\"\nsecret_access_key = \"sk\"\n"
+            ),
+        )
+        .unwrap();
+        let _ = create_storage_backend(temp.path()).await;
+        let auth = seen.await.unwrap();
+        assert!(
+            auth.contains("/eu-central-003/s3/aws4_request"),
+            "signed for the wrong region: {auth}"
         );
     }
 

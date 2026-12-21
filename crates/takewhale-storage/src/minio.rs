@@ -120,6 +120,82 @@ pub struct MinIOConfig {
     pub initial_retry_delay_ms: u64,
 }
 
+impl MinIOConfig {
+    /// Config for a `backend = "s3"` storage table. With an `endpoint` it is an
+    /// S3-compatible service (MinIO, B2, Spaces, R2): path-style addressing and
+    /// the endpoint checked. Without one it is AWS itself:
+    /// `https://s3.<region>.amazonaws.com`, virtual-hosted addressing. Either
+    /// way requests are signed for `region` (blank means `us-east-1`); a B2 or
+    /// Spaces bucket outside us-east-1 refuses any other signature.
+    pub fn for_s3(
+        endpoint: Option<&str>,
+        bucket: &str,
+        access_key: &str,
+        secret_key: &str,
+        prefix: &str,
+        region: &str,
+    ) -> anyhow::Result<Self> {
+        let region = match region.trim() {
+            "" => "us-east-1".to_string(),
+            r => r.to_string(),
+        };
+        let Some(endpoint) = endpoint else {
+            return Ok(MinIOConfig {
+                endpoint: format!("https://s3.{region}.amazonaws.com"),
+                bucket: bucket.to_string(),
+                access_key: access_key.to_string(),
+                secret_key: secret_key.to_string(),
+                prefix: prefix.to_string(),
+                region,
+                path_style: false,
+                ..Default::default()
+            });
+        };
+        // The same input checks as `MinIOBackend::new()`.
+        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+            return Err(anyhow::anyhow!(
+                "Invalid endpoint: must start with http:// or https://"
+            ));
+        }
+        let endpoint = endpoint.trim_end_matches('/').to_string();
+        if bucket.is_empty() {
+            return Err(anyhow::anyhow!("bucket name cannot be empty"));
+        }
+        if bucket.len() > 63 {
+            return Err(anyhow::anyhow!("bucket name must be 63 characters or less"));
+        }
+        if !bucket
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            return Err(anyhow::anyhow!(
+                "bucket name must contain only lowercase letters, numbers, and hyphens"
+            ));
+        }
+        if bucket.starts_with('-') || bucket.ends_with('-') {
+            return Err(anyhow::anyhow!(
+                "bucket name cannot start or end with a hyphen"
+            ));
+        }
+        if access_key.is_empty() {
+            return Err(anyhow::anyhow!("access key cannot be empty"));
+        }
+        if secret_key.is_empty() {
+            return Err(anyhow::anyhow!("secret key cannot be empty"));
+        }
+
+        Ok(MinIOConfig {
+            endpoint,
+            bucket: bucket.to_string(),
+            access_key: access_key.to_string(),
+            secret_key: secret_key.to_string(),
+            prefix: prefix.to_string(),
+            region,
+            ..Default::default()
+        })
+    }
+}
+
 impl Default for MinIOConfig {
     fn default() -> Self {
         MinIOConfig {
@@ -350,63 +426,6 @@ impl MinIOBackend {
             ..Default::default()
         };
 
-        Self::with_config(config).await
-    }
-
-    /// Create a new MinIO backend with a logical-key prefix applied to every
-    /// object on the wire. Equivalent to `new()` when `prefix` is empty.
-    /// Multiple repos sharing one bucket should each pick a distinct prefix
-    /// to avoid OID collisions on identical content.
-    pub async fn new_with_prefix(
-        endpoint: &str,
-        bucket: &str,
-        access_key: &str,
-        secret_key: &str,
-        prefix: &str,
-    ) -> anyhow::Result<Self> {
-        // Mirror the input validation from `new()` — kept inline (rather than
-        // a double-init via Self::new() then with_config) to avoid hitting the
-        // bucket twice on construction.
-        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
-            return Err(anyhow::anyhow!(
-                "Invalid endpoint: must start with http:// or https://"
-            ));
-        }
-        let endpoint = endpoint.trim_end_matches('/').to_string();
-        if bucket.is_empty() {
-            return Err(anyhow::anyhow!("bucket name cannot be empty"));
-        }
-        if bucket.len() > 63 {
-            return Err(anyhow::anyhow!("bucket name must be 63 characters or less"));
-        }
-        if !bucket
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        {
-            return Err(anyhow::anyhow!(
-                "bucket name must contain only lowercase letters, numbers, and hyphens"
-            ));
-        }
-        if bucket.starts_with('-') || bucket.ends_with('-') {
-            return Err(anyhow::anyhow!(
-                "bucket name cannot start or end with a hyphen"
-            ));
-        }
-        if access_key.is_empty() {
-            return Err(anyhow::anyhow!("access key cannot be empty"));
-        }
-        if secret_key.is_empty() {
-            return Err(anyhow::anyhow!("secret key cannot be empty"));
-        }
-
-        let config = MinIOConfig {
-            endpoint,
-            bucket: bucket.to_string(),
-            access_key: access_key.to_string(),
-            secret_key: secret_key.to_string(),
-            prefix: prefix.to_string(),
-            ..Default::default()
-        };
         Self::with_config(config).await
     }
 
@@ -709,8 +728,8 @@ impl MinIOBackend {
     /// Endpoint this backend actually talks to, for error messages.
     ///
     /// WHY THIS EXISTS. This driver is the shared S3-compatible implementation:
-    /// `handlers/mod.rs` builds it via `new_with_prefix` for MinIO AND via
-    /// `with_config` for AWS. Every error string here used to say "minio:"
+    /// `handlers/mod.rs` builds it via `MinIOConfig::for_s3` for MinIO AND
+    /// for AWS. Every error string here used to say "minio:"
     /// regardless, so a real AWS failure was reported as
     ///
     ///   err=complete_multipart_upload minio: dispatch failure
@@ -1868,6 +1887,39 @@ fn combine_part_crc64(parts: &[crate::MpuCompletedPart]) -> Option<String> {
 #[allow(unsafe_code)] // edition-2024: test-only env::set_var/remove_var requires unsafe
 mod tests {
     use super::*;
+
+    /// `for_s3` signs for the configured region on both paths, so a B2 or
+    /// Spaces bucket outside us-east-1 is reachable.
+    #[test]
+    fn for_s3_carries_the_region_on_both_paths() {
+        let c = MinIOConfig::for_s3(
+            Some("https://s3.eu-central-003.backblazeb2.com/"),
+            "media",
+            "ak",
+            "sk",
+            "p",
+            "eu-central-003",
+        )
+        .unwrap();
+        assert_eq!(c.region, "eu-central-003");
+        assert_eq!(c.endpoint, "https://s3.eu-central-003.backblazeb2.com");
+        assert!(c.path_style);
+        let aws = MinIOConfig::for_s3(None, "media.assets", "ak", "sk", "", "ap-south-1").unwrap();
+        assert_eq!(aws.region, "ap-south-1");
+        assert_eq!(aws.endpoint, "https://s3.ap-south-1.amazonaws.com");
+        assert!(!aws.path_style, "AWS uses virtual-hosted addressing");
+        let blank =
+            MinIOConfig::for_s3(Some("http://localhost:9000"), "media", "ak", "sk", "", " ")
+                .unwrap();
+        assert_eq!(blank.region, "us-east-1");
+    }
+
+    #[test]
+    fn for_s3_checks_an_endpoint_config() {
+        assert!(MinIOConfig::for_s3(Some("localhost:9000"), "media", "ak", "sk", "", "x").is_err());
+        assert!(MinIOConfig::for_s3(Some("http://h"), "Bad_Bucket", "ak", "sk", "", "x").is_err());
+        assert!(MinIOConfig::for_s3(Some("http://h"), "media", "", "sk", "", "x").is_err());
+    }
 
     // #122: the multipart plan keeps the part count within S3's 10,000 and
     // the bytes in flight within the configured budget for any file size.

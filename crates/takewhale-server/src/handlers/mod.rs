@@ -1041,19 +1041,24 @@ async fn build_minio_compatible_storage(
         s3_config.prefix
     );
     let creds = s3_credentials_or_status(s3_config, env)?;
-    MinIOBackend::new_with_prefix(
-        endpoint,
+    // Signed for the configured region: a B2 or Spaces bucket outside
+    // us-east-1 refuses any other signature.
+    let config = takewhale_storage::minio::MinIOConfig::for_s3(
+        Some(endpoint),
         &s3_config.bucket,
         &creds.access_key,
         &creds.secret_key,
         &s3_config.prefix,
+        &s3_config.region,
     )
-    .await
-    .map(|b| Arc::new(b) as Arc<dyn StorageBackend>)
-    .map_err(|e| {
-        tracing::error!("Failed to initialize MinIO backend: {:#}", e);
-        init_status(&e)
-    })
+    .map_err(|e| init_status(&e))?;
+    MinIOBackend::with_config(config)
+        .await
+        .map(|b| Arc::new(b) as Arc<dyn StorageBackend>)
+        .map_err(|e| {
+            tracing::error!("Failed to initialize MinIO backend: {:#}", e);
+            init_status(&e)
+        })
 }
 
 /// Native AWS S3 storage.
@@ -1070,16 +1075,15 @@ async fn build_aws_s3_storage(
         s3_config.prefix
     );
     let creds = s3_credentials_or_status(s3_config, env)?;
-    let aws_config = takewhale_storage::minio::MinIOConfig {
-        endpoint: format!("https://s3.{}.amazonaws.com", s3_config.region),
-        bucket: s3_config.bucket.clone(),
-        access_key: creds.access_key,
-        secret_key: creds.secret_key,
-        prefix: s3_config.prefix.clone(),
-        region: s3_config.region.clone(),
-        path_style: false,
-        ..takewhale_storage::minio::MinIOConfig::default()
-    };
+    let aws_config = takewhale_storage::minio::MinIOConfig::for_s3(
+        None,
+        &s3_config.bucket,
+        &creds.access_key,
+        &creds.secret_key,
+        &s3_config.prefix,
+        &s3_config.region,
+    )
+    .map_err(|e| init_status(&e))?;
     MinIOBackend::with_config(aws_config)
         .await
         .map(|b| Arc::new(b) as Arc<dyn StorageBackend>)

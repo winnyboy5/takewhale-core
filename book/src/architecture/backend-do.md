@@ -24,7 +24,7 @@ The endpoint has the form `https://<region>.digitaloceanspaces.com`. Use the reg
 |---------|--------------|---------|
 | `endpoint` | The Spaces address for your region | required for Spaces |
 | `bucket` | The Space name. The Space must exist already | required |
-| `region` | Required by the config check. For any `endpoint`, Takewhale signs requests as `us-east-1` | required |
+| `region` | The region requests are signed for. Use the region your provider shows for the bucket | required |
 | `prefix` | A folder inside the Space | `""` |
 | `access_key_id` | The Spaces access key | needed, unless the server has it in the environment |
 | `secret_access_key` | The Spaces secret key | needed, unless the server has it in the environment |

@@ -24,7 +24,7 @@ Create the `media` bucket in MinIO first. Takewhale never creates a bucket.
 |---------|--------------|---------|
 | `endpoint` | The MinIO address. It must start with `http://` or `https://` | required for MinIO |
 | `bucket` | The bucket name. The bucket must exist already | required |
-| `region` | Required by the config check. For any `endpoint`, Takewhale signs requests as `us-east-1` | required |
+| `region` | The region requests are signed for. MinIO accepts `us-east-1` unless you set another | required |
 | `prefix` | A folder inside the bucket | `""` |
 | `access_key_id` | The MinIO access key | needed, unless the server has it in the environment |
 | `secret_access_key` | The MinIO secret key | needed, unless the server has it in the environment |
