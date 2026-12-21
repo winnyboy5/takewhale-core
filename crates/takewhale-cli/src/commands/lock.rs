@@ -83,7 +83,8 @@ pub struct CreateOpts {
     /// Identity to attribute the lock to. Required by no-auth servers;
     /// authenticated servers derive the owner from the credential and
     /// ignore this. Defaults to TAKEWHALE_AUTHOR_NAME, then config.toml
-    /// [author].name, then $USER.
+    /// [author].name, then ~/.takewhaleconfig author.name. It is never
+    /// guessed: with none of these set, the lock is refused.
     #[arg(long)]
     pub owner: Option<String>,
 
@@ -107,7 +108,7 @@ pub struct UnlockOpts {
     /// Force-release someone else's lock (requires repo:admin). Not needed for
     /// your own lock: on a no-auth server the owner is matched by the same
     /// identity `lock create` used (TAKEWHALE_AUTHOR_NAME, then config.toml
-    /// [author].name, then $USER)
+    /// [author].name, then ~/.takewhaleconfig author.name)
     #[arg(long)]
     pub force: bool,
 

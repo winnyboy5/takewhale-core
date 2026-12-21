@@ -79,8 +79,8 @@ flowchart LR
 | `stash` | Put changes aside: `push`, `save`, `apply`, `list`, `show`, `drop`, `pop`, `clear` | [stash](book/src/cli/stash.md) |
 | `tag` | Name a version: `create`, `list`, `delete`, `show`, `verify` | [tag](book/src/cli/tag.md) |
 
-`merge`, `rebase`, `cherry-pick`, `revert` and `pull` also take `--continue`
-after you fix a conflict. The flag works but does not show in `--help`.
+`merge`, `rebase`, `cherry-pick` and `revert` also take `--continue` after
+you fix a conflict. `pull --continue` only tells you to run `merge --continue`.
 
 ## Work with a server
 

@@ -54,8 +54,6 @@ flowchart LR
 | `-q`, `--quiet` | Print only errors. | Off |
 | `-v`, `--verbose` | Also print the split point and each step. | Off |
 
-`--continue` works but is not listed in `rebase --help`.
-
 ## Examples
 
 ### Build your branch on the newest main

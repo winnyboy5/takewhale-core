@@ -41,7 +41,7 @@ pub struct RebaseCmd {
     pub abort: bool,
 
     /// Continue after resolving conflicts
-    #[arg(long = "continue", alias = "continue-rebase", hide = true)]
+    #[arg(long = "continue", alias = "continue-rebase")]
     pub continue_rebase: bool,
 
     /// Skip current commit

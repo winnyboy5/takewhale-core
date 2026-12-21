@@ -23,7 +23,7 @@ pub struct CherryPickCmd {
     pub commits: Vec<String>,
 
     /// Continue cherry-pick after resolving conflicts
-    #[arg(long = "continue", alias = "continue-pick", hide = true)]
+    #[arg(long = "continue", alias = "continue-pick")]
     pub continue_pick: bool,
 
     /// Abort cherry-pick operation

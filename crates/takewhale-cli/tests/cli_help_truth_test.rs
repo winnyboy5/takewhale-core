@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (C) 2025-2026 Aswin Krishnamoorthy
+
+//! `--help` must describe what the command really does. Found by the 0.9 docs
+//! truth-up: `lock` help promised a `$USER` fallback the code never uses, and
+//! `--continue` was hidden from the help of every command that stops on a
+//! conflict, though `merge --help`'s own examples use it.
+
+use assert_cmd::Command;
+
+#[allow(deprecated)]
+fn help(args: &[&str]) -> String {
+    let out = Command::cargo_bin("takewhale")
+        .unwrap()
+        .args(args)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?} --help failed");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn lock_help_does_not_promise_a_user_name_fallback() {
+    for args in [&["lock", "create"][..], &["lock", "unlock"][..]] {
+        let text = help(args);
+        assert!(
+            !text.contains("$USER"),
+            "{args:?} help must not promise a $USER fallback: {text}"
+        );
+    }
+    let create = help(&["lock", "create"]);
+    assert!(
+        create.contains("~/.takewhaleconfig"),
+        "lock create help must name the user-wide author: {create}"
+    );
+    assert!(
+        create.contains("never guessed"),
+        "lock create help must say the owner is never guessed: {create}"
+    );
+}
+
+#[test]
+fn commands_that_stop_on_a_conflict_list_continue() {
+    // The options list, not just the examples at the end, must show it.
+    // `pull --continue` stays hidden: it only exists to point you at `merge --continue`.
+    for cmd in ["merge", "rebase", "cherry-pick", "revert"] {
+        let text = help(&[cmd]);
+        let listed = text
+            .lines()
+            .any(|l| l.trim_start().starts_with("--continue"));
+        assert!(listed, "{cmd} options must list --continue: {text}");
+    }
+}

@@ -47,8 +47,6 @@ flowchart LR
 | `--abort` | Cancel the revert and go back to where you started. | Off |
 | `-q`, `--quiet` | Print only errors. | Off |
 
-`--continue` works but is not listed in the flag list of `revert --help`.
-
 ## Examples
 
 ### Undo the latest version

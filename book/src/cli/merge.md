@@ -51,8 +51,6 @@ The default message is `Merge branch '<BRANCH>' into <your branch>`.
 | `-q`, `--quiet` | Print only errors. | Off |
 | `-v`, `--verbose` | Also print the kind of each conflict. | Off |
 
-`--continue` works but is not listed in `merge --help`.
-
 ## Who the merge is by
 
 A merge version carries your name and email. Takewhale never guesses them. If they are not set, `merge` refuses with the code `author_missing`.

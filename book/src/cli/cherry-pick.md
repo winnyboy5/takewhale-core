@@ -34,7 +34,6 @@ takewhale cherry-pick --abort
 | `-v`, `--verbose` | Print more. | off |
 
 The [global options](./README.md#options-every-command-takes) work too.
-`--continue` works but is hidden from `--help`.
 
 ## How a cherry-pick runs
 

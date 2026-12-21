@@ -121,7 +121,7 @@ pub struct MergeCmd {
     pub abort: bool,
 
     /// Continue after resolving conflicts
-    #[arg(long = "continue", alias = "continue-merge", hide = true)]
+    #[arg(long = "continue", alias = "continue-merge")]
     pub continue_merge: bool,
 
     /// Quiet mode
