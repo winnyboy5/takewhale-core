@@ -22,7 +22,7 @@ takewhale commit [OPTIONS]
 | `-F`, `--file <FILE>` | Read the message from a file. | none |
 | `-e`, `--edit` | Write the message in your text editor. | off |
 | `-a`, `--all` | First stage changed and deleted tracked files. New files are not added. | off |
-| `--include [<PATHS>...]` | First stage these paths. | none |
+| `--include [<PATHS>...]` | First stage these paths. From 8 MiB in total it shows byte progress. | none |
 | `--author <NAME <EMAIL>>` | Save the version under this name and email, as `"Name <email>"`. | your configured identity |
 | `--date <DATE>` | Use this date, in RFC 3339 form such as `2026-01-15T10:30:00Z`. | now |
 | `--allow-empty` | Save a version even with nothing staged. | off |

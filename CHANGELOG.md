@@ -56,6 +56,9 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **Large files show progress and size (#220).** `commit --include` shows a byte
+  bar (NDJSON progress with `--machine`) once its files reach 8 MiB, like `add`,
+  and `add` ends with the bytes it staged: "Staged 2 file(s) (48.20 MiB)".
 - **One style for "Created …" lines (#216).** `commit`, `cherry-pick`, `branch
   create` and `tag create` print a ✅ line with a 12-digit id (the full id with
   `-v`). Short ids work anywhere a version is asked for.

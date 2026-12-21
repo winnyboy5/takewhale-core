@@ -21,7 +21,14 @@ use takewhale_versioning::{
 ///
 /// This function performs the same staging logic as the add command, allowing
 /// other commands to stage files without reimplementing the chunking/hashing/delta logic.
-pub async fn stage_files_for_commit(paths: &[String], repo_root: &std::path::Path) -> Result<u64> {
+/// #220: `commit --include` shows byte progress once its files reach this size.
+pub const INCLUDE_PROGRESS_MIN_BYTES: u64 = 8 * 1024 * 1024;
+
+pub async fn stage_files_for_commit(
+    paths: &[String],
+    repo_root: &std::path::Path,
+    quiet: bool,
+) -> Result<u64> {
     if paths.is_empty() {
         return Ok(0);
     }
@@ -57,6 +64,23 @@ pub async fn stage_files_for_commit(paths: &[String], repo_root: &std::path::Pat
         .collect();
     let stat = std::sync::Mutex::new(takewhale_versioning::StatCache::load(&repo_root));
 
+    // #220: a byte bar (NDJSON with --machine) when the inputs are large, as
+    // `add` has. The tracker must outlive the loop: dropping it stops the
+    // machine sampler.
+    let total_bytes: u64 = paths
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum();
+    let tracker = ProgressTracker::new(quiet);
+    let bar = (total_bytes >= INCLUDE_PROGRESS_MIN_BYTES)
+        .then(|| Arc::new(tracker.add_bar("Including files", total_bytes)));
+    let on_bytes: Option<Arc<dyn Fn(u64) + Send + Sync>> = bar.clone().map(|b| {
+        let f: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |n| b.inc(n));
+        f
+    });
+
     // Stage each path sequentially
     let mut added_count = 0u64;
     for path_str in paths {
@@ -81,7 +105,7 @@ pub async fn stage_files_for_commit(paths: &[String], repo_root: &std::path::Pat
                 &unresolved,
                 &stat,
                 true,
-                None,
+                on_bytes.clone(),
             )
             .await
             {
@@ -105,6 +129,9 @@ pub async fn stage_files_for_commit(paths: &[String], repo_root: &std::path::Pat
         }
     }
     crate::phash_index::flush(&repo_root).await;
+    if let Some(b) = &bar {
+        b.finish_and_clear();
+    }
 
     // Save index
     index.save(&repo_root).context("Failed to save index")?;
@@ -992,7 +1019,12 @@ impl AddCmd {
                 let msg = if self.dry_run {
                     format!("Would stage {} file(s)", added_count)
                 } else {
-                    format!("Staged {} file(s)", added_count)
+                    // #220: the bytes too, so a long stage ends with what it did.
+                    format!(
+                        "Staged {} file(s) ({})",
+                        added_count,
+                        indicatif::HumanBytes(staged_bytes)
+                    )
                 };
                 output::success(&msg);
             }

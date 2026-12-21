@@ -202,7 +202,7 @@ impl CommitCmd {
         // Stage paths if --include is used
         if !self.include.is_empty() {
             let staged_count =
-                super::add::stage_files_for_commit(&self.include, &repo_root).await?;
+                super::add::stage_files_for_commit(&self.include, &repo_root, self.quiet).await?;
             if !self.quiet {
                 output::info(&format!("Staged {} file(s) from --include", staged_count));
             }

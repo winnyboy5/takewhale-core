@@ -61,8 +61,10 @@ takewhale add hero.psd
 
 ```text
 🔄 Staging files...
-✅ Staged 1 file(s)
+✅ Staged 1 file(s) (48.20 MiB)
 ```
+
+In a terminal, a bar shows the bytes as large files are read.
 
 Add several files, or a whole folder:
 
