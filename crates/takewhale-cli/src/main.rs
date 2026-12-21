@@ -35,6 +35,10 @@ not Git-compatible; repositories, objects and the wire protocol are its own.")]
 #[command(propagate_version = true)]
 #[command(author = "Takewhale Contributors")]
 #[command(arg_required_else_help = false)]
+#[command(
+    after_help = "Switch branches with `takewhale checkout <branch>` (also `switch` or `co`), \
+the same as `takewhale branch switch <branch>`."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -202,13 +206,13 @@ enum Commands {
 
 /// Preprocess CLI arguments for git-compatibility shims:
 ///
-/// 1. `takewhale checkout [-b] <ref>` → `takewhale branch switch [-c] <ref>`
+/// 1. `takewhale checkout|co|switch [-b] <ref>` → `takewhale branch switch [-c] <ref>`
 /// 2. `takewhale log -5` → `takewhale log -n 5`
 fn preprocess_args(args: Vec<String>) -> Vec<String> {
     // Find the first non-flag positional arg (the subcommand), skipping the binary name.
     // Value-taking global flags (-C, --repository, --color) each consume the next token too.
     let subcmd_pos = {
-        let value_flags: &[&str] = &["-C", "--repository", "--color"];
+        let value_flags: &[&str] = &["-C", "--repository", "--color", "--log-format"];
         let mut i = 1usize;
         let mut found = None;
         while i < args.len() {
@@ -229,8 +233,8 @@ fn preprocess_args(args: Vec<String>) -> Vec<String> {
     if let Some(pos) = subcmd_pos {
         let subcmd = args[pos].as_str();
 
-        // 1. `checkout` / `co` → `branch switch`
-        if subcmd == "checkout" || subcmd == "co" {
+        // 1. `checkout` / `co` / `switch` → `branch switch` (#212)
+        if subcmd == "checkout" || subcmd == "co" || subcmd == "switch" {
             let mut result = Vec::with_capacity(args.len() + 2);
             result.extend_from_slice(&args[..pos]); // binary name + any leading flags
             result.push("branch".to_string());
@@ -815,6 +819,7 @@ async fn async_main(cli: Cli) -> Result<()> {
             println!("  media        Inspect media file metadata (image/video/audio/PSD/3D)");
             println!("  remote       Manage remote repositories");
             println!("  branch       Manage branches");
+            println!("  checkout     Switch branches (also: switch, co); same as branch switch");
             println!("  tag          Manage tags");
             println!("  merge        Merge branches");
             println!("  rebase       Rebase commits");

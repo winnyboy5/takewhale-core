@@ -52,3 +52,60 @@ fn commands_that_stop_on_a_conflict_list_continue() {
         assert!(listed, "{cmd} options must list --continue: {text}");
     }
 }
+
+/// #212: `switch` works like `checkout`, and both are named in the help.
+#[test]
+#[allow(deprecated)]
+fn switch_and_checkout_are_listed_and_switch_switches() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let p = dir.path();
+    let run = |args: &[&str]| {
+        Command::cargo_bin("takewhale")
+            .unwrap()
+            .env("TAKEWHALE_AUTHOR_NAME", "T")
+            .env("TAKEWHALE_AUTHOR_EMAIL", "t@example.com")
+            .args(args)
+            .current_dir(p)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["init", "-q"]).status.success());
+    std::fs::write(p.join("a.txt"), "a").unwrap();
+    assert!(run(&["add", "a.txt"]).status.success());
+    assert!(run(&["commit", "-m", "one"]).status.success());
+    assert!(run(&["branch", "create", "side"]).status.success());
+    let out = run(&["switch", "side"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        std::fs::read_to_string(p.join(".takewhale/HEAD"))
+            .unwrap()
+            .contains("side")
+    );
+    assert!(
+        run(&["switch", "-c", "third"]).status.success(),
+        "switch -c creates and switches"
+    );
+    // A global option's value is not read as the command.
+    assert!(
+        run(&["--log-format", "json", "switch", "side"])
+            .status
+            .success()
+    );
+    assert!(
+        run(&["branch", "checkout", "main"]).status.success(),
+        "branch checkout still works"
+    );
+    for text in [
+        help(&[]),
+        String::from_utf8_lossy(&run(&[]).stdout).into_owned(),
+    ] {
+        assert!(
+            text.contains("checkout") && text.contains("switch"),
+            "help must name checkout and switch: {text}"
+        );
+    }
+}

@@ -108,6 +108,8 @@ Takewhale turns some familiar commands into its own before it runs them.
 | `takewhale checkout <branch>` | `takewhale branch switch <branch>` |
 | `takewhale checkout -b <branch>` | `takewhale branch switch -c <branch>` |
 | `takewhale co <branch>` | `takewhale branch switch <branch>` |
+| `takewhale switch <branch>` | `takewhale branch switch <branch>` |
+| `takewhale switch -c <branch>` | `takewhale branch switch -c <branch>` |
 | `takewhale log -5` | `takewhale log -n 5` |
 | `takewhale reflog -5` | `takewhale reflog -n 5` |
 | `takewhale branch` | `takewhale branch list` |

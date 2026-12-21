@@ -23,7 +23,7 @@ takewhale branch protect <BRANCH> [--unprotect]
 
 `branch` needs a subcommand. Plain `takewhale branch` runs `branch list`. `takewhale branch <name>` fails on purpose. Use `branch create <name>`.
 
-`takewhale checkout <branch>` and `takewhale co <branch>` run `branch switch`.
+`takewhale checkout <branch>`, `takewhale switch <branch>` and `takewhale co <branch>` run `branch switch`.
 
 ## Subcommands and flags
 
@@ -46,7 +46,7 @@ Makes a branch at `START_POINT`. It does not switch to it.
 | `--track` | Track a remote branch. | off |
 | `--no-track` | Do not track. | off |
 
-### switch (aliases `checkout`, `co`)
+### switch (aliases `checkout`, `co`; also top-level `takewhale switch`)
 
 Moves you to a branch and updates your files.
 

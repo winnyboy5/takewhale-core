@@ -14,6 +14,8 @@ author name and email, and a desktop app that uses plain words. It also fixes
 server bugs with cloud packs and adds size and load limits on the server.
 
 ### Added
+- **`takewhale switch` (#212).** It runs `branch switch`, like `checkout` and `co`,
+  and the help and the bare `takewhale` command list now name `checkout`.
 - **A reset shows the way back (#209).** When `reset` moves the branch, it ends with
   `was <old id>; undo: takewhale reset [--soft|--hard] <old id>`, in the mode you
   used (no flag for the default mode).

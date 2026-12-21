@@ -70,7 +70,7 @@ flowchart LR
 
 | Command | What it does | Book page |
 |---------|--------------|-----------|
-| `branch` | `list`, `create`, `switch`, `delete`, `protect`, `rename`, `show`. `switch` downloads a branch that is only on the server | [branch](book/src/cli/branch.md) |
+| `branch` | `list`, `create`, `switch`, `delete`, `protect`, `rename`, `show`. `switch` downloads a branch that is only on the server. `takewhale checkout`, `switch` and `co` are short for `branch switch` | [branch](book/src/cli/branch.md) |
 | `merge` | Join a branch into this one. `--continue` and `--abort` finish or stop a merge | [merge](book/src/cli/merge.md) |
 | `rebase` | Replay versions on top of another branch | [rebase](book/src/cli/rebase.md) |
 | `cherry-pick` | Copy versions onto this branch, or onto another with `--onto` | [cherry-pick](book/src/cli/cherry-pick.md) |
