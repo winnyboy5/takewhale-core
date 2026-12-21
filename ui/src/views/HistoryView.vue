@@ -370,6 +370,10 @@ const busy = computed(() => history.loading || history.loadingMore)
 }
 .item.sel {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.item.sel:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .list:focus-visible .item.sel {
   outline: var(--focus-ring);

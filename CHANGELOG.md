@@ -131,6 +131,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: selected rows are easier to see (#230).** A selected file, version,
+  branch or section row now has a 3px bar on its left edge (3:1 or more in both
+  themes), on top of the light fill.
 - **Desktop: the sidebar's Activity entry shows running jobs (#229).** It has an
   icon and a count badge while jobs run, and screen readers hear "Activity, 2
   running".

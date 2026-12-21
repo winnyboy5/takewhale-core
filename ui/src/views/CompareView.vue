@@ -509,6 +509,10 @@ h3 {
 }
 .file.sel {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.file.sel:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .fn {
   display: grid;

@@ -279,6 +279,10 @@ function onKey(e: KeyboardEvent) {
 }
 .dir.selected {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.dir.selected:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .frow {
   display: flex;

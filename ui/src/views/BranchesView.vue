@@ -441,6 +441,10 @@ function doDelete() {
 }
 .row.cur {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.row.cur:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .gi {
   flex: none;

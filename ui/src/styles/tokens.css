@@ -20,6 +20,8 @@
   --brand: #F5B82E;
   --focus-ring: 2px solid var(--text);
   --focus-halo: 0 0 0 5px var(--brand);
+  /* #230: the selected-row cue, 3:1+ against the fill and the surface in both themes. */
+  --sel-bar: inset 3px 0 0 var(--accent);
   --focus-offset: 0px;
   --added: #13703F;    --added-soft: #E0F2E7;
   --modified: #A65300; --modified-soft: #FCEBD9;

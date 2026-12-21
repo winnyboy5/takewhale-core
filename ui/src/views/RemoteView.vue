@@ -286,6 +286,10 @@ h2 {
 }
 .row.sel {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.row.sel:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .nm {
   overflow-wrap: anywhere;
