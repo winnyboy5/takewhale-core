@@ -110,6 +110,7 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let temp = TempDir::new().unwrap();
     let repos = temp.path().join("repos");
     let repo = repos.join("partial-repo");

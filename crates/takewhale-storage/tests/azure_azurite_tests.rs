@@ -471,6 +471,7 @@ mod azure_azurite_tests {
             .await
             .unwrap()
             .expect("backend presigns");
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let put = |body: &'static [u8]| {
             let mut req = reqwest::Client::new().put(&p.url).body(body);
             for (k, v) in &p.required_headers {
