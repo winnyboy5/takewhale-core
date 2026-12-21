@@ -1,133 +1,160 @@
 # Security
 
-Takewhale security model and best practices.
+This page explains how Takewhale protects your data: who can reach a server, how data is checked, how it can be encrypted, and how the server guards itself under load. Read it before you run a server for other people.
 
-## Authentication
-- **Local**: File system permissions
-- **Server mode**: JWT tokens + API key authentication, both off by
-  default (`enable_auth = false`). A non-loopback server refuses to start
-  with auth disabled unless `TAKEWHALE_ALLOW_INSECURE_BIND=1` is set.
-- **Cloud**: credentials in `config.toml` (S3, B2, Spaces, Azure); GCS also accepts Application Default Credentials; the server also reads `TAKEWHALE_S3_ACCESS_KEY_ID`/`TAKEWHALE_S3_SECRET_ACCESS_KEY`
+## Who can reach a server
 
-See the [Authentication reference](../reference/authentication.md) for the
-full model: endpoints, JWT/API key mechanics, and the client credential
-resolution order.
+| Setting | What it does | Default |
+|---------|--------------|---------|
+| `enable_auth` in `takewhale-server.toml` | Turns on logins with JWT tokens and API keys | Off |
+| `jwt_secret` | The secret that signs login tokens. Needed when auth is on | none |
+| `TAKEWHALE_ALLOW_INSECURE_BIND=1` | Lets a server with auth off listen on a network address | Not set |
 
-### Persistence
+A server with auth off listens only on `127.0.0.1` or `localhost`. On any other address it refuses to start, unless you set `TAKEWHALE_ALLOW_INSECURE_BIND=1`.
 
-When auth is enabled, user accounts, API keys, and per-repo grants are
-persisted as JSONL files (`users.jsonl`, `api_keys.jsonl`, `grants.jsonl`)
-under the server's auth store directory, written via tmp+rename on every
-mutation. A corrupt or unparsable store file is a **hard error at
-startup** rather than silently starting empty — "no users registered" and
-"storage is broken" must never look the same. Set
-`TAKEWHALE_AUTH_PERSIST=0` to force in-memory-only behavior.
+> **Warning:** A server with auth off and `TAKEWHALE_ALLOW_INSECURE_BIND=1` lets anyone on the network read and write every repository.
 
-### Per-Repo Grants
+See the [Authentication reference](../reference/authentication.md) for endpoints, token details and how the client finds its login.
 
-Beyond the flat `Read`/`Write`/`Admin` role a user account carries, the
-server supports per-repo grants (`{user_id, repo, level}`, levels ordered
-`Read < Write < Admin`) that scope a user's access to specific
-repositories. Enforcement is decided **per repository**: a repo with no
-grants recorded behaves exactly like the flat role check, regardless of how
-many grants exist on other repos, so onboarding one tenant cannot change how
-any other repo is authorized. `TAKEWHALE_GRANTS_ENFORCE=0` disables grants
-everywhere; `=strict` enforces on every repo including ungranted ones, which
-then deny rather than falling back. Admin-role users (`user:manage`) always
-bypass grant checks.
+### Where accounts are kept
 
-### File Locking
+With auth on, the server keeps accounts in three files in its auth store folder:
 
-[`takewhale lock`](../cli/lock.md) is a security-adjacent feature that sits
-on top of the same auth identity: a lock's owner is the authenticated user
-when auth is enabled, and push-time enforcement
-(`TAKEWHALE_LOCKS_ENFORCE`, on by default) rejects pushes that touch a path
-locked by someone else. With auth disabled, a push can never prove it owns
-a lock, so any touched, locked path rejects the push unconditionally.
+- `users.jsonl`
+- `api_keys.jsonl`
+- `grants.jsonl`
 
-## Data Integrity
-- BLAKE3 hashing for all objects (content-addressed OIDs)
-- Cryptographic verification on read
-- `takewhale verify` for repository health
+Each change is written to a temporary file, then renamed into place. A file that cannot be read stops the server at start-up. It never starts with an empty user list by mistake. Set `TAKEWHALE_AUTH_PERSIST=0` to keep accounts in memory only.
 
-## Path-Traversal Hardening
+### Access per repository
 
-Every storage backend and the server's chunk/pack handlers reject
-caller-supplied keys and object ids that could escape the intended
-storage root: `validate_object_key` (the single choke point every
-`StorageBackend` implementation calls before turning a key into a
-filesystem path or remote object key) rejects `..` components, absolute
-paths, and Windows drive/UNC prefixes on both `/`- and `\`-separated
-input; server-side handlers additionally enforce that chunk/object ids
-are exactly 64 hex characters before using them to build a path. Together
-these close a class of bug where a malformed id could otherwise read or
-write outside a repo's namespace — a cross-tenant escape on a
-multi-repo server.
+Each user has a role: Read, Write or Admin. A grant gives a user a level on one repository.
 
-## Encryption
-- **At-rest (Takewhale's own)**: **implemented, including push and clone.**
-  `takewhale-security` implements XAES-256-GCM with Argon2id key derivation, and
-  `SmartCompressor` seals every object it writes and opens every sealed object it
-  reads (`MGEN` v2, specified in `docs/FORMATS.md` §10b — a local-only working
-  doc, gitignored and absent from a fresh clone). Key management is implemented
-  (`takewhale key init/status/recover/rotate-master`) — a master key from a
-  passphrase (Argon2id), the OS keychain, or a keyfile/env var.
+| `TAKEWHALE_GRANTS_ENFORCE` | What happens |
+|----------------------------|--------------|
+| Not set | Grants apply only to repositories that have at least one grant. Others use roles only |
+| `0` | Grants are ignored. Roles only |
+| `strict` | Grants apply to every repository. A repository with no grants refuses everyone except admins |
 
-  Push and clone work through **key escrow** (DC-7 D4). On the first push the
-  client hands its repository key to the server over `PUT /{repo}/encryption-key`;
-  the server wraps it under its own master key — read from the file named by
-  `[encryption] master_key_path` in `takewhale-server.toml`, not from an
-  environment variable — and keeps it in `<repo>/.takewhale/key.json`. A server
-  started with `[encryption] enabled = true` and no readable master key
-  refuses to bind at all, rather than accepting escrow requests it could not
-  honour and letting the operator hear about it from a user. It needs the key because
-  presigned uploads go client→bucket directly, leaving the server holding objects
-  it must still verify, register and walk. A clone fetches the key back with
-  `repo:read` — key access *is* read access — and re-wraps it under a local
-  master. Escrow never overwrites: a different key is `409 Conflict`, because
-  replacing it would orphan everything already sealed under the first.
+Admin users can always reach every repository.
 
-  The threat model is a compromised **object store**, not a compromised server.
+### File locks
 
-  Encryption is enabled at repository creation or not at all: `key init` refuses
-  on a repository that already holds objects. Encrypting an existing repository
-  needs a full re-seal pass, which is not built.
+`takewhale lock` lets a user lock a file on the server. A push that changes a file locked by someone else is refused. Set `TAKEWHALE_LOCKS_ENFORCE=0` to turn this check off.
 
-  With no key configured the bytes written are byte-for-byte identical to a build
-  without the feature, which is asserted by test.
-- **At-rest (cloud)**: **also not wired.** `[storage] encryption` and
-  `[storage] encryption_algorithm` are not fields at all — `S3Storage`
-  (`schema.rs:396-418`) has only `bucket`, `region`, `access_key_id`,
-  `secret_access_key`, `endpoint` and `prefix`. Nothing validates them, because
-  nothing recognises them. The config layer does not set `deny_unknown_fields`,
-  so they are silently discarded exactly like any typo — a config carrying
-  `encryption = true` loads without a murmur, and so does one carrying
-  `totally_made_up_key = 42` (verified against the shipping binary). Grep for
-  `ServerSideEncryption` / `sse_algorithm` returns nothing: no `PutObject` call
-  sets an SSE header on any backend.
+With auth off, a push cannot prove who owns a lock. So any push that changes a locked file is refused. See [takewhale lock](../cli/lock.md).
 
-  > Because unknown keys are dropped in silence, a misspelled key anywhere in
-  > `config.toml` is indistinguishable from one you never wrote. Check spelling
-  > against [Configuration](../reference/config.md) rather than trusting a
-  > clean startup.
-  These docs previously described this as "a *different, real* thing" from the above.
-  It is different; it is not real. The 2026-07-29 correction fixed the client-side claim
-  and introduced this one in its place. Verified 2026-08-05.
-  Bucket-level encryption configured **outside** Takewhale (an S3 bucket default, an
-  Azure storage-account policy) does of course still apply — it simply has nothing to do
-  with these config keys.
-- **In-transit**: TLS 1.3 on the server's TLS listener by default; set `tls_min_version = "1.2"` in `takewhale-server.toml` as an escape hatch for TLS 1.2-only clients/proxies (any other value fails config load). Client certificates (mTLS) are **not** wired — `TlsConfig` carries the fields but the server has no knob to set them and builds with `with_no_client_auth`.
+## How data is checked
 
-## Best Practices
-1. Use a dedicated bucket-scoped access key and keep `config.toml` owner-only (0600); rotate it regularly
-2. Enable bucket versioning
-3. Regular `takewhale verify` checks
-4. Restrict branch protection rules
-5. Audit logs for sensitive repositories
-6. Prefer per-repo grants over the flat role system on multi-tenant servers
+- Every object is named by its BLAKE3 hash. Takewhale checks the hash when it reads the object back.
+- A chunk read from a pack is checked against its hash before use.
+- `takewhale fsck` checks a whole repository. `takewhale verify` checks commits and their signatures.
 
-## See Also
+### Uploads cannot overwrite
 
-- [Authentication](../reference/authentication.md) - full auth model, endpoints, persistence, and client credential resolution
-- [takewhale lock](../cli/lock.md) - server-enforced file locking
-- [Configuration Reference](../reference/config.md) - security settings
+Since 0.9.0-rc.1, chunks, packs, chunk deltas and loose objects are written once on S3-compatible storage, Azure and GCS. If the object already exists, the store answers "already there". Takewhale counts that as success and never replaces the stored bytes.
+
+### Keys that try to escape
+
+Every storage backend checks each key before use. It refuses `..` parts, absolute paths and Windows drive or network paths. The server also requires chunk and object names to be exactly 64 hex characters. This stops one repository from reading or writing another's data.
+
+## Encryption of stored data
+
+Takewhale can encrypt every object it stores. This is called at-rest encryption.
+
+| Part | What Takewhale uses |
+|------|---------------------|
+| Cipher | XAES-256-GCM |
+| Key from a passphrase | Argon2id |
+| Envelope | Each sealed object starts with `MGEN` and version byte `2` |
+
+### Turn it on
+
+Run `takewhale key init` in a new, empty repository. It refuses a repository that already holds objects. Encrypting an existing repository is not supported.
+
+| Command | What it does |
+|---------|--------------|
+| `takewhale key init` | Makes and stores this repository's key |
+| `takewhale key status` | Shows whether the repository is encrypted and how it unlocks |
+| `takewhale key recover` | Unlocks with the recovery code and locks the key again under this computer's master key |
+| `takewhale key rotate-master` | Locks the repository key under a new master key |
+
+The master key can come from a passphrase, the system keychain, or a key file named by `TAKEWHALE_ENCRYPTION_KEYFILE`. `key init` prints a recovery code. Keep it somewhere safe. With no key set, stored bytes are exactly the same as without the feature.
+
+### Push and clone with encryption
+
+The server needs the repository key, because uploads go straight to the bucket and the server must still check them. This diagram shows how the key travels.
+
+```mermaid
+flowchart LR
+    C1["Your computer"] -->|"first push: send key"| S["Server"]
+    S -->|"wrap with master key"| K["key.json in the repository"]
+    C2["Another computer"] -->|"clone: ask for key"| S
+    S -->|"key, with read access"| C2
+```
+
+- The server wraps the key with its own master key. The master key is read from the file set in `[encryption] master_key_path` in `takewhale-server.toml`.
+- A server with `[encryption] enabled = true` and no readable master key refuses to start.
+- A clone gets the key with read access, then locks it under its own master key.
+- A different key for the same repository is refused with `409 Conflict`. Replacing it would make all sealed data unreadable.
+
+This protects you if the bucket leaks. It does not protect you if the server itself is taken over.
+
+### Cloud bucket encryption
+
+Takewhale does not set server-side encryption on cloud buckets. There is no setting for it. Encryption that you turn on in the bucket itself still applies.
+
+`config.toml` rejects unknown keys. So a made-up key such as `encryption = true` under `[storage]` stops the command with an error. It is not silently ignored.
+
+## Encryption in transit
+
+| Setting in `takewhale-server.toml` | What it does | Default |
+|-------------------------------------|--------------|---------|
+| `enable_tls` | Turns on the TLS listener | Off |
+| `tls_port` | Port for TLS | 3443 |
+| `tls_cert_path`, `tls_key_path` | Your certificate and key | none |
+| `tls_self_signed` | Makes a self-signed certificate | Off |
+| `tls_min_version` | `"1.3"`, or `"1.2"` for older clients | TLS 1.3 |
+
+Any other `tls_min_version` value fails to load. Client certificates (mTLS) are not supported.
+
+## How the server protects itself
+
+### Request size limits
+
+| Request | Largest body |
+|---------|--------------|
+| Most requests | 2 GiB |
+| `/auth/*`, ref updates, locks | 1 MiB |
+| Upload of one chunk or chunk delta | 64 MiB plus 64 KiB and a 5-byte header |
+| Upload of one manifest | 256 MiB |
+
+### Busy limits
+
+Some work costs a lot of memory or CPU. The server limits how much runs at once. Since 0.9.0-rc.1, it says "busy" instead of taking on too much.
+
+| Setting | What it limits | Default |
+|---------|----------------|---------|
+| `TAKEWHALE_MAX_PACK_JOBS` | Pack downloads and uploads that walk history, at the same time | Number of CPUs, at least 4 |
+| `TAKEWHALE_UPLOAD_MEMORY_MB` | Memory for upload bodies in flight | 2048, or a quarter of the machine's memory if less |
+
+When a request cannot get its share after a short wait, the server answers `503` with `Retry-After: 1`. The client waits and tries again, within `TAKEWHALE_RETRY_BUDGET_SECS`. A streamed download keeps its share for at most 10 minutes.
+
+### Rate limits
+
+`enable_rate_limiting`, `rate_limit_rps` and `rate_limit_burst` in `takewhale-server.toml` limit requests per IP address.
+
+## Good habits
+
+1. Turn on `enable_auth` for any server other people can reach.
+2. Use a storage key limited to one bucket. Keep `config.toml` readable by you only.
+3. Turn on versioning in your cloud bucket.
+4. Run `takewhale fsck` from time to time.
+5. On a server with many teams, use grants per repository.
+
+## Read next
+
+- [Authentication](../reference/authentication.md)
+- [takewhale lock](../cli/lock.md)
+- [takewhale key](../cli/key.md)
+- [Configuration Reference](../reference/config.md)

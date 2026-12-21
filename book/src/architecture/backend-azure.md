@@ -1,54 +1,96 @@
 # Azure Blob Storage Backend
 
-Cloud storage backend for Microsoft Azure Blob Storage, built on
-[Apache OpenDAL](https://opendal.apache.org/).
+The Azure backend keeps your data in a container in Azure Blob Storage. A container is Azure's word for a bucket.
 
-> **Why OpenDAL.** The community `azure_storage_blobs` 0.21 SDK is EOL (moved
-> to `/tree/legacy`) and carried several RUSTSEC advisories. Microsoft's GA
-> line (`azure_storage_blob` 1.x) authenticates with Microsoft Entra ID only
-> and cannot use a shared account key
-> ([azure-sdk-for-rust#2975](https://github.com/Azure/azure-sdk-for-rust/issues/2975)),
-> so it is not a drop-in replacement. OpenDAL supports shared key, SAS,
-> connection strings, and the Azurite emulator.
+Pick it when your team already uses Microsoft Azure.
 
-## Configuration
+## Minimal config
 
-Credentials go in a tagged `auth` block under `[storage]`
-(`config_version` 3+) — see
-[Storage Backend Configuration](../guides/storage-config.md#azure-blob-storage).
-Exactly one of:
+```toml
+[storage]
+backend = "azure"
+container = "media"
+auth = { type = "account_key", account_name = "mystorageaccount", account_key = "..." }
+```
 
-- `account_key` — `account_name` + `account_key`
-- `connection_string` — `value`
-- `sas` — `account_name` + `token`
-- `emulator` — no fields; local Azurite with its published dev credentials
+Create the `media` container in Azure first. Takewhale never creates a container.
 
-A pre-v3 flat config (`account_name`/`account_key` directly under `[storage]`)
-is migrated automatically on first open.
+## Settings
 
-## Container creation
+| Setting | What it does | Default |
+|---------|--------------|---------|
+| `container` | The container name, 3 to 63 characters. It must exist already | required |
+| `prefix` | A folder inside the container | `""` |
+| `auth` | How Takewhale signs in. Pick one of the four types below | required |
 
-OpenDAL is data-plane only, so an absent container is created with a single
-Shared-Key-signed REST call (via `reqsign-azure-storage`, the signer OpenDAL
-itself uses). This needs the account key, so SAS-authenticated backends
-require the container to already exist and report a clear error otherwise.
+## Ways to sign in
 
-## Transfer
+The `auth` table has a `type` and the fields for that type.
 
-Presigned transfer uses **Service SAS** URLs minted from the account key: the
-server issues SAS PUT URLs for upload and SAS GET URLs for download/clone,
-moving chunks and [cloud packs](./cloud-packs.md) **direct-to-backend**, with a
-server-proxy fallback when signing is unavailable.
+| `type` | Fields | Use it for |
+|--------|--------|------------|
+| `account_key` | `account_name`, `account_key` | The storage account's shared key |
+| `connection_string` | `value` | A full Azure connection string |
+| `sas` | `account_name`, `token` | A shared access signature token. A leading `?` is fine |
+| `emulator` | none | The local Azurite emulator, for testing |
 
-> **Testing note.** Presigned URLs cannot be exercised against the **Azurite**
-> emulator: OpenDAL emits a Service SAS at `sv=2020-12-06`, which Azurite
-> rejects even though real Azure accepts it (verified against a live account).
-> Presign coverage therefore lives in the live-Azure leg of the QA campaign's
-> remote phase, not in the Azurite suite. Non-presign operations (CRUD,
-> chunked upload, listing, auto-create) are fully covered against Azurite.
+Examples:
 
-## Performance
+```toml
+auth = { type = "connection_string", value = "DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;EndpointSuffix=core.windows.net" }
+```
 
-Cloud-based storage with network latency. Use for distributed teams and
-backup. The 4 MiB staged-block upload concurrency is tunable via
-`TAKEWHALE_AZURE_PUT_BLOCK_CONCURRENCY` (default 8).
+```toml
+auth = { type = "sas", account_name = "mystorageaccount", token = "sv=...&sig=..." }
+```
+
+```toml
+auth = { type = "emulator" }
+```
+
+Azure keys come from the config file only. There are no environment variables for them.
+
+> **Warning:** The config file holds secrets in plain text. Takewhale keeps `config.toml` readable by you only.
+
+## Older config files
+
+Before config version 3, the keys sat directly under `[storage]`, with no `auth` table. Takewhale moves such a file to the new shape when it opens it, and keeps a `.bak` copy of the old file.
+
+If a file says `config_version = 3` or later but still has the old keys, Takewhale stops with an error. The error shows the `auth` line to write.
+
+## How data moves
+
+The server signs links for each object, and your computer sends data straight to Azure. Large packs upload in blocks, which is Azure's way to upload in parts. If the server cannot sign a link, the data goes through the server.
+
+> **Note:** Signed links do not work with the Azurite emulator. Azurite rejects the link format that real Azure accepts. Use a real Azure account to test direct transfers.
+
+## Check that it works
+
+Test the container and key from the server machine:
+
+```bash
+printf 'account-key=KEY\n' | \
+  takewhale-server storage-test --storage azure --storage-container media \
+    --storage-account mystorageaccount --storage-secret-stdin
+```
+
+To test a connection string, send the line `connection-string=...` instead and leave out `--storage-account`. `storage-test` has no option for a SAS token.
+
+You see `{"ok":true}` when the container works.
+
+## Tune it
+
+| Variable | What it does | Default |
+|----------|--------------|---------|
+| `TAKEWHALE_AZURE_PUT_BLOCK_CONCURRENCY` | How many blocks of one upload are sent at once | `8` |
+| `TAKEWHALE_AZURE_IO_TIMEOUT_SECS` | Seconds before one storage call gives up | `120` |
+| `TAKEWHALE_AZURE_DISABLE_MPU` | Set to any value to send each pack in one piece. Uses much more memory | not set |
+
+## Common errors
+
+| What you see | What to do |
+|--------------|------------|
+| `bucket '<name>' does not exist` | Create the container first |
+| `container name must be 3-63 characters long` | Pick a longer or shorter name |
+| `storage.auth` is missing | Add an `auth` line. See [Ways to sign in](#ways-to-sign-in) |
+| `Azure storage config uses the removed flat format ...` | Replace the old keys with the `auth` line the error shows |

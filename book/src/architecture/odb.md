@@ -1,488 +1,142 @@
 # Object Database (ODB)
 
-The Object Database (ODB) is the core storage engine for Takewhale, managing content-addressable objects with BLAKE3 hashing.
+The object database is where Takewhale keeps every saved file, folder and version. Read this page to see how a file turns into stored pieces, and how Takewhale reads them back safely.
 
-## Architecture
+The code is in `crates/takewhale-versioning/src/odb/`.
+
+## What the object database does
+
+- It stores each object under the BLAKE3 hash of its uncompressed bytes.
+- It splits big files into chunks and stores a chunk list for each.
+- It stores similar chunks as differences when that saves space.
+- It compresses each piece by file type, and encrypts it if you turned encryption on.
+- It checks the hash of everything it reads back.
+
+## How a file is stored
+
+When you run `takewhale add`, the file takes one of two paths. This diagram shows both.
 
 ```mermaid
-graph TB
-    API["ODB API"] --> Hash["BLAKE3 hash<br/>(content address)"]
-    Hash --> Chunk["Chunker<br/>FastCDC · media-aware · fixed"]
-    Chunk --> Delta{"Similar chunk<br/>already stored?"}
-    Delta -->|yes| Enc["Delta-encode against it<br/>(bounded chain depth)"]
-    Delta -->|no| Comp
-    Enc --> Comp["Compress per type<br/>Store · Brotli · Zstd"]
-    Comp --> Cache["In-memory chunk cache"]
-    Cache --> Backend["StorageBackend trait"]
-
-    Backend --> Local["Local filesystem"]
-    Backend --> S3["S3 / MinIO<br/>and S3-compatible"]
-    Backend --> Azure["Azure Blob"]
-    Backend --> GCS["Google Cloud Storage"]
-    Backend --> B2["Backblaze B2 /<br/>DigitalOcean Spaces"]
-
-    style API fill:#e1f5ff
-    style Cache fill:#fff4e1
-    style Comp fill:#e8f5e9
+flowchart TD
+    F["Your file"] --> S{"5 MiB or more?"}
+    S -->|"no"| SMALL["One blob object"]
+    S -->|"yes"| CUT["Cut into chunks"]
+    CUT --> SEEN{"Chunk already stored?"}
+    SEEN -->|"yes"| REUSE["Reuse it"]
+    SEEN -->|"no"| D["Store whole or as a difference"]
+    D --> LIST["Chunk list: the manifest"]
+    REUSE --> LIST
+    SMALL --> PACK["Compress, then encrypt if on"]
+    LIST --> PACK
 ```
 
-Reads run the same path in reverse: resolve the chunk (loose object first, then
-inside a pack), reverse any delta chain, decompress, and verify the BLAKE3
-address matches what was asked for.
+- **Small files** (under 5 MiB) become one blob. Some types, like text and PSD, can be stored as a difference from an earlier version.
+- **Big files** (5 MiB or more) are cut into chunks. Each chunk is named by its own hash. The file keeps one name: the hash of the whole file. Its manifest is stored under that name.
 
-## Core Operations
+## How chunks are cut
 
-### Writing Objects
+Takewhale chooses the cut points in one of three ways:
 
-```rust
-// 1. Calculate BLAKE3 hash
-let oid = blake3_hash(&content);
+- **By content.** FastCDC finds cut points from the bytes. A small edit moves only nearby cuts.
+- **By structure.** For formats it can read, such as MP4, MOV, MKV, AVI, GLB and FBX, it cuts along the file's own parts.
+- **Fixed size.** Used for `.safetensors` data when `TAKEWHALE_TENSOR_DELTA=1` is set.
 
-// 2. Check cache
-if cache.contains(&oid) {
-    return Ok(oid); // Already stored
-}
+Chunk sizes depend on file size. You cannot change them in `config.toml`.
 
-// 3. Compress content
-let compressed = compress(&content, CompressionAlgorithm::Zstd);
+| File size | Average chunk | Smallest | Largest |
+|-----------|---------------|----------|---------|
+| Up to 100 MB | 1 MiB | 512 KiB | 4 MiB |
+| 100 MB to 10 GB | 2 MiB | 1 MiB | 8 MiB |
+| 10 GB to 100 GB | 4 MiB | 1 MiB | 16 MiB |
+| Over 100 GB | 8 MiB | 1 MiB | 32 MiB |
 
-// 4. Write to backend
-backend.put(&oid.to_path(), &compressed).await?;
+PDF-based and layered design files (PSD, PSB, AI, EPS, PDF, INDD and similar) always use the smallest row. Small chunks find unchanged parts again after an insert.
 
-// 5. Update cache
-cache.insert(oid, content);
-```
+You can turn chunking or differences off for one `add`:
 
-### Reading Objects
+| Flag | What it does |
+|------|--------------|
+| `--no-chunking` | Stores big files as one blob |
+| `--no-delta` | Stores every piece whole |
 
-```rust
-// 1. Check cache
-if let Some(content) = cache.get(&oid) {
-    return Ok(content);
-}
+## Where each kind of data lives
 
-// 2. Read from backend
-let compressed = backend.get(&oid.to_path()).await?;
+Inside the repository namespace, each kind of data has its own folder. The namespace is `repo_namespace` in `.takewhale/config.toml`.
 
-// 3. Decompress
-let content = decompress(&compressed)?;
+| Folder | What it holds |
+|--------|---------------|
+| `objects/` | Commits, trees, tags and small blobs |
+| `chunks/` | Chunks of big files, stored whole |
+| `chunk-deltas/` | Chunks stored as a difference, each with a `.meta` file naming its base |
+| `manifests/` | The chunk list of each big file |
+| `deltas/` | Whole objects stored as a difference, each with a `.meta` file |
+| `packs/` | Packs: many objects or chunks in one file |
+| `bitmaps/` | Reachability bitmaps that speed up gc |
+| `LAYOUT` | The storage layout version (`2`) and the repository id |
 
-// 4. Verify integrity
-let actual_oid = blake3_hash(&content);
-if actual_oid != oid {
-    return Err(CorruptedObject);
-}
+See [Content-Addressable Storage](./cas.md) for the folder shape on disk.
 
-// 5. Update cache
-cache.insert(oid, content.clone());
-Ok(content)
-```
+## How data is read back
 
-## Object Types
+Reading runs the same steps in reverse.
 
-### Blob Objects
-- **Purpose**: Store raw file content
-- **Format**: Pure bytes (no metadata)
-- **Example**: PSD file → compressed blob
-- **Size**: Unlimited (automatic chunking for large files)
+1. Find the piece: as a loose file, as a difference, or inside a pack.
+2. Undo the encryption, if any, and the compression.
+3. If it is a difference, rebuild it from its base. Bases can chain, up to 10 steps.
+4. If it is a big file, join its chunks in manifest order.
+5. Hash the result. If the hash does not match the name, stop with "Object integrity check failed".
 
-**Large File Handling**:
-For files exceeding type-specific thresholds (5-10MB), Takewhale automatically chunks the content:
-- **Chunk Size**: 1-8 MB adaptive based on file size (via `get_chunk_params()`)
-- **Strategy**: Content-defined chunking (FastCDC v2020) for deduplication
-- **Overhead**: Minimal (chunk index ~0.1% of file size)
-- **Benefit**: Parallel processing and efficient delta compression
+A broken object is never handed on as if it were good.
 
-### Tree Objects
-- **Purpose**: Represent directories
-- **Format**:
-  ```
-  <mode> <type> <oid> <name>
-  100644 blob a3c5d... README.md
-  100644 blob f7e2a... large.psd
-  040000 tree b8f3c... assets/
-  ```
-- **Sorted**: Entries sorted by name for consistent hashing
+## Memory caches
 
-### Commit Objects
-- **Purpose**: Snapshot with metadata
-- **Format**:
-  ```
-  tree <tree-oid>
-  parent <parent-oid>
-  author <name> <email> <timestamp>
-  committer <name> <email> <timestamp>
+Takewhale keeps recent pieces in memory to avoid reading them twice. Both caches are limited by size in bytes.
 
-  <commit message>
-  ```
+| Cache | What it holds | Default | Setting |
+|-------|---------------|---------|---------|
+| Object cache | Objects up to 10 MiB each | 512 MiB | `TAKEWHALE_ODB_CACHE_MB` (`0` turns it off) |
+| Base chunk cache | Chunks used as bases for differences | 128 MiB | `TAKEWHALE_CHUNK_CACHE_BYTES` |
 
-### Tag Objects
-- **Purpose**: Annotated tags with metadata
-- **Format**:
-  ```
-  object <commit-oid>
-  type commit
-  tag v1.0.0
-  tagger <name> <email> <timestamp>
+The caches live only while the command runs. There is nothing to clear.
 
-  <tag message>
-  ```
+## Old versions of big files as differences
 
-## Object Addressing
+`takewhale gc --repack` can shrink old versions of big chunked files. Since 0.9.0-rc.1, it stores an old version as one difference from the next newer version.
 
-### OID (Object ID)
-- **Hash**: BLAKE3 (32 bytes, displayed as 64 hex characters)
-- **Example**: `5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03`
+- The difference goes to `deltas/<oid>`. A `.meta` file next to it names the base and the size.
+- The old manifest is deleted last. A reader always finds either the manifest or a complete difference.
+- A chain of these is at most 4 deep.
+- A difference is kept only if it is smaller than the chunks that only that version uses.
+- With remotes set up, only a version that every remote already has is changed.
+- The freed chunks wait out `TAKEWHALE_GC_GRACE_SECS` (default 3600). A later `gc` deletes them.
 
-### Path Mapping
-Objects are stored under a per-repo namespace directory with a two-level hash
-fanout on the OID itself (storage layout v2):
-```
-OID: 5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
-Path: <repo_namespace>/objects/58/91/5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
-```
+`push` sends such a version as normal chunks, so a server never stores these differences. `takewhale fsck --full` lists and checks them.
 
-**Benefit**: Prevents single directory with millions of files (filesystem optimization). The `repo_namespace` prefix also lets one storage root or bucket safely host multiple repositories.
+## Locks that keep gc safe
 
-## Caching Strategy
+| Lock file | What it does |
+|-----------|--------------|
+| `.takewhale/gc.lock` | Only one gc runs at a time in a repository |
+| `.takewhale/chunks.lock` | Writers share it. The chunk sweep takes it alone, so a chunk being reused is never deleted |
 
-### Memory Cache
-- **Implementation**: LRU cache (Least Recently Used)
-- **Default Size**: 512 MiB (`TAKEWHALE_ODB_CACHE_MB`); a separate 128 MiB delta-base cache (`TAKEWHALE_CHUNK_CACHE_BYTES`)
-- **Eviction**: Oldest unused objects evicted first
-- **Hit Rate Target**: >80% for typical workflows
+## Checking and repairing
 
-### Cache Warming
-Pre-load frequently accessed objects:
-- HEAD commit and tree
-- Recent commits (last 10)
-- Currently checked out files
-
-### Cache Invalidation
-- Object modification (rare due to immutability)
-- Process exit (the cache is in-memory and per-process; there is no cache-clear command)
-- Repository verification failures
-
-## Compression Integration
-
-### Algorithm Selection
-The `CompressionAlgorithm` enum itself has four members — `None`, `Zlib` (Git-compatible), `Zstd`, `Brotli` — and selection is driven by detected `ObjectType` (`CompressionStrategy::for_object_type` in `takewhale-compression`), not by file extension directly:
-```rust
-fn select_compression(obj_type: ObjectType) -> CompressionStrategy {
-    match obj_type {
-        // Already compressed media: store as-is
-        ObjectType::Mp4 | ObjectType::Mov | ObjectType::Jpeg | ObjectType::Png => {
-            CompressionStrategy::Store
-        }
-
-        // Lossless audio (uncompressed — good zstd ratio)
-        ObjectType::Wav | ObjectType::Aiff => CompressionStrategy::Zstd(CompressionLevel::Best),
-
-        // Text and code
-        ObjectType::Text => CompressionStrategy::Brotli(CompressionLevel::Default),
-
-        // Default
-        _ => CompressionStrategy::Zstd(CompressionLevel::Default),
-    }
-}
-```
-Chunk-level delta (base chunk as a zstd dictionary) is a separate mechanism applied by the ODB on top of this compression choice — see [Delta Encoding](./delta-encoding.md).
-
-### Compression Levels
-- **Fast**: zstd level 1 (150 MB/s compression)
-- **Default**: zstd level 3 (100 MB/s, better ratio)
-- **Best**: zstd level 19 (slow, maximum compression)
-
-## Delta Encoding
-
-### When to Use Deltas
-- File size > 10 MB
-- Multiple versions exist
-- File type supports delta (PSD, Blender, FBX)
-
-### Delta Chain Management
-```
-Base Object (v1)    100 MB
-  ↓ delta
-Object v2           + 5 MB (delta)
-  ↓ delta
-Object v3           + 3 MB (delta)
-  ↓ delta
-Object v4           + 2 MB (delta)
-
-Total: 110 MB (instead of 400 MB)
-Chain depth: 3
-```
-
-### Chain Breaking
-- Maximum depth: 10 (`MAX_DELTA_DEPTH`)
-- On reaching the limit, the next delta is re-targeted at the chain's **root**
-  (a full chunk) rather than the nominated base, so the chunk stays
-  delta-compressed while the chain restarts at depth 1
-- Enforced on write for every chunk-delta path, and on read: `get_chunk`
-  refuses to reconstruct a deeper chain
-- `takewhale fsck` reports an over-deep chain; `takewhale fsck --repair`
-  flattens it by re-storing the chunk in full
-- `takewhale gc` does **not** optimize chains — it only reclaims orphaned
-  delta objects
-
-### Large chunked versions as differences
-`takewhale gc --repack` can store an old chunked version as one ZP prefix
-difference from the next newer version, instead of as its manifest and chunks.
-
-- Stored as `deltas/<oid>` (a zstd frame) with `deltas/<oid>.meta`, a line
-  `base:<hex>:depth:<n>:size:<N>`. The manifest is deleted last, so a reader
-  always finds the manifest first, and a version with a `.meta` that has a
-  `size` field and no manifest is a large version stored as a difference.
-- The chain is at most 4 deep (`CHUNKED_ZP_MAX_DEPTH`). The depth is found by
-  walking the `.meta` bases, never from the stored `depth` field.
-- Each hop is checked against the BLAKE3 hash of the version it rebuilds.
-- One gc runs per repository (`.takewhale/gc.lock`, held for the whole run). Writers hold
-  `.takewhale/chunks.lock` shared, and the chunk sweep takes it exclusive, so a
-  chunk a writer just reused is not deleted.
-- `push` re-chunks such a version into a temporary store under
-  `.takewhale/tmp/push-rechunk-*` (the repo's chunk strategy and CDC seed, the
-  real file name), uploads it as manifest and chunks, and removes the store.
-  A remote never stores a difference of a large file.
-- `takewhale fsck --full` lists and verifies these differences.
-
-## Integrity Verification
-
-### Read-Time Verification
-Every object read is verified:
-```rust
-let content = backend.get(&oid.to_path()).await?;
-let actual_oid = blake3_hash(&content);
-if actual_oid != oid {
-    return Err(OdbError::CorruptedObject {
-        expected: oid,
-        actual: actual_oid,
-    });
-}
-```
-
-### Bulk Verification
-`takewhale verify` checks all objects:
-- Read every object
-- Verify BLAKE3 hash
-- Report corrupted objects
-
-`takewhale fsck` additionally checks connectivity and finds dangling/unreachable objects, and supports `--repair` to fix repairable issues locally.
-
-### Repair Operations
 ```bash
-# Verify repository (fast checksum + ref check)
-takewhale verify
+# Check that every object reads back and history is complete
+takewhale fsck
 
-# Comprehensive integrity check with repair
+# Slower full check, including objects nothing uses
+takewhale fsck --full
+
+# Fix what can be fixed locally
 takewhale fsck --repair
-
-# Re-verify every chunk reachable from pushed refs and repair from remote
-takewhale push --repair
 ```
 
-## Performance Optimization
+`fsck --repair` also flattens a chain of differences that is too deep. It stores the chunk whole again.
 
-### Parallel Object Access
-```rust
-// Fetch multiple objects concurrently
-let futures: Vec<_> = oids.iter()
-    .map(|oid| odb.read(oid))
-    .collect();
-
-let objects = futures::future::join_all(futures).await;
-```
-
-### Batch Operations
-```rust
-// Write multiple objects in one backend call
-odb.write_batch(&[
-    (oid1, content1),
-    (oid2, content2),
-    (oid3, content3),
-]).await?;
-```
-
-### Memory Management
-- Stream large objects (chunking)
-- Memory-mapped files for very large blobs
-- Automatic cache eviction under memory pressure
-
-## Large File Chunking
-
-Takewhale implements intelligent chunking for efficient large file storage and processing.
-
-### Chunking Strategy
-
-**Content-Defined Chunking (CDC)**:
-```rust
-// Chunks split at natural content boundaries
-// Uses FastCDC v2020 gear-table hash for O(1)/byte
-// Average chunk size: 1-8 MB (adaptive by file size)
-// Range: 512 KB - 32 MB
-```
-
-**Benefits**:
-- **Deduplication**: Identical chunks shared across files
-- **Parallel Processing**: Chunks processed concurrently
-- **Delta Efficiency**: Small changes affect few chunks
-- **Memory Efficiency**: Stream without loading entire file
-
-### Automatic Chunking Thresholds
-
-| File Size | Chunking Strategy | Chunk Count |
-|-----------|-------------------|-------------|
-| < 5-10 MB (type-dependent) | No chunking (single blob) | 1 |
-| 5-100 MB | FastCDC (1 MB avg) | 5-100 |
-| 100 MB - 10 GB | FastCDC (2 MB avg) | 50-5000 |
-| > 10 GB | FastCDC (4-8 MB avg) | 2500+ |
-
-### Chunking Configuration
-
-Chunking is automatic and not configurable via `config.toml` — there is no
-`[storage.chunking]` section. Chunk sizes are adaptive by file size, compiled
-into `get_chunk_params()`:
-
-```
-< 100 MB:     avg 1 MB,  min 512 KB, max 4 MB
-100 MB-10 GB: avg 2 MB,  min 1 MB,   max 8 MB
-10-100 GB:    avg 4 MB,  min 1 MB,   max 16 MB
-> 100 GB:     avg 8 MB,  min 1 MB,   max 32 MB
-```
-
-### Chunking Performance
-
-**Measured (BENCHMARKS.md)**: `add` of a 4 GB random file took 8.7 s with a 417 MB peak. Chunk compression and delta encoding run in parallel.
-
-### Chunk Storage
-
-Chunks stored as individual objects:
-```
-File: large-video.mp4 (6 GB)
-  → Chunk 1: 58/91b5b522... (2 MB)
-  → Chunk 2: a3/c5d7e2f... (2 MB)
-  → Chunk 3: f7/e2a1b8c... (2 MB)
-  ...
-  → Chunk Index: 5a/2b3c4d... (metadata)
-```
-
-**Chunk Index** contains:
-- Chunk OIDs (BLAKE3 hashes)
-- Chunk offsets in original file
-- Chunk sizes
-- Reconstruction order
-
-### Deduplication Benefits
-
-When same content appears in multiple files:
-```
-File A (5 GB):
-  → Chunks: [C1, C2, C3, C4, C5]
-
-File B (5 GB with 60% overlap):
-  → Chunks: [C1, C2, C3, C6, C7]
-  → Only C6, C7 stored (2 GB)
-  → C1-C3 reused (deduplication)
-
-Storage: 7 GB instead of 10 GB (30% savings)
-```
-
-## Storage Backend Integration
-
-### Backend Requirements
-```rust
-#[async_trait]
-pub trait StorageBackend: Send + Sync + Debug {
-    async fn get(&self, key: &str) -> Result<Vec<u8>>;
-    async fn put(&self, key: &str, data: &[u8]) -> Result<()>;
-    async fn exists(&self, key: &str) -> Result<bool>;
-    async fn delete(&self, key: &str) -> Result<()>;
-    async fn list_objects(&self, prefix: &str) -> Result<Vec<String>>;
-}
-```
-
-### Object Key Format
-```
-objects/{prefix}/{oid}
-objects/58/91b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
-```
-
-### Backend-Specific Optimizations
-- **S3**: Multipart upload for large objects
-- **Azure**: Parallel block upload
-- **Local**: Direct file I/O, no network overhead
-
-## Garbage Collection
-
-### Reachability Analysis
-```mermaid
-graph LR
-    Refs[refs/heads/main<br/>refs/tags/v1.0] --> C1[Commit 1]
-    C1 --> T1[Tree 1]
-    T1 --> B1[Blob 1]
-    T1 --> B2[Blob 2]
-
-    Orphan[Orphaned Blob]
-
-    style Refs fill:#e1f5ff
-    style Orphan fill:#ffcccc
-```
-
-### GC Process
-1. **Mark**: Traverse from all refs
-2. **Sweep**: Delete unmarked objects
-3. **Repack** (with `--repack`): move loose objects into pack files. Older
-   versions of a path are written as ZP deltas against the next newer version
-   (`DELTA` entry, base oid, then `ZP` + version byte `1` + the zstd frame; the
-   base is a zstd refPrefix). Chains are at most 10 deep, a delta is kept only
-   if smaller than the whole object, and every ZP decode is BLAKE3-checked
-   against the object id. A read-back of the pack copy precedes any delete
-4. **Verify**: Check repository integrity
-
-### Safety Mechanisms
-- gc aborts, deleting nothing, if a reachable chunk manifest is unreadable or vanished
-- gc keeps every base on the delta chain of every reachable chunk (cycle-guarded)
-- Grace period (`TAKEWHALE_GC_GRACE_SECS`, default 3600 s; all backends; unknown age is kept)
-- Reflog preservation
-- Dry-run mode
-- Backup recommendations
-
-## Error Handling
-
-### Common Errors
-- **ObjectNotFound**: OID not in database
-- **CorruptedObject**: Hash mismatch
-- **BackendError**: Storage backend failure
-- **CompressionError**: Decompression failure
-
-### Recovery Strategies
-- Retry with exponential backoff (transient errors)
-- Fetch from remote (missing objects)
-- Repair with verification (corruption)
-- Fallback to uncompressed storage (compression errors)
-
-## Monitoring Metrics
-
-### Key Metrics
-- Object count
-- Total size (compressed vs uncompressed)
-- Cache hit rate
-- Average object size
-- Delta chain depth distribution
-
-### Performance Metrics
-- Read latency (p50, p99)
-- Write latency (p50, p99)
-- Compression ratio
-- Backend throughput
-
-## API Reference
-
-See [API Documentation](../reference/api.md) for detailed Rust API documentation.
-
-## Related Documentation
+## Read next
 
 - [Content-Addressable Storage](./cas.md)
-- [Compression Strategy](./compression.md)
 - [Delta Encoding](./delta-encoding.md)
-- [Storage Backends](./storage-backends.md)
+- [Compression Strategy](./compression.md)
+- [Cloud Packs](./cloud-packs.md)

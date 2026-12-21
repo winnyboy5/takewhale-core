@@ -1,71 +1,98 @@
 # Cloud Packs
 
-Cloud packs bundle many small chunk objects into a few large pack objects before they reach cloud storage, eliminating the per-object overhead that dominates clone and push time on object stores.
+A cloud pack bundles many chunks into one large file before it goes to a cloud bucket. Read this page to see why packs make push and clone much faster, and how a push and a pull move them.
 
-## The Problem
+## Why packs exist
 
-Takewhale's content-defined chunking can split a single large media file into thousands of chunks. Stored naively, each chunk becomes its own cloud object:
+One big media file can become thousands of chunks. If each chunk were its own cloud object, every clone would make thousands of requests. Cloud stores are slow and costly per request, not per byte.
 
-- A repository with millions of chunks means **millions of cloud objects**.
-- Every clone issues one request per object — latency-bound, not bandwidth-bound.
-- Object stores price and rate-limit per request (LIST/GET), so small objects are slow *and* expensive.
+A pack holds many chunks plus an index of where each one sits. So a clone fetches a few large objects instead of thousands of small ones.
 
-For small-chunk repositories this turned clone into a per-request storm: tens of thousands of round-trips for what is only a few hundred MB of data.
+## Pack limits
 
-## The Solution
+| Limit | Default | Setting |
+|-------|---------|---------|
+| Bytes per pack | 64 MiB | `TAKEWHALE_PACK_BYTES` |
+| Chunks per pack | 1024 | `TAKEWHALE_PACK_CHUNKS` |
 
-The client bundles chunks **into pack objects** with an embedded index, so a repository that would have produced ~10,000 cloud objects instead produces a few hundred:
+A pack is closed when it reaches either limit. Values out of range are clamped to a safe range. `gc --repack` uses the same limits.
 
-- **Pack size cap**: ≤ 64 MiB per pack
-- **Chunk count cap**: ≤ 1024 chunks per pack
-- **Embedded index**: each pack carries its own chunk-offset index, so a single Range-GET locates and fetches any chunk
-- **Compressed-hash integrity (F8)**: every slice is verified against its compressed hash on read
+## How a push moves packs
 
-Packing is done client-side; the server stores and serves opaque pack objects.
-
-## Data Flow
+Your computer builds the packs. The server never builds them. This diagram shows one push to a cloud server.
 
 ```mermaid
-graph LR
-    subgraph Client
-        Chunks["Chunks (BLAKE3 OIDs)"] --> Writer["StreamingPackWriter<br/>≤64 MiB / ≤1024 chunks"]
-        Writer --> Pack["Pack object + embedded index"]
-    end
-    Pack -->|presigned PUT| Backend[("Cloud backend<br/>few large objects")]
-    Server["Server pack index"] -.->|records pack + offsets| Backend
-
-    subgraph Clone
-        Locate["Pack-locate"] -->|presigned GET + Range| Backend
-        Backend --> Reader["StreamingPackReader<br/>verify F8 compressed hash"]
-    end
-
-    style Writer fill:#e1f5ff
-    style Pack fill:#fff4e1
-    style Backend fill:#e8f5e9
-    style Reader fill:#f3e5f5
+sequenceDiagram
+    participant C as Your computer
+    participant S as takewhale-server
+    participant B as Cloud bucket
+    C->>S: Which chunks are new?
+    S-->>C: List of missing chunks
+    C->>S: Ask for upload links
+    S-->>C: Signed upload links
+    C->>B: Upload packs directly
+    C->>S: Packs complete
+    C->>S: Send commits and trees
+    C->>S: Move the branch
 ```
 
-## Components
+1. Your computer asks which chunks the server lacks (`POST /chunks/check`).
+2. It packs the missing chunks.
+3. It asks for signed upload links (`POST /packs/upload-urls`). A signed link is a short-lived web address that allows one upload.
+4. It uploads each pack straight to the bucket. Large packs go up in parts.
+5. It tells the server the packs are done (`POST /packs/complete`). The server records where each chunk sits.
+6. It sends commits, trees and small files (`POST /objects/pack`).
+7. It moves the branch on the server (`POST /refs/update`).
 
-- **`StreamingPackWriter` / `StreamingPackReader`** (`takewhale-versioning/streaming_pack.rs`): stream chunks into a pack and read them back by Range without buffering the whole pack. `finalize_cloud` emits a `CloudPackResult` describing the pack and its index; `PackKind::CloudObject` marks cloud-destined packs.
-- **`StreamingPackIndex`** (`streaming_index.rs`): O(1)-memory index build/lookup — the index does not grow with chunk count in RAM.
-- **`pack.rs` / `PackTransaction`** (`transaction.rs`): batch the chunk-to-pack assignment and the atomic commit of a pack set.
-- **Server side** (`handlers/transfer.rs`, `chunks.rs`, `repo.rs`): records the pack index so clones can resolve a chunk OID to `(pack, offset, length)`.
+If a link cannot be made, or the direct upload fails, that pack goes through the server instead (`PUT /packs/<id>`).
 
-## Upload and Clone
+## How a pull or clone moves packs
 
-- **Upload**: packs are uploaded via **presigned PUT URLs** — the server mints the URL and the client PUTs the pack directly to the backend. When a backend cannot sign (e.g. GCS under ADC), Takewhale falls back to a server proxy upload; large packs on S3/MinIO use presigned multipart upload.
-- **Clone**: the client performs **pack-locate** (resolve the chunk's pack and byte range from the server index), then issues a **presigned Range-GET** to pull only the needed slice directly from the backend. A proxy-GET fallback covers 404/null responses.
+This diagram shows one pull or clone from a cloud server.
 
-## Results
+```mermaid
+sequenceDiagram
+    participant C as Your computer
+    participant S as takewhale-server
+    participant B as Cloud bucket
+    C->>S: Get branches
+    C->>S: Get commits and trees
+    C->>S: Where are these chunks?
+    S-->>C: Pack, offset and length
+    C->>S: Ask for download links
+    S-->>C: Signed download links
+    C->>B: Read only the needed slices
+    C->>C: Check hashes and save
+```
 
-- **Object-count reduction**: repositories that previously created ~10,000 cloud objects now create a few **hundred** — roughly two orders of magnitude fewer requests, yielding the headline 5–10× clone speedup on small-chunk repositories.
-- **Verification**: all **614/614** deep tests pass across MinIO (151), AWS (150), Azure (154), and GCS (159), 2026-06-02. F8 compressed-hash integrity is clean across backends, with cloud storage savings of 26.3–26.5% on AWS, Azure and GCS (MinIO measured 8.4% on a cumulative multi-push fixture, so it is not comparable).
+1. Your computer reads the server's branches (`GET /info/refs`).
+2. It gets the commits, trees and small files it lacks (`POST /objects/want`, then `GET /objects/pack`).
+3. It asks where each needed chunk sits (`POST /chunks/locate`). The answer is a pack, an offset and a length.
+4. It asks for signed download links (`POST /packs/presign-download-urls`).
+5. It reads only the needed byte ranges straight from the bucket.
+6. It checks each chunk's hash, then saves it.
 
-The F-series tasks **F1–F11** delivered this design end to end; **F8** is the per-slice compressed-hash integrity verification.
+If a direct read fails, the chunk is fetched through the server instead.
 
-## Related Documentation
+## The parts in the code
+
+| Part | Where | What it does |
+|------|-------|--------------|
+| `PackBuilder` | `takewhale-protocol/src/pack_builder.rs` | Fills packs up to the limits and uploads them |
+| `StreamingPackWriter`, `StreamingPackReader` | `takewhale-versioning/src/streaming_pack.rs` | Write and read packs without holding a whole pack in memory |
+| `StreamingPackIndex` | `takewhale-versioning/src/streaming_index.rs` | Builds and reads a pack's index |
+| Pack handlers | `takewhale-server/src/handlers/` | Record and answer where each chunk sits |
+
+## Busy servers
+
+A server under heavy load may answer `503` with `Retry-After`. Your computer waits and tries again, within `TAKEWHALE_RETRY_BUDGET_SECS`. See [Security](./security.md#busy-limits) for the server's limits.
+
+## Measured results
+
+The release notes for 0.2.8-beta.1 in `CHANGELOG.md` record a test run on 2026-06-02. It passed 614 of 614 tests across MinIO, AWS S3, Azure Blob and GCS. Cloud storage savings were 26.3% to 26.5%.
+
+## Read next
 
 - [Storage Backends](./storage-backends.md)
-- [Delta Encoding](./delta-encoding.md)
+- [Content-Addressable Storage](./cas.md)
 - [Object Database (ODB)](./odb.md)

@@ -1,76 +1,72 @@
 # BLAKE3 Hashing
 
-Takewhale identifies every object — blobs, trees, commits, tags, and chunks — by its **BLAKE3** content hash. BLAKE3 replaced SHA-256 as the object hash during the beta cycle and is now the sole hashing primitive for content addressing.
+Takewhale names every piece of data with a BLAKE3 hash. Read this page if you want to know why BLAKE3 was chosen and how it keeps big files fast to save.
 
-## Why BLAKE3 over SHA-256
+## What gets a BLAKE3 name
+
+Everything that Takewhale stores by content:
+
+- blobs (small files)
+- trees (folders)
+- commits (saved versions)
+- tags
+- chunks of big files
+
+The hash is taken over the uncompressed bytes.
+
+## What a name looks like
+
+- A BLAKE3 hash is 32 bytes.
+- Takewhale shows it as 64 lowercase hex characters, for example `e578269adc4c94bc8e782187ee5c42d38432f39bd7bf0385d1cc22b334af7fb9`.
+- On disk, the first four characters pick the folders: `objects/e5/78/e578269a...`.
+
+## Why BLAKE3
+
+Big media files make hashing a real cost when you save. BLAKE3 was picked for speed without giving up safety.
 
 | Property | SHA-256 | BLAKE3 |
 |----------|---------|--------|
-| Digest size | 32 bytes (256-bit) | 32 bytes (256-bit) |
-| Display | 64 hex characters | 64 hex characters |
-| Throughput | Serial, ~0.5–1 GB/s | Multi-GB/s, scales with cores |
-| Large-input parallelism | None | Tree-structured (`update_rayon`) |
-| Security margin | 128-bit collision | 128-bit collision |
+| Hash size | 32 bytes | 32 bytes |
+| Shown as | 64 hex characters | 64 hex characters |
+| Uses many CPU cores on one input | No | Yes |
+| Collision security | 128-bit | 128-bit |
 
-BLAKE3 keeps the same 256-bit security level and the same 64-hex on-screen representation, so OIDs look identical to users. What changes is speed: for the large media files Takewhale targets (multi-hundred-MB PSDs, 3D scenes, video), hashing was a measurable share of `add`/`commit` time. BLAKE3's internal Merkle-tree structure lets it split a large input into chunks and hash them in parallel across cores, then combine the subtree roots — turning a serial bottleneck into a parallel one.
+BLAKE3 builds its hash as a tree. It can hash parts of a big input on different cores at the same time, then join the results.
 
-## Digest and OID
+## Hashing big inputs on many cores
 
-- **Output**: a fixed 32-byte digest.
-- **Display**: rendered as 64 lowercase hex characters, e.g. `9a2e...` (illustrative).
-- **Sharding**: the first 2 hex characters form the object directory prefix (`objects/9a/2e...`), identical to the previous scheme.
-
-## Tree-Parallel Hashing
+This diagram shows how one large input is hashed in parallel.
 
 ```mermaid
-graph TD
-    Content["Media content (e.g. 213 MB PSD)"] --> Split["Split into chunks"]
-    Split --> C1["Chunk 1"]
-    Split --> C2["Chunk 2"]
-    Split --> C3["Chunk N"]
-    C1 --> Combine["Combine subtree roots"]
-    C2 --> Combine
-    C3 --> Combine
-    Combine --> OID["BLAKE3 OID (32 bytes / 64 hex)"]
-
-    style Content fill:#e1f5ff
-    style Combine fill:#fff4e1
-    style OID fill:#e8f5e9
+flowchart LR
+    IN["Large input"] --> P1["Part 1"]
+    IN --> P2["Part 2"]
+    IN --> P3["Part N"]
+    P1 --> J["Join the part results"]
+    P2 --> J
+    P3 --> J
+    J --> OID["32-byte name"]
 ```
 
-For inputs above roughly 128 KiB, Takewhale hashes through the tree-parallel path (`Hasher::update_rayon`, gated behind the `rayon` feature). Smaller inputs use the plain incremental path. Both produce bit-identical digests.
+- An input of 256 KiB or more uses the parallel path.
+- A smaller input uses the normal path, because the parallel path is slower there.
+- Both paths give exactly the same hash.
 
-## Single Entry Point
+For files of 5 MiB or more, `takewhale add` hashes the whole file through a memory map on many cores. Set `TAKEWHALE_HASH_PARALLEL=0` to hash one core at a time.
 
-All hashing flows through one wrapper in `hash.rs`, which wraps `blake3::Hasher`:
+## One place for hashing
 
-```rust
-use blake3::Hasher;
+All object hashing goes through one wrapper, `crates/takewhale-versioning/src/hash.rs`. This keeps the meaning of a name the same in the object database, chunking, deltas and packs.
 
-// One-shot
-let oid = blake3::hash(content); // 32-byte digest
+SHA-256 is still in the code, but only in `takewhale-security` for API keys. It is never used to name objects.
 
-// Incremental / streaming (large files, chunk-by-chunk)
-let mut hasher = Hasher::new();
-hasher.update(chunk_a);
-hasher.update(chunk_b);
-let oid = hasher.finalize();
+## Upgrading from early betas
 
-// Tree-parallel for large buffers (rayon feature)
-let mut hasher = Hasher::new();
-hasher.update_rayon(large_buffer);
-let oid = hasher.finalize();
-```
+Takewhale switched from SHA-256 to BLAKE3 during the beta phase. Repositories from before the switch cannot be read and must be made again.
 
-Routing every call through `hash.rs` guarantees that the OID definition stays consistent across the ODB, chunking, delta verification, and pack integrity checks. No call site constructs a hasher directly.
+Before 1.0 there is no promise of backward compatibility. A format change is allowed when correctness needs it. Readers must stop with a clear error instead of misreading data.
 
-> **Note on `sha2`**: SHA-256/SHA-512 are still present in `takewhale-security`, used only for key derivation and API-key handling. They are **not** used for object hashing.
-
-## Migration Note
-
-The SHA-256 → BLAKE3 switch happened during the beta cycle, before any compatibility guarantee was in effect: repositories created under the old hash are not compatible and must be re-initialized. Before 1.0 there is no backward-compatibility guarantee: a format change that correctness needs is allowed, the frozen compat fixture is regenerated in the same commit, and readers must fail with a clear error rather than misparse.
-
-## Related Documentation
+## Read next
 
 - [Content-Addressable Storage](./cas.md)
 - [Object Database (ODB)](./odb.md)
