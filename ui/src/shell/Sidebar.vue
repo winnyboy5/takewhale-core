@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { ChevronsUpDown, GitBranch } from 'lucide-vue-next'
-import logo from '@/assets/logo-16.svg'
+import BrandMark from '@/components/BrandMark.vue'
 import DropdownMenu, { type MenuItem } from '@/components/DropdownMenu.vue'
 import { useToast } from '@/components/useToast'
 import { timeAgo } from '@/lib/persist'
@@ -74,7 +74,7 @@ const onHub = (h: Hub) => inHub(route.path, h)
 
 <template>
   <nav class="side" aria-label="Main">
-    <div class="brand"><img :src="logo" alt="" width="22" height="22" /><span>Takewhale</span></div>
+    <div class="brand"><BrandMark small :size="22" /><span>Takewhale</span></div>
 
     <DropdownMenu :items="menu" @select="onMenu">
       <button type="button" class="switch" data-testid="repo-switcher">

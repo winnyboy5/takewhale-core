@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { ref, watchEffect } from 'vue'
 import { FolderOpen, Inbox, MoreHorizontal, Plus } from 'lucide-vue-next'
-import logo from '@/assets/logo.svg'
-import logo16 from '@/assets/logo-16.svg'
+import BrandMark from '@/components/BrandMark.vue'
 import Wordmark from '@/components/Wordmark.vue'
 import AlertDialog from '@/components/AlertDialog.vue'
 import BranchPill from '@/components/BranchPill.vue'
@@ -68,7 +67,7 @@ const PATHS = [
 <template>
   <main class="kit">
     <header class="top">
-      <span class="brand"><img :src="logo16" alt="" width="32" height="32" />Takewhale</span>
+      <span class="brand"><BrandMark small :size="32" />Takewhale</span>
       <h1>Component kit</h1>
       <div class="toggles">
         <SegmentedControl
@@ -94,9 +93,9 @@ const PATHS = [
     <section data-section="brand">
       <h2>Brand and type</h2>
       <div class="panel row-wrap">
-        <img :src="logo" alt="Takewhale mark" width="64" height="64" />
-        <img :src="logo16" alt="" width="16" height="16" />
-        <img :src="logo16" alt="" width="32" height="32" />
+        <BrandMark role="img" aria-label="Takewhale mark" :size="64" />
+        <BrandMark small :size="16" />
+        <BrandMark small :size="32" />
         <Wordmark :height="32" />
         <div>
           <p class="t-xl">Save version, get latest, lock files</p>
