@@ -423,7 +423,7 @@ export const useServerStore = defineStore('server', () => {
     const m = matchServer(address, servers.value, removedServers.value)
     switch (m.kind) {
       case 'none':
-        return { state: 'none', label: 'No server' }
+        return { state: 'none', label: 'No remote' }
       case 'folder':
         return { state: 'folder', label: 'Folder' }
       case 'removed':

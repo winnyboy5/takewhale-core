@@ -71,7 +71,7 @@ test.describe('top bar chip', () => {
 
   test('no server: says so and Publish… opens Add remote', async ({ page }) => {
     await boot(page, { remote_list: { remotes: [] } })
-    await expect(chip(page)).toContainText('No server')
+    await expect(chip(page)).toContainText('No remote')
     await chip(page).getByRole('button', { name: 'Publish…' }).click()
     await expect(page.getByRole('dialog', { name: 'Add remote' })).toBeVisible()
   })

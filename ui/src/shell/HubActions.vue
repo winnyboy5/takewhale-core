@@ -31,7 +31,7 @@ const unpublished = computed(() => !!repo.status?.branch.name && !repo.status.br
 // disabled), so keyboard and screen-reader users reach the reason too.
 const offWhy = computed(() => {
   if (!repo.path) return 'Open a repository first.'
-  if (!sync.remote) return 'Add a server first: use Publish… next to these buttons.'
+  if (!sync.remote) return 'Add a remote first: use Publish… next to these buttons.'
   if (sync.busy) return 'Busy: wait for the current step to finish.'
   return ''
 })

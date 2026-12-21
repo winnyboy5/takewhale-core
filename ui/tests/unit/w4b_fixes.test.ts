@@ -11,7 +11,8 @@ describe('setting row', () => {
   const props = { spec, fullKey: spec.key, label: 'Files sent at once', value: null, busy: false, description: SETTING_COPY[spec.key]!.description, env: SETTING_COPY[spec.key]!.env }
 
   it('shows the plain description and keeps the env var on the muted key line', () => {
-    const w = mount(SettingRow, { props })
+    // #227: the key line shows when Settings' "Show config keys" is on.
+    const w = mount(SettingRow, { props: { ...props, showKey: true } })
     expect(w.text()).toContain('How many pieces are sent in parallel')
     expect(w.get('.note, .field .note').text()).not.toContain('TAKEWHALE_')
     expect(w.get('.key').text()).toContain('TAKEWHALE_UPLOAD_CONCURRENCY')

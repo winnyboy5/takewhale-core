@@ -131,6 +131,10 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: one word for where versions go, and config keys tucked away (#227).**
+  The start screen says "New repository" (no "(init)"), the top bar says "No
+  remote" like the Sync page, and All settings shows each raw config key and
+  environment name only when "Show config keys" is ticked.
 - **Desktop: Clone and Add remote forms check calmly and say what is missing
   (#225).** An address or name error waits until you pause typing (or press the
   button). While Clone or Add remote is off, a line beside it says what to fill

@@ -155,7 +155,8 @@ test.describe('Settings: every setting, from the CLI schema', () => {
     const secret = cfg(page).getByLabel('S3 secret key')
     await expect(secret).toHaveValue('')
     await expect(secret).toHaveAttribute('type', 'password')
-    await expect(cfg(page).locator('[data-key="storage.secret_access_key"]')).toContainText('set')
+    await cfg(page).getByLabel('Show config keys').check()
+    await expect(cfg(page).locator('[data-key="storage.secret_access_key"] .key')).toContainText(' · set')
     await expectNoAxeViolations(page)
   })
 

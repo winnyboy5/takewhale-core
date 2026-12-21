@@ -112,6 +112,8 @@ test.describe('Settings: plain labels and unsaved changes', () => {
     await expect(cfg.getByLabel('Files sent at once')).toBeVisible()
     const row = cfg.locator('[data-key="performance.upload_concurrency"]')
     await expect(row.locator('.note')).not.toContainText('TAKEWHALE_')
+    await expect(row.locator('.key')).toHaveCount(0)
+    await cfg.getByLabel('Show config keys').check()
     await expect(row.locator('.key')).toContainText('TAKEWHALE_UPLOAD_CONCURRENCY')
     await expect(row).not.toContainText('Not saved')
     await row.getByLabel('Files sent at once').fill('3')

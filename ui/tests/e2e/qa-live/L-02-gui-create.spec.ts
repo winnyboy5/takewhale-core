@@ -27,7 +27,7 @@ test('L-02 GUI create a repository from Welcome', async () => {
   // --- picker cancelled: nothing happens
   await rec.step('New repository, folder picker cancelled', async () => {
     await answerPicker(page, null)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     await page.waitForTimeout(600)
   })
   rec.check((await pickerHits(page)) === 1, 'the folder picker was asked once')
@@ -37,7 +37,7 @@ test('L-02 GUI create a repository from Welcome', async () => {
   const dlg = page.getByRole('dialog', { name: 'Create repository' })
   await rec.step('New repository, pick a folder, then Cancel the dialog', async () => {
     await answerPicker(page, cancelled)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     await dlg.waitFor()
     await rec.shot('create dialog open')
     await dlg.getByRole('button', { name: 'Cancel' }).click()
@@ -48,7 +48,7 @@ test('L-02 GUI create a repository from Welcome', async () => {
   // --- bad branch name, then a good one
   await rec.step('New repository, More options, a bad first branch name', async () => {
     await answerPicker(page, fresh)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     await dlg.waitFor()
     await dlg.getByText('More options').click()
     await dlg.getByLabel('First branch name').fill('bad name')
@@ -82,7 +82,7 @@ test('L-02 GUI create a repository from Welcome', async () => {
   await rec.step('Welcome again: New repository on a folder that is already a repository', async () => {
     await toWelcome(page)
     await answerPicker(page, fresh)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     await dlg.waitFor()
     await dlg.getByRole('button', { name: 'Create' }).click()
     await page.waitForTimeout(1500)
@@ -101,7 +101,7 @@ test('L-02 GUI create a repository from Welcome', async () => {
   // --- create in a folder that already holds files
   await rec.step('New repository on a folder that already holds files', async () => {
     await answerPicker(page, withFiles)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     await dlg.waitFor()
     await dlg.getByRole('button', { name: 'Create' }).click()
     await page.getByRole('navigation', { name: 'Main' }).waitFor({ timeout: 20_000 })

@@ -35,10 +35,10 @@ function reasonOf(w: ReturnType<typeof mount>, label: RegExp): string {
 }
 
 describe('#221 sync buttons say why they are off', () => {
-  it('with no server, both buttons name the missing step and do nothing', async () => {
+  it('with no remote, both buttons name the missing step and do nothing', async () => {
     const { w, run, publish } = setup('/a', [])
-    expect(reasonOf(w, /Get latest/)).toBe('Add a server first: use Publish… next to these buttons.')
-    expect(reasonOf(w, /Publish branch/)).toBe('Add a server first: use Publish… next to these buttons.')
+    expect(reasonOf(w, /Get latest/)).toBe('Add a remote first: use Publish… next to these buttons.')
+    expect(reasonOf(w, /Publish branch/)).toBe('Add a remote first: use Publish… next to these buttons.')
     for (const b of w.findAll('button')) await b.trigger('click')
     expect(run).not.toHaveBeenCalled()
     expect(publish).not.toHaveBeenCalled()

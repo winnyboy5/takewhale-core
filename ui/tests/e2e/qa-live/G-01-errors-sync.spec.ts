@@ -215,7 +215,7 @@ test('G-01a Missing author: the identity form opens, the save then goes through'
   }
 })
 
-test('G-01b No origin: "No server" and Publish… add a server through the picker, then Publish branch sends the branch', async () => {
+test('G-01b No origin: "No remote" and Publish… add a remote through the picker, then Publish branch sends the branch', async () => {
   const rec = await Recorder.start('G-01b', 'publish-picker', { gui: true })
   const page = rec.page!
   const k = kit(rec, workDir('G-01b'))
@@ -225,8 +225,8 @@ test('G-01b No origin: "No server" and Publish… add a server through the picke
     const base = (((await servers(page)) ?? []).find((s) => s.name === S1)?.url ?? '').replace(/\/$/, '')
     const repoName = `g01-b-${Date.now().toString(36)}`
     await rec.step('Open the repository (it has no origin)', () => open(page, k.repo, 'files/changes'))
-    const none = await chipIs(page, /No server/)
-    rec.check(/No server/.test(none) && (await chip(page).getByRole('button', { name: 'Publish…' }).isVisible().catch(() => false)), 'the top bar says "No server" and offers Publish…', none)
+    const none = await chipIs(page, /No remote/)
+    rec.check(/No remote/.test(none) && (await chip(page).getByRole('button', { name: 'Publish…' }).isVisible().catch(() => false)), 'the top bar says "No remote" and offers Publish…', none)
     rec.note(`header with no remote: ${flat(await page.getByRole('group', { name: 'Share work' }).innerText().catch(() => '(no group)'))}`)
     const dlg = page.getByRole('dialog', { name: 'Add remote' })
     await rec.step('Publish…', async () => { await chip(page).getByRole('button', { name: 'Publish…' }).click(); await dlg.waitFor({ timeout: 8000 }); await page.waitForTimeout(1000) })

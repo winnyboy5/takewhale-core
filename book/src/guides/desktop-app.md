@@ -45,7 +45,7 @@ The **Welcome** screen opens first. It has:
 
 - **Open folder…** to open a folder that is already a repository.
 - **Clone…** to copy a repository from a server address. Clone shows progress and has **Cancel clone**.
-- **New repository (init)** to start a new repository.
+- **New repository** to start a new repository.
 - **Host a server…** to run a server on this computer.
 - **Recent repositories**, to reopen one quickly.
 

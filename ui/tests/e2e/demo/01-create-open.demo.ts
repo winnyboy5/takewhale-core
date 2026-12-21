@@ -20,7 +20,7 @@ test('01 Create and open a project', async () => {
 
     await answerPicker(page, dir)
     await ch.caption('Start a project from any folder, even one that already has files', 3000)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     const dlg = page.getByRole('dialog', { name: 'Create repository' })
     await dlg.waitFor()
     await ch.pace(1200)

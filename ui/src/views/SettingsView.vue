@@ -38,6 +38,8 @@ const theme = computed({ get: () => look.theme, set: (v: string) => (look.theme 
 const density = computed({ get: () => look.density, set: (v: string) => (look.density = v as Density) })
 
 // Command line (macOS dmg and Linux AppImage only; the installers and the deb do it themselves) ----
+// #227: config keys and env names are for advanced users; one switch shows them.
+const showKeys = ref(false)
 const cli = ref<PathStatus | null>(null)
 const cliBusy = ref(false)
 const cliError = ref('')
@@ -207,6 +209,7 @@ const leaveGo = () => {
       <section class="card wide" aria-labelledby="cfg-h" data-testid="config">
         <h2 id="cfg-h">All settings</h2>
         <p class="muted">Every setting this repository understands. An empty box uses the default. Secret values are never shown.</p>
+        <Checkbox v-model="showKeys" class="showkeys" label="Show config keys" />
         <ErrorState v-if="rs.error && !rs.loaded" :code="rs.error.code" :message="rs.error.message" :details="rs.error.details" @retry="rs.refresh()" />
         <div v-else-if="!rs.loaded"><SkeletonRows :count="3" /></div>
         <p v-else-if="!groups.length" class="muted" data-testid="no-schema">The list of settings could not be read. Close and reopen the repository to try again.</p>
@@ -221,6 +224,7 @@ const leaveGo = () => {
               :label="fieldLabel(f)"
               :description="SETTING_COPY[f.spec.key]?.description"
               :env="SETTING_COPY[f.spec.key]?.env"
+              :show-key="showKeys"
               @dirty="onDirty"
               :value="f.value"
               :busy="rs.busy"
@@ -371,5 +375,8 @@ h2 {
 .group h3 {
   margin: 0;
   font-size: var(--fs-md);
+}
+.showkeys {
+  justify-self: start;
 }
 </style>
