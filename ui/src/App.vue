@@ -10,7 +10,7 @@ import StartPrompt from '@/shell/StartPrompt.vue'
 import ChangePortDialog from '@/shell/ChangePortDialog.vue'
 import Inspector from '@/shell/Inspector.vue'
 import { useInspectedFiles } from '@/shell/inspected'
-import { HUBS, hubById, hubHome, sectionOf } from '@/shell/hubs'
+import { hubById, hubForKey, hubHome, sectionOf } from '@/shell/hubs'
 import ActivityPill from '@/shell/ActivityPill.vue'
 import Sidebar from '@/shell/Sidebar.vue'
 import { useRepoStore } from '@/stores/repo'
@@ -59,14 +59,13 @@ function closeOverlays() {
   shell.overlayOpen = false
 }
 
-// Ctrl+1..4 hubs, Ctrl+, Settings, Alt+1..9 sections of the current hub.
-const SHORTCUT_HUBS = HUBS.filter((h) => h.id !== 'settings')
+// Ctrl+1..4 hubs, Ctrl+, Settings (hubForKey, shown in the Sidebar), Alt+1..9 sections of the current hub.
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && shell.narrow && shell.overlayOpen && !shell.activityOpen) shell.overlayOpen = false
   if (!repo.path || e.shiftKey) return
   let target: string | undefined
   if (e.ctrlKey && !e.altKey) {
-    const h = e.key === ',' ? HUBS.find((x) => x.id === 'settings') : SHORTCUT_HUBS[Number(e.key) - 1]
+    const h = hubForKey(e.key)
     if (h) target = hubHome(h)
   } else if (e.altKey && !e.ctrlKey && hub.value) {
     const sec = hub.value.sections[Number(e.key) - 1]

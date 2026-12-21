@@ -16,6 +16,7 @@ import { api, toApiError, type PathStatus } from '@/api'
 import { primaryBar } from '@/stores/ops'
 import { useServerStore } from '@/stores/server'
 import SettingRow from './settings/SettingRow.vue'
+import ShortcutsCard from './settings/ShortcutsCard.vue'
 import { useLookStore, useRepoSettingsStore, type Density, type Theme } from '@/stores/settings'
 
 const look = useLookStore()
@@ -168,6 +169,8 @@ const leaveGo = () => {
         <div class="field"><span class="lbl" id="dens-l">Row density</span><SegmentedControl v-model="density" label="Row density" :options="DENSITIES" /></div>
         <p class="muted">Kept on this computer only.</p>
       </section>
+
+      <ShortcutsCard />
 
       <section class="card" aria-labelledby="srv-h" data-testid="local-servers">
         <h2 id="srv-h">Local servers</h2>

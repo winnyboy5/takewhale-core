@@ -131,6 +131,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: keyboard shortcuts are shown (#222).** Each sidebar item shows its
+  shortcut (Ctrl+1 to Ctrl+4, Ctrl+, for Settings) on hover and keyboard focus,
+  and Settings has a Keyboard shortcuts list.
 - **Desktop: Get latest and Send say why they are off (#221).** With no
   repository, no server, another step still running or a delete with no branch name, each
   button gives the reason (tooltip and screen reader) and stays in the tab order.

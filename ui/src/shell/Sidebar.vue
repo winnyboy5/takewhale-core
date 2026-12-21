@@ -17,7 +17,7 @@ import { useUnlockStore } from '@/stores/unlock'
 import CloneDialog from '@/views/welcome/CloneDialog.vue'
 import CreateDialog from '@/views/welcome/CreateDialog.vue'
 import { useOpenRepo } from './useOpenRepo'
-import { HUBS, WORK_HUBS, hubHome, inHub, type Hub } from './hubs'
+import { HUBS, WORK_HUBS, hubHome, hubShortcut, inHub, type Hub } from './hubs'
 
 const repo = useRepoStore()
 const recent = useRecentStore()
@@ -94,19 +94,22 @@ const onHub = (h: Hub) => inHub(route.path, h)
 
     <ul class="items">
       <li v-for="(h, i) in WORK_HUBS" :key="h.id">
-        <RouterLink :to="hubHome(h)" class="item" :class="{ on: onHub(h) }" :aria-current="onHub(h) ? 'page' : undefined" :aria-keyshortcuts="`Control+${i + 1}`">
+        <RouterLink :to="hubHome(h)" class="item" :class="{ on: onHub(h) }" :aria-current="onHub(h) ? 'page' : undefined" :aria-keyshortcuts="`Control+${i + 1}`" :title="`${h.label} (${hubShortcut(h)})`">
           <component :is="h.icon" :size="20" aria-hidden="true" />
           <span class="lbl">{{ h.label }}</span>
           <span v-if="h.id === 'files' && changes.counts.total" class="count" :aria-label="`${changes.counts.total} changed ${changes.counts.total === 1 ? 'file' : 'files'}`">{{ changes.counts.total }}</span>
           <span v-else-if="h.id === 'team' && locks.locks.length" class="count" >{{ locks.locks.length }} {{ locks.locks.length === 1 ? 'lock' : 'locks' }}</span>
+          <!-- #222: shown on hover and keyboard focus; aria-keyshortcuts gives it to screen readers. -->
+          <span class="key" aria-hidden="true">{{ hubShortcut(h) }}</span>
         </RouterLink>
       </li>
     </ul>
 
     <div class="foot">
-      <RouterLink :to="hubHome(settings)" class="item" :class="{ on: onHub(settings) }" :aria-current="onHub(settings) ? 'page' : undefined" aria-keyshortcuts="Control+,">
+      <RouterLink :to="hubHome(settings)" class="item" :class="{ on: onHub(settings) }" :aria-current="onHub(settings) ? 'page' : undefined" aria-keyshortcuts="Control+," :title="`${settings.label} (${hubShortcut(settings)})`">
         <component :is="settings.icon" :size="20" aria-hidden="true" />
         <span class="lbl">{{ settings.label }}</span>
+        <span class="key" aria-hidden="true">{{ hubShortcut(settings) }}</span>
       </RouterLink>
       <button
         type="button"
@@ -281,5 +284,15 @@ const onHub = (h: Hub) => inHub(route.path, h)
   padding: 0 var(--space-3);
   color: var(--text-muted);
   font-size: var(--fs-sm);
+}
+/* #222: the shortcut sits at the row's end, shown when the row is hovered or has keyboard focus. */
+.key {
+  display: none;
+  color: var(--text-muted);
+  font: 500 var(--fs-xs) / 1 var(--font-mono);
+}
+.item:hover .key,
+.item:focus-visible .key {
+  display: inline;
 }
 </style>
