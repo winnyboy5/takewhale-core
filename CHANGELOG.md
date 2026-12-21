@@ -14,6 +14,9 @@ author name and email, and a desktop app that uses plain words. It also fixes
 server bugs with cloud packs and adds size and load limits on the server.
 
 ### Added
+- **Tips for git commands (#213).** `branch -d/-D/-m`, `rm`, `mv`, `clean` and
+  `commit --amend` now end with a one-line tip naming the Takewhale command, or
+  saying the command is not supported (inside the error message with `--machine`).
 - **`takewhale switch` (#212).** It runs `branch switch`, like `checkout` and `co`,
   and the help and the bare `takewhale` command list now name `checkout`.
 - **A reset shows the way back (#209).** When `reset` moves the branch, it ends with

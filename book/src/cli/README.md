@@ -119,6 +119,19 @@ Takewhale turns some familiar commands into its own before it runs them.
 | `takewhale lock` | `takewhale lock list` |
 | `takewhale lock <path>` | `takewhale lock create <path>` |
 
+## Coming from git
+
+Some git commands are spelled differently in Takewhale, or are not there. If you type one, Takewhale stops and prints a tip.
+
+| git command | In Takewhale |
+|---|---|
+| `branch -d <name>` / `branch -D <name>` | `takewhale branch delete <name>` (add `-D` to force) |
+| `branch -m [<old>] <new>` | `takewhale branch rename [<old>] <new>` |
+| `rm <file>` | Delete the file, then `takewhale add <file>` |
+| `mv <old> <new>` | Move the file, then `takewhale add <old> <new>` |
+| `clean` | `takewhale restore --delete-new -- <files>` |
+| `commit --amend` | Not supported. Save the fix as a new version with `takewhale commit`. |
+
 `takewhale branch <name>` is not a shortcut. It fails, so a typo never makes a branch. Use `takewhale branch create <name>`.
 
 ## Exit codes

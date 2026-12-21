@@ -204,31 +204,85 @@ enum Commands {
     },
 }
 
+/// Index of the subcommand: the first non-flag arg after the binary name.
+/// Value-taking global flags (-C, --repository, --color, --log-format) each
+/// consume the next token too.
+fn subcommand_pos(args: &[String]) -> Option<usize> {
+    let value_flags: &[&str] = &["-C", "--repository", "--color", "--log-format"];
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if value_flags.contains(&arg) {
+            i += 2; // skip flag + value
+            continue;
+        }
+        if !arg.starts_with('-') {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// First arg after `branch` that is not a global flag (or its value).
+fn branch_first_arg(rest: &[String]) -> Option<&str> {
+    let mut it = rest.iter().map(String::as_str);
+    let mut first = None;
+    while let Some(a) = it.next() {
+        match a {
+            "-C" | "--repository" | "--color" | "--log-format" => {
+                it.next();
+            }
+            "-q" | "--quiet" | "-v" | "--verbose" | "--machine" | "--secret-stdin" => {}
+            _ => {
+                first = Some(a);
+                break;
+            }
+        }
+    }
+    first
+}
+
+/// #213: a one-line pointer for common git forms that Takewhale spells
+/// differently or does not have. Only consulted after clap has rejected the
+/// args, so a valid command never sees it.
+fn git_tip(args: &[String]) -> Option<&'static str> {
+    let pos = subcommand_pos(args)?;
+    let rest = &args[pos + 1..];
+    match args[pos].as_str() {
+        // The first arg after `branch` that is not a global flag: a git-style
+        // `-d`/`-m` there means delete/rename, a subcommand word means not git.
+        "branch" => match branch_first_arg(rest) {
+            Some("-d" | "-D" | "--delete") => {
+                Some("to delete a branch: takewhale branch delete <name> (add -D to force)")
+            }
+            Some("-m" | "-M" | "--move") => {
+                Some("to rename a branch: takewhale branch rename [<old>] <new>")
+            }
+            _ => None,
+        },
+        "rm" => Some(
+            "takewhale has no rm: delete the file, then save the removal with takewhale add <path>",
+        ),
+        "mv" => Some(
+            "takewhale has no mv: move the file, then stage both paths with takewhale add <old> <new>",
+        ),
+        "clean" => Some(
+            "takewhale has no clean: to delete new files, use takewhale restore --delete-new -- <files>",
+        ),
+        "commit" if rest.iter().any(|a| a == "--amend") => Some(
+            "commit --amend is not supported: save the fix as a new version with takewhale commit",
+        ),
+        _ => None,
+    }
+}
+
 /// Preprocess CLI arguments for git-compatibility shims:
 ///
 /// 1. `takewhale checkout|co|switch [-b] <ref>` → `takewhale branch switch [-c] <ref>`
 /// 2. `takewhale log -5` → `takewhale log -n 5`
 fn preprocess_args(args: Vec<String>) -> Vec<String> {
-    // Find the first non-flag positional arg (the subcommand), skipping the binary name.
-    // Value-taking global flags (-C, --repository, --color) each consume the next token too.
-    let subcmd_pos = {
-        let value_flags: &[&str] = &["-C", "--repository", "--color", "--log-format"];
-        let mut i = 1usize;
-        let mut found = None;
-        while i < args.len() {
-            let arg = args[i].as_str();
-            if value_flags.contains(&arg) {
-                i += 2; // skip flag + value
-                continue;
-            }
-            if !arg.starts_with('-') {
-                found = Some(i);
-                break;
-            }
-            i += 1;
-        }
-        found
-    };
+    let subcmd_pos = subcommand_pos(&args);
 
     if let Some(pos) = subcmd_pos {
         let subcmd = args[pos].as_str();
@@ -437,9 +491,23 @@ mod tracing_env_tests {
 /// envelope (the flag is read from raw args: parsing failed); `--help` and
 /// `--version` are not errors and keep clap's plain output.
 fn usage_exit(e: clap::Error, args: &[String]) -> ! {
+    // Tips read the args as typed: preprocess_args turns `branch -d` into
+    // `branch list -d`, which would hide the git form.
+    let typed: Vec<String> = std::env::args().collect();
+    let tip = e.use_stderr().then(|| git_tip(&typed)).flatten();
     if e.use_stderr() && args.iter().any(|a| a == "--machine") {
-        output::emit_err("invalid_args", e.render().to_string().trim());
+        let mut msg = e.render().to_string().trim().to_string();
+        if let Some(tip) = tip {
+            msg.push_str("\n\ntip: ");
+            msg.push_str(tip);
+        }
+        output::emit_err("invalid_args", &msg);
         std::process::exit(2);
+    }
+    if let Some(tip) = tip {
+        let _ = e.print();
+        eprintln!("\ntip: {tip}");
+        std::process::exit(e.exit_code());
     }
     e.exit()
 }
