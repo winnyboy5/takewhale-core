@@ -25,6 +25,8 @@ git-repository-url = "https://github.com/winnyboy5/takewhale-core"
 edit-url-template = "https://github.com/winnyboy5/takewhale-core/edit/main/book/{path}"
 site-url = "/takewhale-core/"
 cname = "docs.takewhale.com"
+# Easier-to-read layout (see theme/readable.css).
+additional-css = ["theme/readable.css"]
 
 [output.html.print]
 enable = true
