@@ -1,243 +1,315 @@
-# Takewhale Environment Knobs
+# Environment variables
 
-All tunables are read from environment variables at process start.
-Boolean knobs: `"1"` = on, `"0"` = off, absent = default.
+This page lists every `TAKEWHALE_*` environment variable that Takewhale reads.
+You need it when you want to tune speed or memory, debug a problem, or run
+Takewhale in a script or on a server.
 
-Lifecycle: **experimental** → **stable** (2 clean deep-test releases) → **default ON** (1 more release) → **removed** (1 more release if nobody flips it OFF).
+Most people never set any of these. The defaults are chosen to be safe.
 
-| Knob | Default | Introduced | Scope | Status | Description |
-|------|---------|-----------|-------|--------|-------------|
-| `TAKEWHALE_PULL_PIPELINE` | `1` (ON) | 0.2.6-beta | pull/clone | stable | Overlap manifest fetches and chunk downloads (B1). Cap with `TAKEWHALE_PULL_MANIFEST_CONCURRENCY`. |
-| `TAKEWHALE_PULL_MANIFEST_CONCURRENCY` | `8` | 0.2.6-beta | pull/clone | stable | Max concurrent manifest fetches when `PULL_PIPELINE=1`. Caps aggregate in-flight against `DOWNLOAD_CONCURRENCY`. |
-| `TAKEWHALE_DOWNLOAD_CONCURRENCY` | `32` / `24` | 0.2.5 | pull/clone | stable | Max concurrent chunk GET requests. **Two defaults, deliberately:** `32` on the per-chunk path (`pull.rs::pull_streaming`), `24` on the pack range-GET path (`packs.rs`). Setting the variable makes both agree; leaving it unset does not. Measured 2026-08-25 over loopback — 3.67s vs 3.57s, inside noise, and `util_pct=2%` says this path is not concurrency-limited at all. Unifying would be churn. |
-| `TAKEWHALE_CLONE_OVERLAP` | `1` (ON) | 0.3.0-rc.4 | clone | stable | Write the working tree *while* chunked media is still downloading, instead of waiting for the last byte (C4). Small blobs are already in the ODB when `pull_streaming` returns, so only chunk-backed files wait. Set `=0` for the old serial path — that is both the revert switch and the parity oracle the clone-parity test diffs against. Reported explicitly as `overlap=on\|off` on the `[bench] op=checkout` line. |
-| `TAKEWHALE_FETCH_BRANCH_CONCURRENCY` | `4` | 0.2.6-beta | fetch | stable | Max branches fetched in parallel (B3). Ref-write barrier still serialized at fs layer. |
-| `TAKEWHALE_DECOMPRESS_BLOCKING` | `1` (ON) | 0.2.6-beta | pull/clone | stable | Offload decompression to `spawn_blocking` for chunks ≥ threshold (B6). Prevents blocking async executor. |
-| `TAKEWHALE_DECOMPRESS_BLOCKING_THRESHOLD` | `262144` | 0.2.6-beta | pull/clone | stable | Byte size above which decompression is offloaded (B6). Avoids net-negative dispatch cost on tiny chunks. |
-| `TAKEWHALE_PUSH_PIPELINE` | `1` (ON) | 0.2.6-beta | push | stable | Cross-object push pipeline (B2). Combine with `PUSH_OBJECT_CONCURRENCY`. Set `=0` to revert. Parity matrix 2/2 on MinIO/AWS/Azure. |
-| `TAKEWHALE_PUSH_OBJECT_CONCURRENCY` | `8` | 0.2.6-beta | push | stable | Max concurrent object uploads when `PUSH_PIPELINE=1` (B2). Pool-blowout risk at `UPLOAD_CONCURRENCY=32`. |
-| `TAKEWHALE_UPLOAD_CONCURRENCY` | `32` | 0.2.5 | push | stable | Max concurrent chunk PUT requests. |
-| `TAKEWHALE_STREAM_CHUNK_TO_DISK` | `1` (ON) | 0.2.6-beta | pull/clone | stable | Stream chunk body directly to ODB file instead of buffering in RAM (B4). Set `=0` to revert. Windows stress + MinIO/AWS/Azure 148/148 PASS. |
-| `TAKEWHALE_STORAGE_STREAMING` | `1` (ON) | 0.2.6-beta | pull/clone/server | stable | Use streaming GET on S3/MinIO instead of `Vec<u8>` round-trip (B7). Set `=0` to revert. AWS clone 15.8% faster (159.8s→134.5s). **Correction (0.3.0-rc.4):** between B7 and C2 this knob was DEAD on the server — `get_streaming` was implemented and overridden, but no request-serving code called it, so the server buffered every whole chunk in RAM regardless of the setting. C2 wired it into `download_chunk`, which is what makes the knob load-bearing. A streamed chunk response carries no `Content-Length` (chunked transfer-encoding); the client reads it with `resp.bytes()`, which handles that. **Backends that actually stream:** S3, MinIO, Azure, and B2/Spaces (delegated as part of C2 — before that the wrapper inherited the buffering default and cancelled the fix for those providers); the `namespaced` layout-v2 wrapper delegates and so preserves it. **Local and GCS use the buffering default** (GCS implements only `get_streaming_range`), so a local-backend server shows no memory change — do not use one to test this knob. |
-| `TAKEWHALE_HTTP_POOL_MAX` | `64` | 0.2.6-beta | all | stable | Max idle HTTP connections per host (B8). Single source of truth; previously inconsistent across 108/1386/2122. |
-| `TAKEWHALE_STAGED_UPLOAD` | `1` (ON) | 0.2.5 | push | stable | Use multipart upload (MPU) for chunks ≥ `MPU_THRESHOLD_BYTES` on S3/MinIO. Set `=0` to force single-PUT uploads. **Correction (0.3.0-rc.4 audit):** code default is ON (`!= "0"`); in-code comments still say "active when `=1`" — comment is stale, behavior is ground truth. |
-| `TAKEWHALE_STAT_CACHE` | `1` (ON) | 0.7.0-rc.1 | status | stable | `status` skips re-hashing files whose size, modification time and file identity match `.takewhale/stat-cache`. Set `=0` to re-hash every tracked file on each run. Known limit: on Windows an in-place rewrite that keeps both size and modification time is not seen while the cache is on. |
-| `TAKEWHALE_MPU_THRESHOLD_BYTES` | `16777216` (16 MiB) | 0.2.5 | push | stable | Minimum chunk size (bytes) to use multipart upload. Below this threshold uses single PUT. |
-| `TAKEWHALE_AWS_POOL_IDLE_SECS` | `90` | 0.2.5 | push/pull | stable | Pool idle timeout in seconds for AWS SDK HTTP connections. |
-| `TAKEWHALE_AWS_POOL_WARM` | `16` (ON) | 0.2.5 | startup | experimental | Pre-warm the shared HTTP pool at backend startup so the first MPU burst finds warm TCP sessions. Fire-and-forget; failures are harmless. `0` disables. |
-| `TAKEWHALE_AWS_CONNECT_TIMEOUT_SECS` | `10` | 0.2.5 | all | stable | TCP connect timeout for AWS SDK calls. |
-| `TAKEWHALE_AWS_MAX_ATTEMPTS` | `5` | 0.2.5 | all | stable | Max retry attempts for AWS SDK calls (exponential backoff). |
-| `TAKEWHALE_MINIO_MPU_CONCURRENCY` | `16` | 0.2.5 | push | stable | Semaphore capacity for concurrent MinIO MPU operations. |
-| `TAKEWHALE_BENCH` | `0` (OFF) | 0.2.6-beta | all | stable | Emit `[bench]` lines to stderr with schema_version=2 (A9/B9). Capture with `2>file.tsv`; compare with `diff_bench.ps1` (`dev-tests/deep-tests/diff_bench.ps1` — gitignored, local-only, not in a fresh clone). |
-| `TAKEWHALE_CDC_SEED` | repo config `cdc_seed` (`0` for legacy repos) | 0.2.8-beta | add/chunking | stable | Seeds CDC chunk boundaries per-repo. `0` forces legacy unseeded boundaries. |
-| `TAKEWHALE_CODEC_DETECT` | `1` (ON) | 0.2.8-beta | add/chunking | stable | Detects chunk codec for compression routing. `0` forces all chunks to `CodecHint::Unknown` (pre-detection behavior). |
-| `TAKEWHALE_PHASH` | `1` (ON) | 0.2.8-beta | add | stable | Computes perceptual image hashes for delta candidacy. `0` disables hashing, `phash.idx`, and image delta. |
-| `TAKEWHALE_REPO_NAMESPACE` | repo config `repo_namespace` (else sanitized repo-dir basename) | 0.2.8-beta | all | stable | Per-repo namespace prefix for object-store layout v2. No "off" value — always resolves to a namespace. |
-| `TAKEWHALE_TOKEN` | none | 0.2.8-beta | all | stable | Bearer token for client auth (`Authorization` header). Absent ⇒ no header sent. **Highest** precedence tier: env beats per-remote config, which beats the OS keychain (repo.rs `resolve_credentials_tiered`). Since 0.8.0-rc.1 a credential taken from this variable (or `TAKEWHALE_API_KEY`) is never copied into the keychain, so a script or CI job cannot overwrite your own saved sign-in. |
-| `TAKEWHALE_API_KEY` | none | 0.2.8-beta | all | stable | API key for client auth (`X-Api-Key` header). Absent ⇒ no header sent. Mutually exclusive with `TAKEWHALE_TOKEN` (token wins if both set). |
-| `TAKEWHALE_CHECKOUT_PARALLELISM` | `num_cpus` capped at 8 | 0.2.8-beta | checkout | stable | Worker threads for parallel checkout. Set to `1` for the old fully-sequential per-file loop. |
-| `TAKEWHALE_BITMAP` | `1` (ON) | 0.2.8-beta | push/pull | stable | Roaring-bitmap reachability index for `gc`/pack negotiation. `0`/`false`/`off` disables generation and consumption (falls back to BFS walk). |
-| `TAKEWHALE_SIGN` | `0` (OFF) | 0.2.8-beta | tag | experimental | Sign tags with SSH/ed25519 (`tag -a`). Opt-in — off leaves `Tag.signature` `None` and `tag verify` reports "unsigned". |
-| `TAKEWHALE_SIGN_KEY` | `~/.ssh/id_ed25519` | 0.2.8-beta | tag | stable | SSH key path used for both signing and self-verification. |
-| `TAKEWHALE_REFLOG_MAX` | `1000` | 0.2.8-beta | reflog | stable | Max reflog entries retained per ref. No "unlimited" value — set a large number instead. |
+## How a value is chosen
 
-## Add / Chunking / Delta
+Some settings can come from more than one place. The picture shows the order.
+The first place that has a value wins.
 
-| Knob | Default | Introduced | Scope | Status | Description |
-|------|---------|-----------|-------|--------|-------------|
-| `TAKEWHALE_ADD_MAX_INFLIGHT_BYTES` | `536870912` (512 MiB) | 0.3.0-rc.4 | add | stable | Global in-flight byte budget for parallel file processing during `add`. |
-| `TAKEWHALE_HASH_PARALLEL` | `1` (ON) | 0.3.0-rc.4 | add | stable | Parallel mmap-based hashing for files ≥ the streaming threshold (5 MiB). `0` forces sequential hashing. |
-| `TAKEWHALE_ADD_COMPRESS_BLOCKING` | `1` (ON) | 0.3.0-rc.4 | add/chunking | stable | Offload add-time chunk compression to `spawn_blocking` for chunks ≥ threshold. `0` reverts to inline compression. |
-| `TAKEWHALE_ADD_COMPRESS_BLOCKING_THRESHOLD` | `262144` (256 KiB) | 0.3.0-rc.4 | add/chunking | stable | Byte size above which add-time compression is offloaded to `spawn_blocking`. |
-| `TAKEWHALE_ADD_INFLIGHT_MB` | `128` | 0.5.0-rc.1 | add/chunking | stable | Byte budget (MiB) for chunk data in flight between the chunk producer and the write workers of ONE file; slow storage backpressures the producer instead of growing RSS. Distinct from `TAKEWHALE_ADD_MAX_INFLIGHT_BYTES` (across files). |
-| `TAKEWHALE_ADD_COMPRESS_CONCURRENCY` | CPU cores, clamped 2–16 | 0.5.0-rc.1 | add/chunking | stable | Process-wide cap on concurrent large-chunk compressions during `add`, shared by every file's workers. Without it each file ran its own pool, and one `add` of five WAV versions held ~80 zstd level-19 contexts at once (5.4–7.1 GB peak for 214 MB of input). |
-| `TAKEWHALE_CHUNK_FBX` | unset/`0` (OFF) | 0.3.0-rc.4 | add/chunking | experimental | Opt-in structure-aware FBX chunking walker. Measured net-negative vs. generic CDC on real files ([[project_smart_media_execution_2026_07_07]]) — set `=1` to opt in. |
-| `TAKEWHALE_CHUNK_BLEND` | `1` (ON) | 0.3.0-rc.4 | add/chunking | stable | Structure-aware Blender `.blend` chunking walker. `0` disables (falls back to generic CDC). |
-| `TAKEWHALE_CHUNK_STL` | `1` (ON) | 0.3.0-rc.4 | add/chunking | stable | Structure-aware STL chunking walker. `0` disables. |
-| `TAKEWHALE_CHUNK_PLY` | `1` (ON) | 0.3.0-rc.4 | add/chunking | stable | Structure-aware PLY chunking walker. `0` disables. |
-| `TAKEWHALE_AUDIO_TIER` | `1` (ON) | 0.3.0-rc.4 | add/chunking | stable | Audio-format chunk tier. `0` disables (falls back to generic CDC). |
-| `TAKEWHALE_CONTAINER_CHUNK_CAP_MB` | `100` | 0.3.0-rc.4 | add/chunking | stable | Byte-size ceiling (MiB) above which container-format chunking (mmap walker) is skipped in favor of plain `StreamCDC`, to bound peak heap use. `0` disables the cap. Does not apply to MP4/MOV/M4V/M4A/3GP. |
-| `TAKEWHALE_VIDEO_CHUNKER` | frame-aligned | 0.5.0-rc.1 | add/chunking | stable | Chunker for MP4/MOV/M4V/M4A/3GP. Default is the streaming frame-aligned chunker at any file size; `cdc` (or `0`) restores plain content-defined chunking. |
-| `TAKEWHALE_STREAM_CUTS` | `1` (ON) | 0.6.0-rc.1 | add/chunking | stable | Stream-boundary chunk cuts for PDF/Illustrator (PDF `stream`/`endstream`) and Figma/Sketch/XD/IDML (ZIP entries); FastCDC inside each segment, segments under 64 KiB merged up to 256 KiB. `0` restores the previous chunking. Real repo: Figma chain -19%, 30 MB PDF -4%, others unchanged. Declines without the format magic or above `TAKEWHALE_CONTAINER_CHUNK_CAP_MB`. |
-| `TAKEWHALE_TENSOR_DELTA` | unset/`0` (OFF) | 0.6.0-rc.1 | add/delta | experimental | `1` stores `.safetensors` versions as XOR byte-plane (XP) deltas against the previous version's chunk at the same offset (header chunk + fixed 1 MiB data chunks), falling back to the dictionary delta and then a full chunk. Real repo: -12% to -49% stored, add 4-10x faster, peak add memory ~35% lower. Off by default: checkout of the newest version costs up to ~1 s more on deep chains. Binaries older than 0.6.0-rc.1 cannot read XP deltas. |
-| `TAKEWHALE_SIMILARITY_SEED_MAX_CHUNKS` | `256` | 0.3.0-rc.4 | add/delta | stable | Max chunks scanned when seeding delta-candidate similarity search. |
-| `TAKEWHALE_PHASH_MAX_MB` | `64` | 0.3.0-rc.4 | add | stable | Max image size (MiB) perceptual-hashed for delta candidacy; larger images skip pHash. |
-| `TAKEWHALE_MEDIA_META` | `1` (ON) | 0.3.0-rc.4 | status | stable | Show `media: ...` summary lines in `status` for recognized media files. `0` disables. |
-| `TAKEWHALE_CHUNK_CACHE_BYTES` | `134217728` (128 MiB) | 0.3.0-rc.4 | odb | stable | Delta-base cache used by `add`: chunks kept decompressed so a similar chunk can be delta-encoded against them. Its real job is reachability: a base still in flight within the same `add` is not in storage yet, so a miss silently stores the chunk in full. With it off, one `add` of 12 similar files stored 29% more (10 deltas lost) — correctness is never affected, storage savings are. Sized to `TAKEWHALE_ADD_INFLIGHT_MB` by default; lowering it below that trades savings on multi-file adds for memory. |
-| `TAKEWHALE_CHECKOUT_READAHEAD_BYTES` | `16777216` (16 MiB) | 0.4.0-rc.1 | checkout/odb | stable | Per-file read-ahead budget during checkout, in bytes. Turned into a concurrent-read count for each file, so the worst case across 8 concurrent files is ~128 MB -- the same ceiling the pre-pipelining code had. `0` and unparseable values fall back to the default. |
-| `TAKEWHALE_CHUNK_WRITE_CONCURRENCY` | `num_cpus` (clamped 2–16 at the call site) | 0.3.0-rc.4 | add/odb | stable | Worker threads for parallel chunk writes during `add`. There is no repo-config equivalent — `[performance] chunk_write_concurrency` was removed from `schema.rs` in v0.4.0 as a dead TOML key; this env var is the only way to set it. |
-| `TAKEWHALE_DELTA_LEVEL` | `19` | 0.3.0-rc.4 | add/commit | stable | zstd dictionary compression level for delta encoding. Valid `1`-`22`; anything outside that range is rejected with a warning and the default used. |
-| `TAKEWHALE_ODB_CACHE_MB` | `512` | 0.3.0-rc.4 | all | stable | Object-database in-memory cache size, in MiB. Unparseable values fall back to the default rather than to zero. |
-| `TAKEWHALE_S3_ATTEST` | unset (on for `*.amazonaws.com`, off elsewhere) | 0.4.0-rc.1 | storage/s3 | stable | Escape hatch for provider upload attestation on the S3-compatible driver. `off`/`0`/`false` forces it off; `on`/`1` forces CRC64NVME on a non-AWS endpoint that supports it; `crc32c` selects that algorithm. NOT tuning: with attestation off the post-push read-back stays, so correctness is unchanged either way. |
-| `TAKEWHALE_S3_ACCESS_KEY_ID` | unset | 0.8.0-rc.1 | server/storage/s3 | stable | Server S3 access key for served repositories and the default storage. Wins over `access_key_id` in the repo config. Missing from both places is an error that names both options. |
-| `TAKEWHALE_S3_SECRET_ACCESS_KEY` | unset | 0.8.0-rc.1 | server/storage/s3 | stable | Server S3 secret key. Wins over `secret_access_key` in the repo config, independently of the access key. Missing from both places is an error that names both options. |
+```mermaid
+flowchart LR
+    F["Command flag"] --> E["Environment variable"]
+    E --> C["Config file"]
+    C --> D["Built-in default"]
+```
 
-## Cloud Packs (Track F)
+- Most variables on this page have no flag and no config key. For them, the
+  variable wins, and the default is used when it is not set.
+- Where a flag or config key also exists, the row says so.
 
-| Knob | Default | Introduced | Scope | Status | Description |
-|------|---------|-----------|-------|--------|-------------|
-| `TAKEWHALE_CLOUD_PACKS` | `1` (ON) | 0.3.0-rc.4 | push/pull | stable | Use cloud-pack bundling for push/pull instead of per-chunk transfer. `0` reverts to per-chunk. |
-| `TAKEWHALE_PACK_BYTES` | `67108864` (64 MiB) | 0.3.0-rc.4 | packs | stable | Byte-size cap per cloud pack (client pack builder and server-side chunk repacking). |
-| `TAKEWHALE_PACK_CHUNKS` | `1024` | 0.3.0-rc.4 | packs | stable | Chunk-count cap per cloud pack. |
-| `TAKEWHALE_PACK_BUILDER_CONCURRENCY` | `2` | 0.3.0-rc.4 | packs | stable | Concurrent pack-build workers in the streaming pack writer. |
-| `TAKEWHALE_PACK_WORKERS` | `8` | 0.3.0-rc.4 | packs/server | stable | Concurrent ODB writes while unpacking an incoming push pack on the server. Priority: env > repo config `[performance] pack_workers` > default. |
-| `TAKEWHALE_PACK_UPLOAD_CONCURRENCY` | `8` | 0.3.0-rc.4 | packs | stable | Concurrent pack uploads from the client pack builder. |
-| `TAKEWHALE_PACK_PROXY_BATCH` | `1` (ON) | 0.3.0-rc.4 | packs | stable | Batch small chunk fetches through the server proxy instead of per-chunk presigned GETs. `0` disables. |
-| `TAKEWHALE_PACK_RANGE_COALESCE_MAX_GAP` | `1048576` (1 MiB) | 0.3.0-rc.4 | packs | stable | Max byte gap between chunk ranges to coalesce into one ranged pack GET. |
-| `TAKEWHALE_PACK_RANGE_COALESCE_MAX_BYTES` | `8388608` (8 MiB) | 0.3.0-rc.4 | packs | stable | Max coalesced-range size for a single ranged pack GET. |
-| `TAKEWHALE_REPACK_CHUNKS` | `1` (ON) | 0.3.0-rc.4 | gc | stable | Whether `gc --repack` bundles loose chunks into cloud packs. `0` restores per-chunk-object repacking. |
-| `TAKEWHALE_PACK_VERIFY_CONCURRENCY` | `16` | 0.3.0-rc.3 | packs/server | stable | Range-read concurrency for background content-verification INSIDE one pack (`pack_entries_failing_content_verification`, `handlers/repo.rs`). Since 0.5.0-rc.1 each read covers a span of adjacent entries (capped by `TAKEWHALE_PACK_VERIFY_SPAN_BYTES`), so this bounds concurrent spans, not entries. Any positive integer; unset/unparseable/`0` falls back to `16`. Distinct axis from `TAKEWHALE_PACK_VERIFY_PACK_CONCURRENCY` below — until 2026-08-20 one name drove both, at two different defaults; setting this one now only logs a warning pointing at the other if the pack-level axis is what you meant to change. |
-| `TAKEWHALE_PACK_VERIFY_SPAN_BYTES` | `16777216` (16 MiB) | 0.5.0-rc.1 | packs/server | stable | Max bytes one ranged GET covers during background pack content-verification (`pack_entries_failing_content_verification`, `handlers/repo.rs`). Exactly-adjacent pack entries are verified from ONE streamed range GET instead of one GET each (a ~64 MiB pack was ~26 requests); every entry is still decoded and BLAKE3-hashed individually. Bounds how many entries a transport failure can leave unverified (they stay unreadable, never corrupt). Any positive integer; unset/unparseable/`0` falls back to 16 MiB. |
-| `TAKEWHALE_PACK_VERIFY_PACK_CONCURRENCY` | `1` | 0.3.0-rc.3 | packs/server | stable | How many packs verify concurrently, global (not per-repo) semaphore (`pack_verify_semaphore` in `handlers/repo.rs`). Any positive integer; unset/unparseable/`0` falls back to `1`. Deliberately serialised: raising it to `16` measured **4.5x worse** per-pack verification (mean 12.7s→56.6s over a 512 MB GCS payload) by thrashing the shared WAN link — more permits is the intuitive fix for a clone blocked on verification and it is the wrong one. |
-| `TAKEWHALE_PACK_VERIFY_BUDGET_SECS` | `300` | 0.3.0-rc.3 | packs/server | stable | Wall-clock ceiling for ONE attempt at verifying ONE pack (`pack_verify_budget` in `handlers/repo.rs`). Any positive integer (seconds); unset/unparseable/`0` falls back to `300`. Sized from measurement: healthy GCS per-pack verification on this link class ran mean 12.7s/worst 35.5s over 512 MB, worst-in-a-healthy-run 103s over 2 GB; the pathological case that motivated this was 2628s. Exceeding it is not an error — the pack is simply left unverified for a later attempt, same outcome as the pre-existing "unreadable after retries" path. |
-| `TAKEWHALE_PACK_ATTEST_SKIP_READBACK` | `1` (ON) | 0.4.0 | packs/server | stable | Whether a pack the PROVIDER attested may skip the post-push read-back (`handlers/repo.rs`). `0` forces the read-back even for an attested pack, restoring pre-attestation behaviour exactly. Attestation means the backend validated a checksum of the assembled object at upload (S3 full-object CRC64NVME; GCS crc32c compared against the client's folded value), so re-reading the pack to confirm storage integrity is redundant. On a 16 GB push that read-back was 10.03 GB pulled back out of the bucket. Only a POSITIVE answer from the provider skips it: an unknown backend, a missing digest, a HEAD error or a permission gap all read as "not attested" and the read-back runs. This does NOT govern whether a pack's contents match its manifest -- that is enforced on the read path (`slice_verifies`, `put_compressed_chunk`) and is unaffected by this knob. |
-| `TAKEWHALE_PACK_SCRUB_INTERVAL_SECS` | `300` | 0.4.0 | packs/server | experimental | Seconds between background content-scrub ticks; each tick verifies at most ONE provider-attested pack against its manifest (`main.rs`, `scrub_one_attested_pack`). `0` disables it. It costs bucket egress -- ~10 GB for a 16 GB repository -- but that is not an ADDED cost: before 0.4.0 the server read every pushed pack back at push time, the same bytes. The scrub relocates that read off the push's critical path rather than introducing it, which is why it is on by default: turning it off makes 0.4.0 verify LESS than 0.3 did, since an attested pack nobody reads would then never be content-checked. The scrub skips a tick while the data plane is busy or another pack verification holds the verify permit, so it yields to live transfers rather than competing with them. **Costs bucket egress**: scrubbing a 16 GB repository reads ~10 GB back out of the bucket once. Measured at a 20s interval over 217 packs it added no measurable push time (+2.9%, inside the control arm's own spread) and ~0 MB peak RSS -- so the reason it is off is egress, not throughput. **When to disable:** the read path catches a bad pack the moment anyone reads it, so the scrub buys EARLIER detection, not detection. If your repositories are read often and you would rather not pay the egress, `0` is a legitimate trade. Keep it on where the bucket is the only copy and reads are rare -- archival repositories, cold media -- because corruption found while a local source still exists is re-pushable, while the same corruption found years later at first read is data loss. |
-| `TAKEWHALE_PACK_RANGE_GET_RETRY_BUDGET_SECS` | `120` | 0.4.0-rc.1 | packs/clone | stable | Wall-clock budget for retrying ONE ranged pack GET through transport errors, non-206 statuses and short bodies (`pack_range_get_retry_budget`, `client/packs.rs`). Elapsed-time, not an attempt count, and measured from the first attempt so a slow failing attempt spends its own time -- the same shape as `TAKEWHALE_RETRY_BUDGET_SECS`. Permanent outcomes (404, 403) bail immediately: falling back to per-chunk is correct for a genuinely absent or forbidden object. An expired signature also bails, because this path holds no server handle to re-presign with; the per-chunk fallback re-presigns naturally. Exhausting the budget now costs only THAT pack its fast path -- until 0.4.0 a single pack's failure dropped the whole clone to per-chunk. |
+## Set a variable
 
-## Transfer / Server-side Concurrency
+You set a variable for one command, or for a whole shell session.
 
-| Knob | Default | Introduced | Scope | Status | Description |
-|------|---------|-----------|-------|--------|-------------|
-| `TAKEWHALE_BATCH_GET_CONCURRENCY` | `4` | 0.3.0-rc.4 | server | stable | Server-side semaphore capacity for batched chunk GET requests. |
-| `TAKEWHALE_DISABLE_BATCH_GET` | `0` (OFF) | 0.3.0-rc.4 | server | stable | `1` disables the batch-GET endpoint (returns 404), forcing per-chunk fallback. |
-| `TAKEWHALE_BFS_PARALLELISM` | `16` | 0.3.0-rc.4 | server | stable | Level-by-level parallel BFS width for reachability walks (`/browse`, negotiation fallback). |
-| `TAKEWHALE_PRESIGN_BATCH` | `512` | 0.3.0-rc.4 | push/pull | stable | Chunk IDs per batch when requesting presigned URLs. |
-| `TAKEWHALE_PRESIGN_CONCURRENCY` | `64` | 0.3.0-rc.4 | server | stable | Concurrent presigned-URL generation calls to the storage backend. |
-| `TAKEWHALE_404_FALLBACK_DELAY_MS` | `500` | 0.3.0-rc.4 | protocol | stable | Delay before falling back to the proxy path after a presigned-URL 404. |
-| `TAKEWHALE_REPAIR_EVICT_PACK_ENTRIES` | `1` (ON) | 0.3.0-rc.4 | server | stable | During `push --repair`, evict stale pack-index entries for repaired objects. `0` disables. |
-| `TAKEWHALE_RANGE_PARALLEL` | `4` | 0.3.0-rc.4 | pull | stable | Parallel ranged-GET fan-out for large single-chunk downloads. |
-| `TAKEWHALE_RANGE_PARALLEL_THRESHOLD` | `4194304` (4 MiB) | 0.3.0-rc.4 | pull | stable | Chunk size above which `RANGE_PARALLEL` fan-out kicks in. |
-| `TAKEWHALE_DOWNLOAD_DIRECT_DISABLE` | `0` (OFF) | 0.3.0-rc.4 | pull | stable | `1` disables direct presigned-URL downloads, forcing all chunk GETs through the server proxy. |
-| `TAKEWHALE_PUSH_DEADLINE_SECS` | `3600` | 0.3.0-rc.4 | push | stable | Overall wall-clock deadline for a single push operation. |
-| `TAKEWHALE_PULL_DEADLINE_SECS` | `3600` | 0.3.0-rc.4 | pull/fetch/clone | stable | Absolute wall-clock deadline for a download, applied per phase so the error names the phase that ran out. How you fail fast against a dead backend. `0` or unparseable falls back to the default. |
-| `TAKEWHALE_GCS_DISABLE_MPU` | unset | 0.4.0-rc.1 | push, GCS | stable | Set to anything to make the GCS backend decline presigned multipart, sending every pack as a single all-or-nothing PUT instead. That is what GCS did before 0.4.0-rc.1, and it costs both retry granularity (a failure at 63 of 64 MiB re-sends all 64) and memory — measured 1,075.7 MB peak client working set on a 10.03 GB push against 288.9 MB with multipart on. An escape hatch for a bucket or emulator whose XML API misbehaves, not a tuning knob. `TAKEWHALE_GCS_DISABLE_PRESIGN` also disables it, since multipart is built on the same signer. |
-| `TAKEWHALE_AZURE_DISABLE_MPU` | unset | 0.4.0-rc.1 | push, Azure | stable | Set to anything to make the Azure backend decline its block-blob staged upload (Put Block / Put Block List), falling back to a single PUT per pack. Same trade as the GCS knob: measured 1,075.2 MB peak client working set with it disabled against 293.0 MB with it on, plus all-or-nothing retries. An escape hatch, not a tuning knob. |
-| `TAKEWHALE_CHUNK_OPEN_RETRIES` | `2` | 0.4.0-rc.1 | server, chunk serving | stable | How many times the SERVER re-opens a chunk whose read fails transiently, before answering 503. `get_streaming` resolves as soon as a backend hands back a stream handle — no byte has been read — so an upstream read that dies at offset 0 used to reach the client as a *truncated 200* it had to diagnose from broken chunked framing. `open_chunk_stream` now proves a byte is readable before committing to a status, and retries the open itself. Deliberately SMALL (2 retries, 250ms then 500ms): this path runs when the server is already degraded, and a generous loop ties up connections exactly when they are scarcest — the client supplies the patience via `TAKEWHALE_CHUNK_GET_SEND_RETRIES`. It also makes the client’s small 503 budget honest: that budget assumes "the server already exhausted its own storage retries", which was false before this knob existed, because no backend’s `get_streaming` retried anything. Not-found is never retried and never becomes 503 — it routes to the pack-index and chunk-delta fallbacks. |
-| `TAKEWHALE_CHUNK_GET_SEND_RETRIES` | `8` | 0.3.0-rc.5 | pull/clone | stable | Max retries for a chunk GET whose **request never completed** — connection refused, reset, or reused after the peer closed it. Deliberately separate from, and larger than, the 3 retries a 5xx gets: a 503 means the server already exhausted its own storage retries, so asking again mostly delays a real error, whereas a transport failure means nothing was ever established and is usually brief. Measured (ga47): an aws clone died to 65 `send()` failures over loopback against an *idle* server, 12 of them exhausting the old shared budget of 3 — under 7s of patience against a condition lasting minutes, while recovery was demonstrably available. The exponential floor is capped at 8s, so 8 retries is ~40s per chunk, well inside `TAKEWHALE_PULL_DEADLINE_SECS`. Lower it only to make a clone fail faster against a genuinely dead peer. |
-| `TAKEWHALE_RATE_LIMIT_RETRIES` | `10` | 0.3.0-rc.4 | push/control-plane | stable | Max HTTP 429 retries for a single control-plane request. Honours the server's `Retry-After` header when present, otherwise backs off exponentially. Relevant when a large push (one control-plane request per chunk) outruns a server-side rate limiter. |
-| `TAKEWHALE_RATE_LIMIT_MAX_WAIT_SECS` | `60` | 0.3.0-rc.4 | push/clone/control-plane | stable | Hard ceiling on a single 429 backoff, however large the server's `Retry-After` is. Without it the honoured value was unbounded: a `Retry-After: 900` measured 965,668ms for one attempt and 13.08 hours across the retry budget, during which the client sits idle and silent while the server stays healthy — indistinguishable from a hang. Raise it only if a legitimate backend genuinely needs longer than a minute between retries. |
-| `TAKEWHALE_SHORT_REQUEST_ATTEMPTS` | `6` | 0.3.0-rc.5 | push/clone/control-plane | stable | How many bounded, fresh-connection attempts a short control-plane request gets before falling through to the final unbounded one. **Was 2; raised after ga49 measured 2 as too few.** A push failed after 720.1s with `Failed to send GET /info/refs: operation timed out` — the stall outlived both bounded attempts, and the unbounded fallback then inherited a third stalled connection and rode it to the 300s `TAKEWHALE_CONTROL_READ_TIMEOUT_SECS` (30+30+300 = 360s per request, twice = 720s). Server-side counters showed `accepted` climbing while `routed` stayed frozen: connections accepted, no request ever reaching the router. Six attempts give a stall ~3 minutes of fresh-connection chances instead of ~1. Worst case for a request that fails anyway grows 360s → 480s. Mitigation, not a cure — the underlying stall is still unexplained. `0` is clamped to `1`. |
-| `TAKEWHALE_CONTROL_READ_TIMEOUT_SECS` | `300` | 0.3.0-rc.4 | push/clone/control-plane | stable | Max seconds with NO bytes received on a control-plane request before it fails. This is a READ (inter-byte) timeout, not a total request timeout - a slow but progressing transfer resets it on every byte, so it does not reintroduce the total-`.timeout()` regression that broke healthy slow Azure/S3 uploads. Catches what `tcp_keepalive` cannot: a peer that is ALIVE but has stopped ANSWERING. Set `0` to disable and restore the old unbounded behaviour. |
-| `TAKEWHALE_SHORT_REQUEST_DEADLINE_SECS` | `30` | 0.3.0-rc.4 | push/clone/control-plane | stable | Seconds a SHORT control-plane request (no body, tiny response — e.g. `GET /info/refs`) gets to produce response headers before that attempt is abandoned and retried. `TAKEWHALE_SHORT_REQUEST_ATTEMPTS` bounded attempts, then a final UNBOUNDED one, so a genuinely slow server is never newly broken by this — it is still covered by `TAKEWHALE_CONTROL_READ_TIMEOUT_SECS`. Bounds the stall in which a connection is accepted and then answered by nobody; it does not explain that stall. `0` disables the bound entirely. |
-| `TAKEWHALE_RETRY_BUDGET_SECS` | `120` | 0.9.0 (renamed from `TAKEWHALE_PACK_PUT_RETRY_BUDGET_SECS`, no fallback) | push/cloud-packs | stable | Wall-clock budget for retrying ONE presigned pack PUT or idempotent control request through transport and transient-status failures. Replaces a 5-attempt bound whose equal-jitter backoff summed to 1.9-3.75s -- i.e. a pack upload could survive under four seconds of link trouble. 20260901-ga38 exhausted it five times, with the gcs arm dropping to 97 per-chunk proxy PUTs. An outage is measured in seconds-to-minutes, so the bound that matters is wall-clock, not a count; backoff now grows to a 30s ceiling instead of ~2s. Safe to retry at length: the PUT targets a content-addressed key with the same bytes, so re-sending is idempotent, and a healthy link never reaches the retry path. `0` restores the old 5-attempt behaviour. |
-| `TAKEWHALE_CONNECT_TIMEOUT_SECS` | `10` | 0.3.0-rc.4 | push/pull/clone/control-plane | stable | TCP+TLS connect timeout for BOTH protocol clients (control plane and the presigned data plane). Neither set one before, so a connect to a black-holed peer fell back to the OS default -- ~21s of SYN retries on Windows. `minio.rs` already carries the measured version of this bug for the AWS SDK path ("a stalled TCP can cost ~30 s/attempt x default-3 retries = ~90 s/op ... compounded to the 10-15 min outages we saw"); the fix was never applied to the reqwest clients. This is what makes a retry BUDGET effective: an unbounded connect turns ~20 fast attempts into ~5 slow ones. 10s rather than MinIO's 5s because this path includes cross-region TLS handshakes. Bounds the CONNECT only -- a slow but progressing transfer is governed by the read timeouts. `0` restores the OS default. |
-| `TAKEWHALE_LOG` | unset | 0.3.0-rc.4 | cli/diagnostics | stable | Tracing filter for the CLI (e.g. `debug`, or `takewhale_protocol=debug`). Unset means SILENT - default output is unchanged, which matters because the QA harness parses this CLI's stdout. Logs go to stderr. Takes precedence over `RUST_LOG` so Takewhale diagnostics can be enabled without inheriting another tool's setting. Use this first when a client hangs: without it the CLI cannot say what it is waiting on. |
-| `TAKEWHALE_LOG_FORMAT` | `full` (server), `pretty` (CLI) | 0.4.0-rc.1 | cli+server/diagnostics | stable | Log OUTPUT FORMAT, distinct from the filter above: `full`, `pretty`, `compact`, `json`. Overrides `log_format` in `takewhale-server.toml`; the CLI's `--log-format` flag wins over it. An unrecognised value is a hard error, not a silent fallback to the default, because a script that asked for `json` and quietly got `pretty` produces a log nothing can parse. The server default is `full` -- tracing's own single-line format, which is what it emitted before `takewhale-observability` was wired in -- and NOT `pretty`, which is the multi-line renderer; that distinction is load-bearing because the QA harness parses the server log. |
-| `TAKEWHALE_PUSH_CHUNK_CONCURRENCY` | computed (`64 / PUSH_OBJECT_CONCURRENCY`, min 4) | 0.3.0-rc.4 | push | stable | Per-object chunk upload concurrency when `PUSH_PIPELINE=1`; targets ~64 total in-flight PUTs. |
-| `TAKEWHALE_FETCH_DOWNLOAD_CONCURRENCY` | computed (`DOWNLOAD_CONCURRENCY` split across branches, floor per branch) | 0.3.0-rc.4 | fetch | stable | Per-branch chunk download concurrency when fetching multiple branches in parallel (`fetch --all`). Overrides the computed default. |
-| `TAKEWHALE_STRONG_VERIFY` | `0` (OFF) | 0.3.0-rc.4 | push | stable | `1` runs a full BLAKE3 re-hash verification of pushed chunks after transfer. `push --repair` always runs it regardless of this knob. |
-| `TAKEWHALE_DATA_READ_TIMEOUT_SECS` | `300` | 0.3.0-rc.4 | push/pull/clone | stable | Data-plane INTER-BYTE timeout, not a total-request cap: a slow but progressing transfer resets it on every byte. Catches a peer that holds the connection open and goes silent, which `tcp_keepalive` cannot. `0` disables it. |
-| `TAKEWHALE_UPLOAD_VERIFY_CONCURRENCY` | `32` | 0.3.0-rc.4 | server | stable | Max concurrent chunk read-back verifications when `verify_content_on_complete` is on. |
+```bash
+# One command only
+TAKEWHALE_LOG=debug takewhale status
 
-## Storage Backends
+# The whole session
+export TAKEWHALE_UPLOAD_CONCURRENCY=16
+takewhale push
+```
 
-| Knob | Default | Introduced | Scope | Status | Description |
-|------|---------|-----------|-------|--------|-------------|
-| `TAKEWHALE_AZURE_PUT_BLOCK_CONCURRENCY` | `8` | 0.3.0-rc.4 | storage/azure | stable | Concurrent block uploads per blob for Azure `put_block`. |
-| `TAKEWHALE_GCS_UPLOAD_CONCURRENCY` | `4` | 0.3.0-rc.4 | storage/gcs | stable | Upload semaphore capacity for the GCS proxy-path uploader (bounds TCP fan-out; see [[project_gcs_concurrent_upload_fix]]). |
-| `TAKEWHALE_GCS_DISABLE_PRESIGN` | unset (presigned URLs required) | 0.3.0-rc.4 | storage/gcs | stable | Any value forces all GCS transfers through the server proxy, skipping presigned URLs. Since 0.4.0 it is also the **only** way to run the proxy path: ADC that cannot sign V4 URLs (workload-identity federation, or a default service account without `iam.serviceAccounts.signBlob`) now fails backend construction with an actionable error instead of downgrading to the proxy behind one `warn` line. The proxy costs ~26x the requests — 4,073 against 155 packs on a 16 GB repo — so it has to be chosen, not inherited. |
-| `TAKEWHALE_MPU_PART_SIZE` | auto-computed (~`total_size / 96`, floor 16 MiB, clamped to [5 MiB, 5 GiB]) | 0.3.0-rc.4 | storage/s3 | stable | Override the multipart-upload part size for S3/MinIO. Values outside [5 MiB, 5 GiB] are ignored (auto-compute wins). |
-| `TAKEWHALE_MINIO_OP_CONCURRENCY` | `64` | 0.3.0-rc.4 | storage/minio | stable | Bounds concurrent in-flight MinIO `with_retry` operations (put/get/exists/delete/head) to prevent socket exhaustion during backend outages. |
-| `TAKEWHALE_AZURE_IO_TIMEOUT_SECS` | `120` | 0.3.0-rc.4 | azure | stable | Per-IO deadline for Azure blob operations. Guards against a hang no retry policy can rescue. |
-| `TAKEWHALE_GCS_IO_TIMEOUT_SECS` | `120` | 0.3.0-rc.4 | gcs | stable | Per-IO deadline for GCS operations. Added after gcs.rs was found to be the only backend with no timeout at all. |
+On Windows PowerShell, use `$env:TAKEWHALE_LOG = "debug"`.
 
-## Server / Auth / Locks
+## Rules for values
 
-| Knob | Default | Introduced | Scope | Status | Description |
-|------|---------|-----------|-------|--------|-------------|
-| `TAKEWHALE_STARTUP_PROBE` | `1` (ON) | 0.3.0-rc.4 | server | stable | Server scans `repos_dir` for repo health at startup. `0` skips the probe. |
-| `TAKEWHALE_ALLOW_INSECURE_BIND` | `0` (OFF) | 0.3.0-rc.4 | server | stable | Bypasses the startup refusal to bind a non-loopback host when auth is disabled. Security-relevant — see the server startup guard in `main.rs`. |
-| `TAKEWHALE_JWT_SECRET` | none (falls back to config `jwt_secret`) | 0.3.0-rc.4 | server/auth | stable | JWT signing secret for server auth. If both the env var and the config file set it, the env var wins (and a warning is logged). |
-| `TAKEWHALE_METRICS_ADDR` | unset (metrics endpoint not started) | 0.3.0-rc.4 | server | stable | `host:port` to bind the Prometheus metrics endpoint. |
-| `TAKEWHALE_AUTH_PERSIST` | `1` (ON) | 0.3.0-rc.4 | server/auth | stable | Persist auth state (users/grants) to disk. `0` keeps auth in-memory only (used by tests to avoid cross-test races). |
-| `TAKEWHALE_GRANTS_ENFORCE` | unset (per repo) | 0.3.0-rc.4 | server/auth | stable | Enforce per-repo permission grants. Unset: a repo with grants is enforced, a repo without grants uses the flat role check. `0`: off everywhere. `strict`: enforce on every repo, so a repo with no grants denies. |
-| `TAKEWHALE_LOCKS_ENFORCE` | `1` (ON) | 0.3.0-rc.4 | server/locks | stable | Server rejects pushes that touch paths locked by another user. `0` disables lock enforcement. |
-| `TAKEWHALE_LOCKS_MAX_COMMITS` | `1000` | 0.3.0-rc.4 | server/locks | stable | Max commits walked when computing touched paths for lock enforcement on a push. |
-| `TAKEWHALE_PACK_VERIFY_QUIET_SECS` | `5` | 0.4.0-rc.1 | server/verify | stable | Seconds the data plane must be idle before a registered pack is verified. Verification reads the pack back over the same link the push is using, so it waits for quiet rather than competing. |
-| `TAKEWHALE_PACK_VERIFY_MAX_DEFER_SECS` | `900` (15 min) | 0.4.0-rc.1 | server/verify | stable | Upper bound on that deferral, so continuous traffic cannot postpone verification forever. `0` disables waiting entirely and verifies immediately (pre-2026-09-15 behaviour). |
-| `TAKEWHALE_PACK_VERIFY_ASSUMED_MBPS` | `2` | 0.4.0-rc.1 | server/verify | stable | Assumed floor throughput, MiB/s, used to estimate how long registered packs will keep the link busy. Only sizes the deferral lease; it does not throttle anything. `0` and unparseable values fall back to the default. |
-| `TAKEWHALE_ALLOW_MULTI_INSTANCE` | unset (refuse to start) | 0.3.0-rc.3 | server | stable | Downgrades the AU-10 single-instance-per-directory startup refusal to a warning and continues without the lock. `=1` only — for an operator who has genuinely separated every piece of shared state and only trips over a lock file on a shared mount. See `crates/takewhale-server/src/instance_lock.rs`. |
-| `TAKEWHALE_NO_KEYRING` | unset (OS keychain used) | 0.3.0-rc.4 | auth | stable | Any value disables OS keychain credential storage/lookup on the client. Since 0.8.0-rc.1 it also makes `takewhale remote add --token` (and `--token-stdin`) fail with `keychain_unavailable`: remote tokens are kept only in the keychain, never written to `config.toml`, so with no keychain the add is refused instead of falling back to plain text. Use `TAKEWHALE_TOKEN` there. |
-| `TAKEWHALE_ENCRYPTION_KEYFILE` | unset (master key read from the OS keychain) | 0.3.0-rc.4 | encryption | stable | Path to a file holding the at-rest master key, for hosts with no usable keychain (CI, headless servers). The master key is machine-wide, not per-repo: each repository has its own random repo key, so one master unlocking several leaks nothing between them. |
-| `TAKEWHALE_ADMIN_PASSWORD` | none | 0.3.0-rc.4 | server setup | stable | Password for the bootstrap admin created by `takewhale-server init`. Supplied via env so it never lands in shell history or a config file; requires `--admin-username` and `--admin-email` too. Empty is treated as unset. `--admin-password-stdin` (with `--non-interactive`) reads the password from stdin instead and wins over this variable. |
-| `TAKEWHALE_BCRYPT_COST` | bcrypt `DEFAULT_COST` | 0.3.0-rc.4 | server | stable | bcrypt work factor for password hashing. Clamped to `10`-`31`: lower would be insecure, higher is refused by bcrypt. Lower it ONLY in tests, where the default cost dominates runtime. |
-| `TAKEWHALE_MAX_LOGIN_FAILURES` | `5` | 0.3.0-rc.4 | server | stable | Consecutive failed logins before an account is locked out. |
-| `TAKEWHALE_LOGIN_LOCKOUT_SECS` | `900` | 0.3.0-rc.4 | server | stable | How long a lockout lasts, in seconds (15 minutes). |
-| `TAKEWHALE_APIKEY_LAST_USED_RESOLUTION` | `300` | 0.3.0-rc.4 | server | stable | Coarseness, in seconds, of an API key's `last_used` timestamp. Coarse on purpose: a per-request write would make every authenticated read a write. `0` records exactly; negatives are ignored. |
-| `TAKEWHALE_STARTUP_PROBE_TIMEOUT_SECS` | `90` | 0.3.0-rc.4 | server | stable | Budget for the startup storage-backend probe. Junk or `0` falls back to the default rather than to zero - a 0s budget would time out instantly and refuse to start every server. Disabling the probe is `TAKEWHALE_STARTUP_PROBE=0`, a different knob. |
-| `TAKEWHALE_AUTH_TIMEOUT_SECS` | `60` | 0.3.0-rc.4 | cli auth | stable | Connect and read timeout for `takewhale auth` HTTP calls (connect is capped at 15s). `0` restores the previous unbounded behaviour. Added after `auth key revoke` was seen blocking ~60s with the request never reaching the server. |
+- **On/off values:** `1` means on and `0` means off. Unset means the default.
+- **"Any value":** some rows say "any value". Then setting the variable at all
+  turns it on, even to `0`.
+- **Bad values:** most number variables fall back to the default when the
+  value is not a number or is `0`. A row says so when this is different.
+- **When it is read:** a variable is read when the program starts. Restart the
+  server after you change one.
 
-## GC / Housekeeping
+## Server load limits
 
-| Knob | Default | Introduced | Scope | Status | Description |
-|------|---------|-----------|-------|--------|-------------|
-| `TAKEWHALE_GC_REFLOG_HORIZON_DAYS` | `90` | 0.3.0-rc.4 | gc | stable | Reflog entries older than this are no longer GC roots (mirrors git's `gc.reflogExpire`). `0` disables reflog roots entirely. |
-| `TAKEWHALE_GC_GRACE_SECS` | `3600` | 0.4.0-rc.1 | gc | experimental | VC-2 prune grace period: gc will not collect an unreachable object written within this many seconds. Rooting is inherently racy against a concurrent writer — a chunk uploaded but not yet referenced is collectible, and the victim cannot recover because push dedups without re-verifying. `0` restores the pre-v0.4.0 behaviour and is a deliberate data-loss risk with concurrent writers. Uses `StorageBackend::modified_at`, implemented on every backend (local, MinIO/AWS, B2/Spaces, GCS, Azure; `NamespacedBackend` forwards). Applies to loose objects, chunks, manifests and deltas; a recent manifest keeps its chunks alive. Unknown age keeps the object and warns. |
-| `TAKEWHALE_NO_AUTO_GC` | unset (auto-gc ON) | 0.3.0-rc.4 | gc | stable | Any value disables auto-gc for the current invocation (mirrors git's `GC_AUTO`). |
-| `TAKEWHALE_AUTO_GC_INTERVAL` | `100` | 0.3.0-rc.3 | gc | stable | How many auto-gc triggers must elapse between full repo scans (`should_scan` in `crates/takewhale-cli/src/auto_gc.rs`). Any positive integer; unset/unparseable/`0` falls back to `100`. `1` (or less) restores the old scan-every-time behavior. Fails open: any I/O problem reading/writing the counter file forces a scan rather than silently skipping GC forever. |
+These two protect a shared server from running out of CPU or memory. When a
+limit is full, the server answers `503` with `Retry-After`. The client waits
+and tries again.
 
-## Server App Config Overrides — REMOVED
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_MAX_PACK_JOBS` | the CPU count, at least 4 | How many pack jobs run at once. A pack job builds or unpacks a pack for `GET` or `POST /objects/pack`. |
+| `TAKEWHALE_UPLOAD_MEMORY_MB` | a quarter of the machine's memory, at most 2048 | Total MiB of upload bodies the server holds in memory at once. Counted from `Content-Length` before any byte is read. |
 
-Fourteen `TAKEWHALE_*` names were listed here as knobs until 2026-09-10. They are
-named in full below so that anyone searching this file for one of them lands
-here rather than finding nothing. Grouped in fours, because each group needs its
-own retraction close enough for the `14_docs_surface` gate to see it.
+> **Tip:** On Linux the memory size comes from `MemTotal` in `/proc/meminfo`.
+> If it cannot be read, the default is 2048.
 
-Removed, no such variables: `TAKEWHALE_APP_NAME`, `TAKEWHALE_APP_PORT`,
-`TAKEWHALE_APP_HOST`, `TAKEWHALE_APP_ENVIRONMENT`.
+## Save files: add, chunks and differences
 
-Also removed, none exist: `TAKEWHALE_APP_DEBUG`, `TAKEWHALE_LOG_LEVEL`,
-`TAKEWHALE_METRICS_ENABLED`, `TAKEWHALE_METRICS_PORT`.
+These change how `takewhale add` splits, compresses and stores files.
 
-Also removed, none exist: `TAKEWHALE_COMPRESSION_ENABLED`,
-`TAKEWHALE_COMPRESSION_LEVEL`, `TAKEWHALE_MAX_CONCURRENCY`.
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_ADD_MAX_INFLIGHT_BYTES` | `536870912` (512 MiB) | Memory budget for all files processed at once by `add`. |
+| `TAKEWHALE_ADD_INFLIGHT_MB` | `128` | Memory budget, in MiB, for chunks of one file waiting to be written. Slow storage then slows the reader instead of using more memory. |
+| `TAKEWHALE_ADD_COMPRESS_CONCURRENCY` | CPU cores, from 2 to 16 | How many large chunks `add` compresses at once, shared by all files. |
+| `TAKEWHALE_ADD_COMPRESS_BLOCKING` | `1` (on) | Compresses large chunks on a separate thread pool. `0` compresses them inline. |
+| `TAKEWHALE_ADD_COMPRESS_BLOCKING_THRESHOLD` | `262144` (256 KiB) | Chunk size above which that thread pool is used. |
+| `TAKEWHALE_HASH_PARALLEL` | `1` (on) | Hashes files of 5 MiB or more in parallel. `0` hashes one part at a time. |
+| `TAKEWHALE_CHUNK_WRITE_CONCURRENCY` | CPU count, from 2 to 16 | Threads that write chunks during `add`. There is no config key for this. |
+| `TAKEWHALE_CHUNK_CACHE_BYTES` | `134217728` (128 MiB) | Memory for recent chunks, so a similar chunk can be stored as a difference. Smaller saves memory but can store more data. |
+| `TAKEWHALE_CDC_SEED` | the repository's `cdc_seed` setting | Seeds where chunk borders fall. `0` uses the old unseeded borders. |
+| `TAKEWHALE_CODEC_DETECT` | `1` (on) | Detects each chunk's file type to pick its compression. `0` treats every chunk as unknown. |
+| `TAKEWHALE_DELTA_ENABLED` | unset (differences on) | `0` or `false` stops `add` storing chunks as differences. Same as `add --no-delta`. `push` reads it too when it re-chunks old versions. |
+| `TAKEWHALE_DELTA_LEVEL` | `19` | Compression level for differences. Valid from 1 to 22. Other values log a warning and use 19. |
+| `TAKEWHALE_SIMILARITY_SEED_MAX_CHUNKS` | `256` | Most chunks scanned when looking for a similar chunk. |
+| `TAKEWHALE_PHASH` | `1` (on) | Computes an image fingerprint to find similar images. `0` turns off image differences. |
+| `TAKEWHALE_PHASH_MAX_MB` | `64` | Images larger than this many MiB get no fingerprint. |
+| `TAKEWHALE_TENSOR_DELTA` | `0` (off) | `1` stores new `.safetensors` versions as byte differences from the last one. Experimental. Builds older than 0.6.0-rc.1 cannot read them. |
+| `TAKEWHALE_VIDEO_CHUNKER` | frame-aligned | Chunker for MP4, MOV, M4V, M4A and 3GP. By default chunks follow video frames. `cdc` or `0` uses plain chunking. |
+| `TAKEWHALE_CONTAINER_CHUNK_CAP_MB` | `100` | Files larger than this many MiB skip format-aware chunking and use plain chunking. `0` removes the cap. Does not apply to MP4, MOV, M4V, M4A or 3GP. |
+| `TAKEWHALE_STREAM_CUTS` | `1` (on) | Cuts chunks at internal borders of PDF, Illustrator, Figma, Sketch, XD and IDML files. `0` uses plain chunking. |
+| `TAKEWHALE_CHUNK_BLEND` | `1` (on) | Format-aware chunking for Blender `.blend` files. `0` turns it off. |
+| `TAKEWHALE_CHUNK_STL` | `1` (on) | Format-aware chunking for STL files. `0` turns it off. |
+| `TAKEWHALE_CHUNK_PLY` | `1` (on) | Format-aware chunking for PLY files. `0` turns it off. |
+| `TAKEWHALE_CHUNK_FBX` | `0` (off) | `1` turns on format-aware chunking for FBX files. Off because it stored more than plain chunking in tests. |
+| `TAKEWHALE_AUDIO_TIER` | `1` (on) | Audio-aware chunking. `0` uses plain chunking. |
 
-Also removed, none exist: `TAKEWHALE_BUFFER_SIZE`, `TAKEWHALE_HTTPS_ENABLED`,
-`TAKEWHALE_AUTH_ENABLED`.
+## Check out files and see status
 
-**None of them do anything, so they are no longer documented as knobs.** They
-were read only by an env-var overlay that had no caller in the workspace
-outside the crate's own tests; that overlay has been deleted in v0.4.0
-(FUTURE_TODOS item 22, resolved by removal rather than wiring it up). Setting
-any of them was silently ignored while the overlay existed. This note exists
-so that anyone who set one before today can find out why nothing happened.
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_CHECKOUT_PARALLELISM` | CPU count, at most 8 | Threads that write files during checkout. `1` writes one file at a time. |
+| `TAKEWHALE_CHECKOUT_READAHEAD_BYTES` | `16777216` (16 MiB) | How much of each file is read ahead during checkout. |
+| `TAKEWHALE_ODB_CACHE_MB` | `512` | Size, in MiB, of the in-memory object cache. |
+| `TAKEWHALE_STAT_CACHE` | `1` (on) | `status` skips files whose size, time and identity did not change. `0` re-hashes every tracked file. |
+| `TAKEWHALE_MEDIA_META` | `1` (on) | Shows `media: …` lines in `status` for media files. `0` hides them. |
+| `TAKEWHALE_REFLOG_MAX` | `1000` | Most history-log entries kept per branch. |
 
-Working alternatives: `TAKEWHALE_METRICS_ADDR` for the metrics endpoint,
-`TAKEWHALE_LOG` / `RUST_LOG` for log level. Two variables read by that same dead
-function are genuinely live via other read sites and remain documented in their
-own sections: `TAKEWHALE_API_KEY` and `TAKEWHALE_CHUNK_WRITE_CONCURRENCY`.
+## Push: send versions to a server
 
-## Delta Toggle and Dead Legacy Overrides
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_PUSH_PIPELINE` | `1` (on) | Uploads several objects at once. `0` uploads one at a time. |
+| `TAKEWHALE_PUSH_OBJECT_CONCURRENCY` | `8` | Objects uploaded at once when the pipeline is on. |
+| `TAKEWHALE_PUSH_CHUNK_CONCURRENCY` | 64 divided by object concurrency, at least 4 | Chunks uploaded at once for each object. |
+| `TAKEWHALE_UPLOAD_CONCURRENCY` | `32` | Most chunk uploads at once. |
+| `TAKEWHALE_STAGED_UPLOAD` | `1` (on) | Uses multipart upload for large chunks on S3 and MinIO. `0` sends each chunk in one request. |
+| `TAKEWHALE_MPU_THRESHOLD_BYTES` | `16777216` (16 MiB) | Smallest chunk or pack that uses multipart upload. |
+| `TAKEWHALE_MPU_PART_SIZE` | worked out from the size, between 5 MiB and 5 GiB | Part size for multipart upload. Values outside 5 MiB to 5 GiB are ignored. |
+| `TAKEWHALE_STRONG_VERIFY` | `0` (off) | `1` re-hashes every pushed chunk after upload. `push --repair` always does this. |
+| `TAKEWHALE_PUSH_DEADLINE_SECS` | `3600` | Longest time one push may take, in seconds. |
+| `TAKEWHALE_PRESIGN_BATCH` | `512` | Chunk IDs per request when asking the server for upload links. |
 
-| Knob | Default | Introduced | Scope | Status | Description |
-|------|---------|-----------|-------|--------|-------------|
-| `TAKEWHALE_DELTA_ENABLED` | unset (delta ON) | 0.3.0-rc.4 | add | stable | `0` or `false` disables delta for `add` (same effect as `--no-delta`; it cannot force delta on past `--no-delta`). Read in `commands/add.rs`. |
+## Pull, fetch and clone: get versions from a server
 
-**Dead (no effect):** `TAKEWHALE_SMART_COMPRESSION`, `TAKEWHALE_CHUNKING_ENABLED` and `TAKEWHALE_PACK_ENABLED` are read by `StorageConfig::from_env` in `takewhale-versioning`, which nothing calls, so setting them does nothing. They are candidates for removal.
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_DOWNLOAD_CONCURRENCY` | `32` per chunk, `24` for packs | Most chunk downloads at once. Setting it makes both paths use your value. |
+| `TAKEWHALE_PULL_PIPELINE` | `1` (on) | Fetches file lists and chunks at the same time. |
+| `TAKEWHALE_PULL_MANIFEST_CONCURRENCY` | `8` | File lists fetched at once when the pipeline is on. |
+| `TAKEWHALE_FETCH_BRANCH_CONCURRENCY` | `4` | Branches fetched at once. |
+| `TAKEWHALE_FETCH_DOWNLOAD_CONCURRENCY` | download concurrency shared across branches | Chunk downloads at once for each branch in `fetch --all`. |
+| `TAKEWHALE_CLONE_OVERLAP` | `1` (on) | Writes files while large media is still downloading. `0` waits for the download to finish. |
+| `TAKEWHALE_STREAM_CHUNK_TO_DISK` | `1` (on) | Writes each downloaded chunk straight to disk instead of memory. |
+| `TAKEWHALE_DECOMPRESS_BLOCKING` | `1` (on) | Decompresses large chunks on a separate thread pool. |
+| `TAKEWHALE_DECOMPRESS_BLOCKING_THRESHOLD` | `262144` (256 KiB) | Chunk size above which that thread pool is used. |
+| `TAKEWHALE_RANGE_PARALLEL` | `4` | Parallel range requests for one large chunk. Capped at 16. |
+| `TAKEWHALE_RANGE_PARALLEL_THRESHOLD` | `4194304` (4 MiB) | Chunk size above which parallel range requests start. |
+| `TAKEWHALE_DOWNLOAD_DIRECT_DISABLE` | `0` (off) | `1` sends every download through the server instead of straight from storage. |
+| `TAKEWHALE_404_FALLBACK_DELAY_MS` | `500` | Wait, in ms, before using the server after a storage link answers 404. |
+| `TAKEWHALE_PULL_DEADLINE_SECS` | `3600` | Longest time each download phase may take, in seconds. The error names the phase. |
+| `TAKEWHALE_BITMAP` | `1` (on) | Uses a bitmap index to find which objects to send. `0`, `false` or `off` walks history instead. |
 
-## Internal / Dev-only
+## Network timeouts and retries
 
-| Knob | Default | Introduced | Scope | Status | Description |
-|------|---------|-----------|-------|--------|-------------|
-| `TAKEWHALE_REPO` | unset | 0.3.0-rc.4 | cli | stable | Internal: repo root override set by `-C <path>` handling; not intended for direct use. |
-| `TAKEWHALE_DESKTOP_CLI` | `takewhale` next to the desktop app | 0.8.0-rc.1 | desktop | experimental | Path to the `takewhale` program the desktop app runs. For development against another build; installed apps use the bundled one and never search `PATH`. A path that is not a file is an error (`cli_not_found`). |
-| `TAKEWHALE_DESKTOP_SERVER` | `takewhale-server` next to the desktop app | 0.8.0-rc.1 | desktop | experimental | Path to the `takewhale-server` program the desktop app starts from its Server view. Development and tests only. |
-| `TAKEWHALE_DESKTOP_SERVER_DIR` | app data folder, or the folder chosen in the Server view | 0.8.0-rc.1 | desktop | experimental | Fixes the local server's data folder and overrides the folder picker. Used by tests; ordinary users pick the folder in the app. |
-| `TAKEWHALE_DESKTOP_STATE_DIR` | the app data folder | 0.8.0-rc.1 | desktop | experimental | Folder that holds `last-repo.json`, the record of the last open repository the app reopens at start. Created on first write. Tests set it so a run neither shares that record with another run nor touches the user's own app data. |
-| `TAKEWHALE_AUTHOR_NAME` | none (falls back to config `[author].name`; `commit` refuses without one) | 0.3.0-rc.4 | commit/tag/lock | stable | Commit/tag/lock-owner author name. Priority: `--author`/`--tagger` CLI flag > this env var > `config.toml [author]`. `commit` stops with an error if name or email is still missing; `tag`, `merge` and `lock` still fall back to `$USER`. See also [Author Identity](book/src/reference/environment.md#author-identity). |
-| `TAKEWHALE_AUTHOR_EMAIL` | none (falls back to config `[author].email`) | 0.3.0-rc.4 | commit/tag | stable | Commit/tag author email. Same precedence as `TAKEWHALE_AUTHOR_NAME`. |
-| `TAKEWHALE_BENCH_CORPUS` | repo's `test-files/` dir | 0.3.0-rc.4 | dev/bench | experimental | Corpus root for the `dedup_report` bench example (`cargo run --example dedup_report`). Not read by the CLI or server. |
-| `TAKEWHALE_BENCH_MANIFEST` | repo's `dev-tests/dedup-corpus.txt` | 0.6.0-rc.1 | dev/bench | experimental | Manifest file for the `dedup_report` bench example, so a study corpus can be measured without touching the gate corpus. Not read by the CLI or server. |
-| `TAKEWHALE_BENCH_PAIRS` | repo's `dev-tests/dedup-pairs/` dir | 0.6.0-rc.1 | dev/bench | experimental | Version-pairs directory for the `dedup_report` bench example. Not read by the CLI or server. |
-| `TAKEWHALE_BENCH_NEGATIVE_CONTROL` | unset (OFF) | 0.6.0-rc.1 | dev/bench | experimental | `1` makes `dedup_report` pair each `_v2` with the `_v1` of a different pair (rotated by one) and emit `"negative_control": true`; dedup and delta should collapse to ~0, otherwise the harness is measuring something other than version similarity. Not read by the CLI or server. |
-| `TAKEWHALE_REQUIRE_TEST_FILES` | `0` (OFF) | 0.3.0-rc.4 | dev/test | stable | Turn a missing fixture root into a test FAILURE instead of a skip. `test-files/` and `dev-tests/dedup-pairs/` are gitignored, so they exist on a developer machine and never in CI, and the media tests must skip there. Set `=1` on a machine that HAS the fixtures to prove those tests actually ran — without it, "skipped" and "passed" are indistinguishable from the outside. Read only by `TestPaths::announce_fixture_root`; never by product code. |
+These decide how long the client waits and how often it tries again.
 
-Not documented here (test-harness only, gated behind `#[ignore]` integration tests, never read by product code): `TAKEWHALE_TEST_REAL_KEYRING`, `TAKEWHALE_GCS_BUCKET`, `TAKEWHALE_GCS_PROJECT` (GCS integration tests use `GOOGLE_CLOUD_PROJECT` as a fallback for the latter). `TAKEWHALE_TEST_GC_LOCK_HOLD` is likewise test-only: `cli_gc_lock_test` passes it to a child process that holds `gc.lock`.
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_CONNECT_TIMEOUT_SECS` | `10` | Time to open a connection, in seconds. |
+| `TAKEWHALE_CONTROL_READ_TIMEOUT_SECS` | `300` | Seconds with no bytes received before a server request fails. Each new byte resets it. |
+| `TAKEWHALE_DATA_READ_TIMEOUT_SECS` | `300` | The same, for data transfers. `0` turns it off. |
+| `TAKEWHALE_SHORT_REQUEST_DEADLINE_SECS` | `30` | Time a small request such as `GET /info/refs` gets to answer before it is retried. |
+| `TAKEWHALE_SHORT_REQUEST_ATTEMPTS` | `6` | Tries a small request gets on a fresh connection before one last try. |
+| `TAKEWHALE_RETRY_BUDGET_SECS` | `120` | Time spent retrying one pack upload or safe server request. |
+| `TAKEWHALE_CHUNK_GET_SEND_RETRIES` | `8` | Retries for a chunk download whose request never got through. |
+| `TAKEWHALE_RATE_LIMIT_RETRIES` | `10` | Retries after the server answers `429` (too many requests). |
+| `TAKEWHALE_RATE_LIMIT_MAX_WAIT_SECS` | `60` | Longest wait after one `429`, even if the server asks for more. |
+| `TAKEWHALE_HTTP_POOL_MAX` | `64` | Most idle connections kept open per host. On Windows keep it at 128 or less. |
+| `TAKEWHALE_AUTH_TIMEOUT_SECS` | `60` | Timeout for `takewhale auth` requests. Connect is capped at 15 seconds. `0` means no timeout. |
 
-## Notes
+## Cloud packs
 
-- **B2 graduation**: flip `TAKEWHALE_PUSH_PIPELINE=1` after two clean runs of `dev-tests/deep-tests/parity_matrix.ps1 -Backends all` with no R2 threshold violations. **Progress**: MinIO 2/2, AWS 2/2, Azure 2/2 (all 2026-05-22). GCS still pending (no config available).
-- **B4 graduation**: **COMPLETE (2026-05-22).** Windows stress PASS (20×50MB, 0 handle errors), MinIO 148/148, AWS 148/148, Azure 147/147 all with knob ON. Ready to flip default ON in next release. GCS pending (no config).
-- **B7 graduation**: **COMPLETE (2026-05-22).** AWS clone 159.8s→134.5s (15.8% improvement, threshold ≥10%). 148/148 PASS. Ready to flip default ON for S3/MinIO. Other backends use default-impl wrapper (parity preserved).
-- Setting `TAKEWHALE_HTTP_POOL_MAX` too high on Windows risks handle exhaustion — keep ≤ 128.
-- The now-deleted env-var overlay (see "Server App Config Overrides" above) used to read 16 `TAKEWHALE_*` vars total, but only 14 of them were dead. `TAKEWHALE_API_KEY` and `TAKEWHALE_CHUNK_WRITE_CONCURRENCY` were also read there, yet both stay live through separate, real read sites elsewhere (`TAKEWHALE_API_KEY` in the client auth path documented near the top of this file; `TAKEWHALE_CHUNK_WRITE_CONCURRENCY` directly in `odb/chunks.rs`) — its removal does not affect them.
+A pack bundles many chunks into one stored file. This makes push and pull
+faster on cloud storage.
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_CLOUD_PACKS` | `1` (on) | Uses packs for push and pull. `0` sends chunks one by one. |
+| `TAKEWHALE_PACK_BYTES` | `67108864` (64 MiB) | Largest size of one pack. |
+| `TAKEWHALE_PACK_CHUNKS` | `1024` | Most chunks in one pack. |
+| `TAKEWHALE_PACK_BUILDER_CONCURRENCY` | `2` | Packs built at once on the client. |
+| `TAKEWHALE_PACK_UPLOAD_CONCURRENCY` | `8` | Packs uploaded at once from the client. |
+| `TAKEWHALE_PACK_PROXY_BATCH` | `1` (on) | Fetches small chunks in batches through the server. `0` turns it off. |
+| `TAKEWHALE_PACK_RANGE_COALESCE_MAX_GAP` | `1048576` (1 MiB) | Largest gap between chunks that are joined into one read. |
+| `TAKEWHALE_PACK_RANGE_COALESCE_MAX_BYTES` | `8388608` (8 MiB) | Largest joined read from a pack. |
+| `TAKEWHALE_PACK_RANGE_GET_RETRY_BUDGET_SECS` | `120` | Time spent retrying one pack read. After that, only that pack falls back to single chunks. |
+| `TAKEWHALE_REPACK_CHUNKS` | `1` (on) | `gc --repack` bundles loose chunks into packs. |
+| `TAKEWHALE_PACK_WORKERS` | `8` | Server writes at once while unpacking a pushed pack. Order: this variable, then `[performance] pack_workers`, then 8. |
+
+## Storage services
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_REPO_NAMESPACE` | the repository's `repo_namespace`, else the folder name | Prefix for this repository's objects in shared storage. |
+| `TAKEWHALE_S3_ACCESS_KEY_ID` | unset | Server S3 access key. Wins over `access_key_id` in the config. |
+| `TAKEWHALE_S3_SECRET_ACCESS_KEY` | unset | Server S3 secret key. Wins over `secret_access_key` in the config. |
+| `TAKEWHALE_S3_ATTEST` | on for `*.amazonaws.com`, off elsewhere | Upload checksum check by the provider. `0`, `off` or `false` turns it off. `1` or `on` turns it on. `crc32c` picks that checksum. |
+| `TAKEWHALE_AWS_MAX_ATTEMPTS` | `5` | Retry attempts for AWS calls. |
+| `TAKEWHALE_AWS_CONNECT_TIMEOUT_SECS` | `10` | Connect timeout for AWS calls. |
+| `TAKEWHALE_AWS_POOL_IDLE_SECS` | `90` | Seconds an idle AWS connection stays open. |
+| `TAKEWHALE_AWS_POOL_WARM` | `16` | Connections opened early at start. `0` turns it off. Experimental. |
+| `TAKEWHALE_MINIO_MPU_CONCURRENCY` | `16` | MinIO multipart uploads at once. |
+| `TAKEWHALE_MINIO_OP_CONCURRENCY` | `64` | MinIO operations at once. |
+| `TAKEWHALE_AZURE_PUT_BLOCK_CONCURRENCY` | `8` | Azure block uploads at once for one file. |
+| `TAKEWHALE_AZURE_IO_TIMEOUT_SECS` | `120` | Timeout for each Azure operation. |
+| `TAKEWHALE_AZURE_DISABLE_MPU` | unset | Any value sends each pack to Azure in one request. Uses much more memory. For problem cases only. |
+| `TAKEWHALE_GCS_UPLOAD_CONCURRENCY` | `4` | Google Cloud Storage uploads at once through the server. |
+| `TAKEWHALE_GCS_IO_TIMEOUT_SECS` | `120` | Timeout for each Google Cloud Storage operation. |
+| `TAKEWHALE_GCS_DISABLE_PRESIGN` | unset | Any value sends all Google Cloud Storage transfers through the server. Needed when the credentials cannot sign links. |
+| `TAKEWHALE_GCS_DISABLE_MPU` | unset | Any value sends each pack to Google Cloud Storage in one request. Uses much more memory. For problem cases only. |
+| `TAKEWHALE_STORAGE_STREAMING` | `1` (on) | Streams chunks from S3, MinIO and Azure instead of loading them whole. Local and Google Cloud Storage always load whole chunks. |
+
+## Server: sign-in and access
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_JWT_SECRET` | the `jwt_secret` config value | Secret for signing sign-in tokens. Wins over the config, with a warning. |
+| `TAKEWHALE_ADMIN_PASSWORD` | unset | Password for the first admin made by `takewhale-server init`. Needs `--admin-username` and `--admin-email`. Empty counts as unset. |
+| `TAKEWHALE_BCRYPT_COST` | the bcrypt default cost | Work factor for password hashing, from 10 to 31. Lower it only in tests. |
+| `TAKEWHALE_MAX_LOGIN_FAILURES` | `5` | Failed sign-ins in a row before the account is locked. |
+| `TAKEWHALE_LOGIN_LOCKOUT_SECS` | `900` | How long a lock lasts, in seconds (15 minutes). |
+| `TAKEWHALE_APIKEY_LAST_USED_RESOLUTION` | `300` | How often, in seconds, an API key's "last used" time is saved. `0` saves it every time. |
+| `TAKEWHALE_AUTH_PERSIST` | `1` (on) | Saves users and access rules to disk. `0` keeps them in memory only. |
+| `TAKEWHALE_GRANTS_ENFORCE` | unset (per repository) | Per-repository access rules. Unset: used where a repository has rules. `0`: off everywhere. `strict`: a repository with no rules denies everyone. |
+| `TAKEWHALE_ALLOW_INSECURE_BIND` | `0` (off) | `1` lets a server with sign-in turned off listen on a non-local address. |
+
+## Server: file locks
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_LOCKS_ENFORCE` | `1` (on) | Refuses a push that changes a file locked by someone else. `0` turns it off. |
+| `TAKEWHALE_LOCKS_MAX_COMMITS` | `1000` | Most versions checked for locked files in one push. |
+
+## Server: start-up, transfers and pack checks
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_STARTUP_PROBE` | `1` (on) | Checks the repositories and storage at start. `0` skips it. |
+| `TAKEWHALE_STARTUP_PROBE_TIMEOUT_SECS` | `90` | Time the storage check at start may take. `0` or junk uses 90. |
+| `TAKEWHALE_ALLOW_MULTI_INSTANCE` | unset (refuse to start) | `1` lets a second server use the same data folder, with a warning. Only for experts. |
+| `TAKEWHALE_BATCH_GET_CONCURRENCY` | `4` | Batched chunk downloads the server handles at once. |
+| `TAKEWHALE_DISABLE_BATCH_GET` | `0` (off) | `1` turns off batched chunk downloads. Clients then fetch one chunk at a time. |
+| `TAKEWHALE_BFS_PARALLELISM` | `16` | Parallel width when the server walks history. |
+| `TAKEWHALE_PRESIGN_CONCURRENCY` | `64` | Storage links the server makes at once. |
+| `TAKEWHALE_CHUNK_OPEN_RETRIES` | `2` | Times the server re-opens a chunk that failed to read, before it answers `503`. |
+| `TAKEWHALE_UPLOAD_VERIFY_CONCURRENCY` | `32` | Chunk read-back checks at once when `verify_content_on_complete` is on. |
+| `TAKEWHALE_REPAIR_EVICT_PACK_ENTRIES` | `1` (on) | During `push --repair`, drops stale pack entries for repaired objects. |
+| `TAKEWHALE_PACK_VERIFY_CONCURRENCY` | `16` | Parallel reads inside one pack during its background check. |
+| `TAKEWHALE_PACK_VERIFY_PACK_CONCURRENCY` | `1` | Packs checked at once. Raising it made checks slower in tests. |
+| `TAKEWHALE_PACK_VERIFY_SPAN_BYTES` | `16777216` (16 MiB) | Largest single read during a pack check. |
+| `TAKEWHALE_PACK_VERIFY_BUDGET_SECS` | `300` | Time one pack check may take. A pack that runs out is checked again later. |
+| `TAKEWHALE_PACK_VERIFY_QUIET_SECS` | `5` | Seconds of no transfers before a pack check starts. |
+| `TAKEWHALE_PACK_VERIFY_MAX_DEFER_SECS` | `900` | Longest a pack check can wait for quiet. `0` checks at once. |
+| `TAKEWHALE_PACK_VERIFY_ASSUMED_MBPS` | `2` | Speed, in MiB/s, assumed when working out how long to wait. It does not limit speed. |
+| `TAKEWHALE_PACK_ATTEST_SKIP_READBACK` | `1` (on) | Skips reading a pack back when the storage provider already confirmed its checksum. `0` always reads it back. |
+| `TAKEWHALE_PACK_SCRUB_INTERVAL_SECS` | `300` | Seconds between background checks of one confirmed pack. `0` turns it off. Each check reads data back from the bucket, which can cost egress. |
+
+## Cleanup: gc
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_GC_GRACE_SECS` | `3600` | `gc` keeps unreferenced objects newer than this many seconds. |
+| `TAKEWHALE_GC_REFLOG_HORIZON_DAYS` | `90` | History-log entries older than this no longer keep objects alive. `0` ignores the history log. |
+| `TAKEWHALE_NO_AUTO_GC` | unset (auto cleanup on) | Any value turns off automatic cleanup for this command. |
+| `TAKEWHALE_AUTO_GC_INTERVAL` | `100` | Automatic cleanup triggers between full repository scans. |
+
+## Your sign-in, keys and author name
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_TOKEN` | unset | Sign-in token sent to the server. Order: this variable, then the remote's config, then the OS keychain. |
+| `TAKEWHALE_API_KEY` | unset | API key sent to the server. If both are set, the token wins. |
+| `TAKEWHALE_NO_KEYRING` | unset (keychain used) | Any value stops Takewhale using the OS keychain. Then `takewhale remote add --token` fails with `keychain_unavailable`. |
+| `TAKEWHALE_ENCRYPTION_KEYFILE` | unset (key from the OS keychain) | Path to a file that holds the encryption master key. For machines with no keychain, such as CI. |
+| `TAKEWHALE_AUTHOR_NAME` | the `[author] name` config value | Your name on versions, tags and locks. Order: `--author` flag, then this variable, then the config. |
+| `TAKEWHALE_AUTHOR_EMAIL` | the `[author] email` config value | Your email on versions and tags. Same order as the name. |
+| `TAKEWHALE_SIGN` | `0` (off) | `1` signs annotated tags with an SSH ed25519 key. Experimental. |
+| `TAKEWHALE_SIGN_KEY` | `~/.ssh/id_ed25519` | Key file used to sign and check tags. |
+
+> **Tip:** A token or API key taken from these variables is never saved to your
+> keychain. A script cannot overwrite your own saved sign-in.
+
+## Logs, timing and metrics
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_LOG` | unset (no logs) | Log filter for the CLI, for example `debug`. Logs go to stderr. Wins over `RUST_LOG`. |
+| `TAKEWHALE_LOG_FORMAT` | `full` on the server, `pretty` in the CLI | Log format: `full`, `pretty`, `compact` or `json`. Wins over `log_format` in `takewhale-server.toml`. The CLI flag `--log-format` wins over it. A wrong value is an error. |
+| `TAKEWHALE_METRICS_ADDR` | unset (no metrics) | `host:port` for the server's Prometheus metrics page. |
+| `TAKEWHALE_BENCH` | `0` (off) | `1` prints `[bench]` timing lines to stderr. |
+
+## Desktop app
+
+These are for development and tests. Installed apps do not need them.
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_DESKTOP_CLI` | `takewhale` next to the app | Path to the `takewhale` program the app runs. A path that is not a file is an error (`cli_not_found`). |
+| `TAKEWHALE_DESKTOP_SERVER` | `takewhale-server` next to the app | Path to the server program the app starts from its Server view. |
+| `TAKEWHALE_DESKTOP_SERVER_DIR` | the app data folder, or the folder you pick | Data folder for the local server. Overrides the folder picker. |
+| `TAKEWHALE_DESKTOP_STATE_DIR` | the app data folder | Folder for `last-repo.json`, which remembers the last open repository. |
+
+## For developers and tests only
+
+The CLI and the server do not read these.
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `TAKEWHALE_REPO` | unset | Set inside the CLI when you use `-C <path>`. Do not set it yourself. |
+| `TAKEWHALE_REQUIRE_TEST_FILES` | `0` (off) | `1` makes tests fail, not skip, when test media files are missing. |
+| `TAKEWHALE_BENCH_CORPUS` | the repo's `test-files/` folder | Input folder for the `dedup_report` example. |
+| `TAKEWHALE_BENCH_MANIFEST` | the repo's `dev-tests/dedup-corpus.txt` | File list for the `dedup_report` example. |
+| `TAKEWHALE_BENCH_PAIRS` | the repo's `dev-tests/dedup-pairs/` folder | Version pairs for the `dedup_report` example. |
+| `TAKEWHALE_BENCH_NEGATIVE_CONTROL` | `0` (off) | `1` pairs unrelated files, to prove the example measures real savings. |
+
+Some names appear only in tests and are not settings. The product never reads
+`TAKEWHALE_TEST_REAL_KEYRING`, `TAKEWHALE_TEST_GC_LOCK_HOLD`,
+`TAKEWHALE_GCS_BUCKET` or `TAKEWHALE_GCS_PROJECT`.
+
+## Names that have no effect
+
+`TAKEWHALE_SMART_COMPRESSION`, `TAKEWHALE_CHUNKING_ENABLED` and
+`TAKEWHALE_PACK_ENABLED` are still in the code. Only a function with no caller
+reads them, so setting them has no effect.
+
+Older versions of this page listed more names, such as `TAKEWHALE_APP_PORT`.
+Those were removed in 0.4.0 and have no effect.
