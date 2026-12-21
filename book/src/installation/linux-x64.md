@@ -1,244 +1,107 @@
-# Linux x64 Installation
+# Linux x64
 
-Takewhale-Core provides pre-built binaries and package manager support for Linux x64 systems.
+This page shows how to install Takewhale on a 64-bit Intel or AMD Linux computer. For other ways to install, see [Install Takewhale](./README.md).
 
-## Quick Install (Recommended)
+## Quick install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 sh
 ```
 
-This script automatically detects your architecture and downloads the correct binary from
-[GitHub Releases](https://github.com/winnyboy5/takewhale-core/releases).
+This installs `takewhale` in `/usr/local/bin`. It does not install `takewhale-server`. Use Homebrew or the archive below if you need the server too.
 
-The script installs only the `takewhale` client. For `takewhale-server`, download the archive and copy `takewhale-server` out of it.
-
-### Direct Download (x86_64)
+## Install with Homebrew
 
 ```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz \
-  | sudo tar xz -C /usr/local/bin
-takewhale --version
+brew install winnyboy5/tap/takewhale
 ```
 
-The archive contains both `takewhale` and `takewhale-server` binaries.
+This installs `takewhale` and `takewhale-server`.
 
-## Distribution-Specific Installation
+## Install from the archive
 
-### Ubuntu / Debian
+Use this when you want both programs, or when you want to check the download first.
 
-#### Using APT Repository
+1. Download the archive and its checksum:
 
-> **Not published.** There is no APT repository at `apt.takewhale.com`, and no
-> step in `.github/workflows` that would populate one. Use the install script
-> or the tarball below.
+   ```bash
+   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz
+   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz.sha256
+   ```
 
-#### Using a .deb Package
+2. Check the download. You see `OK` when it matches:
 
-> **Not published.** There is no `.deb` in the releases. The release workflow
-> builds five artifacts and none of them is a distro package — see
-> [Manual Installation](#manual-installation) below for the tarball, which is
-> the supported route on Debian and Ubuntu.
+   ```bash
+   sha256sum -c takewhale-0.9.0-rc.1-x86_64-linux.tar.gz.sha256
+   ```
 
-### Fedora / RHEL / CentOS
+3. Unpack it and copy both programs onto your PATH:
 
-#### Using DNF/YUM
+   ```bash
+   tar xzf takewhale-0.9.0-rc.1-x86_64-linux.tar.gz
+   sudo install -m 755 takewhale takewhale-server /usr/local/bin/
+   ```
 
-> **Not published.** There is no YUM/DNF repository at `rpm.takewhale.com`. Use
-> the install script or the tarball below.
+4. Check that it works:
 
-#### Using an .rpm Package
+   ```bash
+   takewhale --version
+   ```
 
-> **Not published.** There is no `.rpm` in the releases, and no repository at
-> `rpm.takewhale.com`. Use the tarball in
-> [Manual Installation](#manual-installation) instead.
+## Linux packages
 
-### Arch Linux
+There is no APT, DNF, RPM or AUR package for the command-line tools. Use the script, Homebrew or the archive.
 
-> **Not published.** There is no AUR package — `aur.archlinux.org/takewhale-core`
-> does not exist, so `yay -S`, `paru -S` and a manual `makepkg` all fail.
+The desktop app has its own `.deb` package, which also installs `/usr/bin/takewhale`. See [Desktop App](../guides/desktop-app.md#install-the-app).
 
-### openSUSE
+## Tab completion
 
-> **Not published.** There is no openSUSE build-service repository. Use the
-> install script or the tarball below.
+Takewhale can write tab-completion scripts for bash, zsh, fish, elvish and PowerShell.
 
-## Manual Binary Installation
-
-If package managers aren't available, install manually:
+For bash:
 
 ```bash
-# Download archive
-wget https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz
-
-# Verify checksum
-wget https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz.sha256
-sha256sum -c takewhale-0.9.0-rc.1-x86_64-linux.tar.gz.sha256
-
-# Extract (contains takewhale + takewhale-server)
-tar -xzf takewhale-0.9.0-rc.1-x86_64-linux.tar.gz
-
-# Move to bin directory
-sudo mv takewhale takewhale-server /usr/local/bin/
-
-# Verify installation
-takewhale --version
-```
-
-## Desktop App
-
-The desktop `.deb` installs `/usr/bin/takewhale`. The AppImage does not touch your PATH: choose **Add takewhale to PATH** in the app's Settings, which copies the CLI to `~/.local/share/takewhale/bin` and links `~/.local/bin/takewhale`. See [Desktop App](../guides/desktop-app.md#installing).
-
-## Post-Installation Setup
-
-### Shell Completions
-
-#### Bash
-
-```bash
+mkdir -p ~/.local/share/bash-completion/completions
 takewhale completions bash > ~/.local/share/bash-completion/completions/takewhale
 ```
 
-#### Zsh
+For zsh, write the file to a folder in your `fpath`:
 
 ```bash
+mkdir -p ~/.zfunc
 takewhale completions zsh > ~/.zfunc/_takewhale
-echo 'fpath=(~/.zfunc $fpath)' >> ~/.zshrc
 ```
 
-#### Fish
+Then add `fpath=(~/.zfunc $fpath)` before `compinit` in `~/.zshrc`.
+
+For fish:
 
 ```bash
+mkdir -p ~/.config/fish/completions
 takewhale completions fish > ~/.config/fish/completions/takewhale.fish
 ```
 
-### Environment Variables
+Open a new terminal to use them.
 
-Add to `~/.bashrc` or `~/.zshrc`:
+## What the build needs
 
-```bash
-
-
-# Optional: Enable debug logging
-export TAKEWHALE_LOG=debug
-```
-
-Backend and storage location are **per repository**, not global: they are
-set in that repo's `.takewhale/config.toml` (written by `takewhale init`).
-There is no environment variable for either.
-
-## Verify Installation
-
-```bash
-# Check version
-takewhale --version
-
-# Verify a repository's integrity (run inside a repo)
-takewhale fsck --full
-
-# Create test repository
-mkdir test-repo
-cd test-repo
-takewhale init
-```
-
-Expected output:
-```
-takewhale-core 0.3.0-rc.5
-✓ Initialized empty Takewhale repository in .takewhale/
-```
-
-## System Requirements
-
-- **CPU**: x86_64 processor (Intel, AMD)
-- **RAM**: 512MB minimum, 2GB recommended
-- **Disk**: 100MB for binaries
-- **OS**: Linux kernel 4.4+ (glibc 2.17+)
-- **Dependencies**: None (statically linked)
-
-### Build and CI Environment
-
-The release binary is a statically-linked (no runtime distro dependencies)
-x86_64 build produced on `ubuntu-22.04` in CI (`.github/workflows/release.yml`),
-and CI itself only runs `ubuntu-latest`/`windows-latest` — there is no
-per-distribution test matrix. It should run on any glibc 2.17+ Linux, but
-"tested on Debian/Fedora/RHEL/CentOS/Arch/openSUSE" specifically has not been
-verified; treat those as untested rather than confirmed.
+The release build is made on Ubuntu 22.04. It uses your system's C library (glibc). A distribution of the same age or newer is the safe choice. Other distributions are not tested one by one.
 
 ## Troubleshooting
 
-### Permission Denied
+**"command not found" after install.** Check that `/usr/local/bin` is on your PATH:
 
 ```bash
-# If standard install fails, try user-local install
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | INSTALL_DIR=$HOME/.local/bin sh
-
-# Add to PATH
-export PATH="$HOME/.local/bin:$PATH"
+echo "$PATH" | tr ':' '\n' | grep -x /usr/local/bin
 ```
 
-### GLIBC Version Too Old
+If nothing prints, add `export PATH="/usr/local/bin:$PATH"` to `~/.bashrc` and open a new terminal.
 
-If you see: `version 'GLIBC_2.17' not found`:
+**"Permission denied" during install.** The script needs `sudo` to write to `/usr/local/bin`. Or install to your own folder:
 
 ```bash
-# Check your glibc version
-ldd --version
-
-# Solution 1: Upgrade your system
-sudo apt update && sudo apt upgrade
-
-# Solution 2: Build from source
-# See: Building from Source guide
+mkdir -p ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
-### Command Not Found
-
-```bash
-# Check if binary exists
-which takewhale
-
-# If not found, add to PATH
-export PATH="/usr/local/bin:$PATH"
-echo 'export PATH="/usr/local/bin:$PATH"' >> ~/.bashrc
-```
-
-### SSL Certificate Errors
-
-```bash
-# Update CA certificates
-sudo apt update
-sudo apt install ca-certificates
-
-# Or for Fedora/RHEL
-sudo dnf install ca-certificates
-```
-
-## Updating
-
-### Manual Update
-
-```bash
-# Re-run install script (downloads latest)
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | sh
-
-# Or download specific version manually
-wget https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz
-tar -xzf takewhale-0.9.0-rc.1-x86_64-linux.tar.gz
-sudo mv takewhale takewhale-server /usr/local/bin/
-```
-
-## Uninstalling
-
-There is no package-manager install path (see [Distribution-Specific Installation](#distribution-specific-installation) above), so uninstalling is manual:
-
-```bash
-sudo rm /usr/local/bin/takewhale /usr/local/bin/takewhale-server
-rm -rf ~/.takewhale
-```
-
-## Next Steps
-
-- [Quickstart Guide](../quickstart.md) - Get started in 5 minutes
-- [Configuration](../configuration.md) - Customize Takewhale
-- [CLI Reference](../cli/README.md) - Learn all commands
+For more help, see [Troubleshooting](../guides/troubleshooting.md).

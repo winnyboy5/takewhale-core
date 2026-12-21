@@ -1,133 +1,93 @@
 # Introduction
 
-Welcome to Takewhale-Core, a next-generation media versioning system built with Rust that replaces Git-LFS with intelligent compression, multi-backend storage, full branching support, and media-aware merging capabilities.
+Takewhale is version control for media and large files. You use it to save versions of images, video, audio, 3D files and other big files, and to share them with your team.
 
-## What is Takewhale-Core?
+This book covers version 0.9.0-rc.1, a release candidate.
 
-Takewhale-Core is a source-available version control system designed specifically for managing large binary files (media assets) with the same efficiency and flexibility that Git provides for source code. It solves the fundamental limitations of Git-LFS while providing a familiar Git-like interface.
+## What Takewhale does
 
-It is licensed under BUSL-1.1 — free to read, modify, fork and self-host, and free to run in production for small organisations (fewer than 10 people, under USD 250,000 revenue and under USD 1M equity funding, plus educational institutions, non-profits and open-source projects), but **not open source in the OSI sense**, because offering Takewhale to third parties as a hosted or managed service is reserved. See [License](#license) below.
+Takewhale keeps every version of your files. You can go back to any saved version, work on branches, and share your work through a server.
 
-## Key Features
+It is a standalone tool. It is not built on Git, and it cannot read Git repositories. The commands still feel familiar if you know Git.
 
-### High Performance
-- **Fast staging**: 25–240 MB/s for pre-compressed files (store-mode, zero CPU overhead); 80–240 MB/s for large video/PSD staging without chunking (release build)
-- **Efficient storage**: ~30% average savings across mixed media projects (up to 81–83% for individual well-compressing formats) via compression + dedup + delta encoding
-- **Parallel operations**: Optimized for modern multi-core systems
+## How it fits together
 
-### Multi-Backend Storage
-Support for 7 storage backends with zero vendor lock-in:
-- Local filesystem
-- Amazon S3
-- Azure Blob Storage
-- Backblaze B2
-- Google Cloud Storage
-- MinIO
-- DigitalOcean Spaces
+This picture shows where your files go when you save and share them.
 
-### Media-Aware Merging
-
-**Status: not yet available.** Takewhale can *analyse* images (PSD, PNG, JPEG,
-WebP), video (MP4, MOV, AVI), audio (WAV, MP3, FLAC) and 3D assets to determine
-whether two sets of edits overlap. It cannot yet **write** a merged file back
-in those formats, so there is no auto-merge to wire up: merging a binary file
-detects the conflict and checks out one side for you to resolve.
-
-Format *inspection* is available now via `takewhale media`, which parses PSD
-layers, video/audio streams and 3D model metadata.
-
-### Full Branching Support
-- Create, merge, and rebase branches just like Git
-- Branch protection (blocks deleting a protected branch locally)
-- Branch-specific storage optimization
-
-### Enterprise-Ready
-- BUSL-1.1 source-available license + commercial licensing
-- Audit trails and security features
-- Self-hosted or cloud deployment options
-
-## Who Should Use Takewhale-Core?
-
-Takewhale-Core is designed for teams and individuals working with large binary files:
-
-- **Game Developers**: Manage textures, models, and game assets
-- **VFX Artists**: Version video files, composites, and renders
-- **ML Engineers**: Track datasets and model files
-- **Design Teams**: Collaborate on PSD files and design assets
-- **Media Production**: Manage video, audio, and multimedia projects
-
-## How Does It Compare?
-
-| Feature | Takewhale-Core | Git-LFS | Perforce |
-|---------|--------------|---------|----------|
-| Architecture | Standalone native VCS | Git extension + server | Centralized VCS |
-| Branch Switch Speed | Instant (ref-based) | Instant (Git handles) | ⚠️ Copy-based |
-| Storage Savings (avg) | ~30% avg, up to 81% per-format (compression + dedup + delta) | ~0% (no dedup/delta) | 0–5% (RCS delta, vendor docs) |
-| Deduplication | ✅ Content-addressable | ❌ None | ✅ Server-side |
-| Multi-Backend Support | 7 backends | Server-dependent | Proprietary |
-| Media-Aware Merging | ⚠️ Conflict *detection* only — see above; no auto-merge yet | ❌ No | ⚠️ Limited |
-| Offline Commits | ✅ Full DVCS | ✅ (Git handles) | ❌ Server required |
-| Source available | ✅ BUSL-1.1 | ✅ MIT (open source) | ❌ No |
-
-## Quick Example
-
-```bash
-# Initialize a repository
-takewhale init my-project
-cd my-project
-
-# Add and commit media files
-takewhale add textures/*.png
-takewhale commit -m "Add game textures"
-
-# Create a feature branch
-takewhale branch create feature/new-assets
-
-# Work on the branch
-takewhale add models/*.fbx
-takewhale commit -m "Add 3D models"
-
-# Merge back to main
-takewhale branch switch main
-takewhale merge feature/new-assets
+```mermaid
+flowchart LR
+    A["Your files"] -->|"add + commit"| B["Your repository<br/>(.takewhale folder)"]
+    B -->|push| C["Takewhale server"]
+    C --> D["Storage<br/>(disk or cloud)"]
+    C -->|"pull or clone"| E["Your team"]
 ```
 
-## Getting Started
+- **Your files** are the normal files in your project folder.
+- **Your repository** is the `.takewhale` folder inside your project. It holds every saved version.
+- **The server** is the `takewhale-server` program. Your team pushes to it and pulls from it.
+- **Storage** is where the server keeps the data. It can be a local disk or a cloud bucket.
 
-Ready to get started? Head to the [Installation](./installation/README.md) guide to install Takewhale-Core on your platform, then follow the [Quickstart Guide](./quickstart.md) for a 5-minute tutorial.
+## Main features
+
+- **Stores big files well.** Takewhale splits large files into chunks. It stores each chunk only once, even when many versions share it.
+- **Compresses by file type.** It picks a compression method for each kind of file. Files that are already compressed, like JPEG or MP4, are stored as they are.
+- **Full branching.** You can create, switch, merge and rebase branches. A protected branch cannot be deleted by accident.
+- **File locks.** You can lock a file on the server, so nobody else changes it while you work.
+- **Many storage choices.** The server can keep data on a local disk, Amazon S3, S3-compatible services (such as MinIO, Backblaze B2 and DigitalOcean Spaces), Azure Blob Storage or Google Cloud Storage.
+- **Encryption.** You can turn on encryption for a repository with `takewhale key init`. You must do this while the repository is still empty.
+- **Desktop app.** A desktop app does the same work without a terminal. See [Desktop App](./guides/desktop-app.md).
+- **Media details.** `takewhale media info` reads details from image, PSD, video, audio and 3D files.
+
+> **Note:** Media-aware merging is not available yet. When two people change the same binary file, Takewhale finds the conflict. It cannot combine the two files for you. You pick which version to keep.
+
+## Who it is for
+
+Takewhale suits people who work with large files, for example:
+
+- 3D and VFX artists
+- game developers
+- designers who work with PSD and other design files
+- video and audio teams
+- machine learning teams with large model files
+
+## A short example
+
+These commands set your name, make a repository and save one file.
+
+```bash
+takewhale config set --global author.name "Your Name"
+takewhale config set --global author.email you@example.com
+takewhale init my-project
+cd my-project
+echo "first draft" > notes.txt
+takewhale add notes.txt
+takewhale commit -m "Add notes"
+takewhale log --oneline
+```
+
+The [Quickstart](./quickstart.md) explains each step. It also shows how to start a server and push your work to it.
 
 ## License
 
-Takewhale-Core is **source available** under the **Business Source License 1.1
-(BUSL-1.1)**.
+Takewhale is source available under the Business Source License 1.1 (BUSL-1.1). It is not open source in the OSI sense.
 
-- ✅ **Free for production use by small organisations**: fewer than 10 people,
-  under USD 250,000 annual revenue and under USD 1M of equity funding;
-  educational institutions, non-profits and open-source projects always
-  qualify (larger organisations need a Team or Enterprise licence)
-- ✅ Evaluation, pilots, testing and other non-production use are free for everyone
-- ✅ Read, modify, fork and self-host freely
-- ✅ Each release converts to **AGPL-3.0-or-later four years after publication**
-- ⚠️ Offering Takewhale *to third parties* as a hosted, managed or
-  software-as-a-service offering requires a commercial licence
+- You can read, change, fork and self-host the code.
+- Evaluation, testing and other non-production use are free for everyone.
+- Small organisations can use it in production for free. A small organisation has fewer than 10 people, under USD 250,000 yearly revenue and under USD 1 million of equity funding.
+- Schools, non-profits and open-source projects also count as small organisations, under the terms in the license.
+- Offering Takewhale to others as a hosted or managed service needs a commercial license.
+- Each release changes to AGPL-3.0-or-later four years after it is published.
 
-Not open source in the OSI sense — the competing-service restriction is a
-field-of-use limit, which the Open Source Definition does not permit.
+The [LICENSE](https://github.com/winnyboy5/takewhale-core/blob/main/LICENSE) file has the binding terms. [LICENSE-COMMERCIAL.md](https://github.com/winnyboy5/takewhale-core/blob/main/LICENSE-COMMERCIAL.md) explains what needs a commercial license.
 
-See [LICENSE](https://github.com/winnyboy5/takewhale-core/blob/main/LICENSE) for the
-governing terms and
-[LICENSE-COMMERCIAL.md](https://github.com/winnyboy5/takewhale-core/blob/main/LICENSE-COMMERCIAL.md)
-for what needs a commercial licence.
+## Where to go next
 
-## Community and Support
+1. [Install Takewhale](./installation/README.md) on your computer.
+2. Follow the [Quickstart](./quickstart.md) to save and share your first files.
+3. Read [Settings](./configuration.md) to learn where settings live.
+4. Look up any command in the [Command Reference](./cli/README.md).
 
-- **GitHub**: [winnyboy5/takewhale-core](https://github.com/winnyboy5/takewhale-core)
-- **Documentation**: [https://winnyboy5.github.io/takewhale-core](https://winnyboy5.github.io/takewhale-core)
-- **Issues**: [GitHub Issues](https://github.com/winnyboy5/takewhale-core/issues)
+## Get help
 
-## What's Next?
-
-- [Installation Guide](./installation/README.md) - Install Takewhale-Core on your platform
-- [Quickstart Guide](./quickstart.md) - Get up and running in 5 minutes
-- [CLI Reference](./cli/README.md) - Comprehensive command reference
-- [Architecture](./architecture/README.md) - Learn how Takewhale-Core works
+- Source code: [winnyboy5/takewhale-core](https://github.com/winnyboy5/takewhale-core)
+- Report a problem: [GitHub Issues](https://github.com/winnyboy5/takewhale-core/issues)

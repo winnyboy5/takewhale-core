@@ -1,177 +1,101 @@
-# macOS Intel Installation
+# macOS Intel
 
-Takewhale-Core provides native binaries optimized for Intel-based Macs.
+This page shows how to install Takewhale on a Mac with an Intel chip. For other ways to install, see [Install Takewhale](./README.md).
 
-## Quick Install
+> **Tip:** Not sure which chip you have? Run `uname -m`. It prints `x86_64` on an Intel Mac. If it prints `arm64`, see [macOS Apple Silicon](./macos-arm64.md).
 
-```bash
-# Not published: there is no takewhale/tap. Use the install script instead:
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | sh
-```
-
-## Alternative Installation Methods
-
-### Direct Binary Download
+## Quick install
 
 ```bash
-# Download latest Intel binary
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-macos.tar.gz \
-  | sudo tar xz -C /usr/local/bin
-
-# Verify
-takewhale --version
+curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 sh
 ```
 
-### Using Installation Script
+The script picks the build for your chip. It installs `takewhale` in `/usr/local/bin` and asks for your password when it needs to. It does not install `takewhale-server`.
+
+## Install with Homebrew
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | sh
+brew install winnyboy5/tap/takewhale
 ```
 
-## macOS Gatekeeper Approval
+This installs `takewhale` and `takewhale-server`. If `brew` cannot find the formula, use the install script.
 
-First run may require security approval:
+## Install from the archive
+
+1. Download the archive and its checksum:
+
+   ```bash
+   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-macos.tar.gz
+   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-macos.tar.gz.sha256
+   ```
+
+2. Check the download. You see `OK` when it matches:
+
+   ```bash
+   shasum -a 256 -c takewhale-0.9.0-rc.1-x86_64-macos.tar.gz.sha256
+   ```
+
+3. Unpack it and copy both programs onto your PATH:
+
+   ```bash
+   tar xzf takewhale-0.9.0-rc.1-x86_64-macos.tar.gz
+   sudo mkdir -p /usr/local/bin
+   sudo install -m 755 takewhale takewhale-server /usr/local/bin/
+   ```
+
+4. Check that it works:
+
+   ```bash
+   takewhale --version
+   ```
+
+## If macOS blocks the program
+
+The programs are not signed yet. If you downloaded the archive with a web browser, macOS may say it "cannot be opened because the developer cannot be verified".
+
+Remove the download mark, then try again:
 
 ```bash
-# If you see "cannot be opened because the developer cannot be verified"
-xattr -d com.apple.quarantine /usr/local/bin/takewhale
-
-# Or approve via System Preferences
-# System Preferences → Security & Privacy → General → "Allow Anyway"
+xattr -d com.apple.quarantine /usr/local/bin/takewhale /usr/local/bin/takewhale-server
 ```
 
-## Desktop App
+Or open System Settings, go to Privacy & Security, and choose **Allow Anyway**.
 
-The `.dmg` does not touch your PATH. Choose **Add takewhale to PATH** in the app's Settings (after moving the app to `/Applications`) to link `/usr/local/bin/takewhale` (macOS asks for an administrator password). See [Desktop App](../guides/desktop-app.md#installing).
+## Desktop app
 
-## Post-Installation Setup
+The desktop app comes as a `.dmg` disk image. It does not change your PATH by itself. Move the app to `/Applications`, open it, and choose **Add takewhale to PATH** in Settings. macOS asks for your password, then links `/usr/local/bin/takewhale`.
 
-### Shell Completions
+See [Desktop App](../guides/desktop-app.md#install-the-app) for the first-run warning.
 
-#### Zsh (default on macOS 10.15+)
+## Tab completion
+
+zsh is the default shell on macOS. Write the completion file to a folder in your `fpath`:
 
 ```bash
-takewhale completions zsh > /usr/local/share/zsh/site-functions/_takewhale
+mkdir -p ~/.zfunc
+takewhale completions zsh > ~/.zfunc/_takewhale
 ```
 
-#### Bash
+Then add `fpath=(~/.zfunc $fpath)` before `compinit` in `~/.zshrc`, and open a new terminal.
 
-```bash
-brew install bash-completion
-takewhale completions bash > /usr/local/etc/bash_completion.d/takewhale
-```
+## What the build needs
 
-### Environment Variables
-
-Add to `~/.zshrc`:
-
-```bash
-
-# Optional: Enable debug logging
-export TAKEWHALE_LOG=info
-```
-
-## System Requirements
-
-- **macOS Version**: 10.15 Catalina or later
-- **CPU**: Intel Core 2 Duo or later
-- **RAM**: 512MB minimum, 2GB recommended
-- **Disk**: 100MB for binaries
-- **Xcode**: Command Line Tools (optional, for some features)
-
-### Install Xcode Command Line Tools
-
-```bash
-xcode-select --install
-```
-
-## Verification
-
-```bash
-# Check version
-takewhale --version
-
-# Verify a repository's integrity (run inside a repo)
-takewhale fsck --full
-
-# Create test repo
-mkdir ~/test-takewhale
-cd ~/test-takewhale
-takewhale init
-```
-
-Expected output:
-```
-takewhale-core 0.3.0-rc.5
-✓ All checks passed
-✓ Initialized empty Takewhale repository in .takewhale/
-```
+The Intel build is made on a GitHub macOS 15 Intel runner. Older macOS versions are not tested.
 
 ## Troubleshooting
 
-### "takewhale" cannot be opened
+**"command not found" after install.** Check that `/usr/local/bin` is on your PATH:
 
 ```bash
-# Remove quarantine attribute
-xattr -d com.apple.quarantine /usr/local/bin/takewhale
-
-# If that doesn't work, explicitly allow in System Preferences
-open "x-apple.systempreferences:com.apple.preference.security"
+echo "$PATH" | tr ':' '\n' | grep -x /usr/local/bin
 ```
 
-### Command Not Found
+If nothing prints, add `export PATH="/usr/local/bin:$PATH"` to `~/.zshrc` and open a new terminal.
+
+**The script fails to move the file.** A new Mac may have no `/usr/local/bin` folder. Create it, then run the script again:
 
 ```bash
-# Check if binary exists
-which takewhale
-
-# If not found, check PATH
-echo $PATH
-
-# Add /usr/local/bin to PATH
-export PATH="/usr/local/bin:$PATH"
-echo 'export PATH="/usr/local/bin:$PATH"' >> ~/.zshrc
+sudo mkdir -p /usr/local/bin
 ```
 
-### Homebrew Not Found
-
-```bash
-# Install Homebrew first
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-```
-
-### Permission Issues
-
-```bash
-# If brew install fails with permissions
-sudo chown -R $(whoami) /usr/local/bin /usr/local/lib /usr/local/share
-
-# Retry installation
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | sh
-```
-
-## Updating
-
-### Manual Update
-
-```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-macos.tar.gz \
-  | sudo tar xz -C /usr/local/bin
-```
-
-## Uninstalling
-
-There is no Homebrew tap (see above), so uninstalling is manual:
-
-### Manual Uninstall
-
-```bash
-sudo rm /usr/local/bin/takewhale
-rm -rf ~/.takewhale
-```
-
-## Next Steps
-
-- [Quickstart Guide](../quickstart.md) - Get started in 5 minutes
-- [Configuration](../configuration.md) - Customize Takewhale
-- [CLI Reference](../cli/README.md) - Learn all commands
+For more help, see [Troubleshooting](../guides/troubleshooting.md).
