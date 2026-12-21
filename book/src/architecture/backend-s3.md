@@ -1,6 +1,6 @@
 # Amazon S3 Backend
 
-The S3 backend keeps your data in an Amazon S3 bucket. The same `backend = "s3"` value also serves MinIO, Backblaze B2 and DigitalOcean Spaces, through the `endpoint` key.
+The S3 backend keeps your data in an Amazon S3 bucket. The same `backend = "s3"` value also serves MinIO, and Backblaze B2 and DigitalOcean Spaces (untested), through the `endpoint` key.
 
 Pick it when your team already uses AWS, or when people in many places push and pull large files.
 

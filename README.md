@@ -63,7 +63,8 @@ flowchart LR
 - **`takewhale-server`** shares repositories with your team. It is optional.
 - **The desktop app** runs the same `takewhale` program for every action.
 - **Storage** can be a local folder, AWS S3, MinIO and other S3-compatible
-  services, Azure Blob Storage or Google Cloud Storage.
+  services, Azure Blob Storage or Google Cloud Storage. Backblaze B2 and
+  DigitalOcean Spaces are untested.
 
 ## What it does
 

@@ -1,5 +1,7 @@
 # DigitalOcean Spaces Backend
 
+> **Untested:** Takewhale has not been tested against a real DigitalOcean Spaces account yet. It uses the same S3-compatible code as MinIO, which is tested, so it should work. Check it with a test repository before you rely on it.
+
 DigitalOcean Spaces is a cloud storage service with an S3-compatible API. Takewhale talks to it with `backend = "s3"` and the Spaces `endpoint` address.
 
 Pick it when your team already runs its servers on DigitalOcean.

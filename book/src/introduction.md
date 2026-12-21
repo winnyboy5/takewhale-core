@@ -33,7 +33,7 @@ flowchart LR
 - **Compresses by file type.** It picks a compression method for each kind of file. Files that are already compressed, like JPEG or MP4, are stored as they are.
 - **Full branching.** You can create, switch, merge and rebase branches. A protected branch cannot be deleted by accident.
 - **File locks.** You can lock a file on the server, so nobody else changes it while you work.
-- **Many storage choices.** The server can keep data on a local disk, Amazon S3, S3-compatible services (such as MinIO, Backblaze B2 and DigitalOcean Spaces), Azure Blob Storage or Google Cloud Storage.
+- **Many storage choices.** The server can keep data on a local disk, Amazon S3, S3-compatible services such as MinIO (Backblaze B2 and DigitalOcean Spaces should work but are untested), Azure Blob Storage or Google Cloud Storage.
 - **Encryption.** You can turn on encryption for a repository with `takewhale key init`. You must do this while the repository is still empty.
 - **Desktop app.** A desktop app does the same work without a terminal. See [Desktop App](./guides/desktop-app.md).
 - **Media details.** `takewhale media info` reads details from image, PSD, video, audio and 3D files.

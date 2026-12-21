@@ -17,9 +17,11 @@ You pick a backend with the `backend` key under `[storage]` in `.takewhale/confi
 
 S3-compatible services use `backend = "s3"` with an `endpoint` key. These have their own pages:
 
-- [MinIO](./backend-minio.md), which you run yourself
-- [Backblaze B2](./backend-b2.md)
-- [DigitalOcean Spaces](./backend-do.md)
+- [MinIO](./backend-minio.md), which you run yourself (tested)
+- [Backblaze B2](./backend-b2.md) (untested)
+- [DigitalOcean Spaces](./backend-do.md) (untested)
+
+B2 and Spaces use the same code as MinIO, but no test has run against the real services yet.
 
 The config schema also has a `multi` value. It is not supported. A repository set to `multi` fails the config check.
 
@@ -38,7 +40,7 @@ flowchart TD
     D -->|AWS| S["Amazon S3"]
     D -->|Azure| Z["Azure Blob"]
     D -->|Google| G["Google Cloud Storage"]
-    D -->|Other| O["B2 or Spaces"]
+    D -->|Other| O["B2 or Spaces (untested)"]
 ```
 
 - Pick the cloud your team already uses. Keys and billing then stay in one place.
