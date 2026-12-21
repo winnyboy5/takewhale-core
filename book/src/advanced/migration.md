@@ -1,184 +1,183 @@
-# Repository Migration
+# Moving Files into Takewhale
 
-Migrating from other version control systems to Takewhale.
+This page shows how to bring existing media into a new Takewhale repository.
+Use it when your files live in Git LFS, in a Git repository, or in plain folders.
 
-## From Git-LFS
+Takewhale has no import command.
+You copy in the current files, include them, and save a first version.
+Older history from another tool does not come across.
 
-If you currently use Git-LFS to store large media files, you can migrate your assets to Takewhale while keeping source code in Git.
+## The steps in one picture
 
-### Step 1: Pull all LFS content locally
+The diagram shows the steps every move follows.
 
-```bash
-git lfs pull
+```mermaid
+flowchart LR
+    A["Get the files<br/>on disk"] --> B["takewhale init"]
+    B --> C["takewhale add"]
+    C --> D["takewhale commit"]
+    D --> E["takewhale push"]
+    E --> F["Check with<br/>fsck and stats"]
 ```
 
-This downloads all LFS-tracked files to your working tree.
+## Before you start
 
-### Step 2: Initialize a Takewhale repository
-
-```bash
-takewhale init
-```
-
-### Step 3: Add all media files
+Set your name once, or `commit` stops with an error:
 
 ```bash
-# For parallel ingestion (recommended)
-takewhale add --jobs $(nproc) --all
+takewhale config set --global author.name "Your Name"
+takewhale config set --global author.email you@example.com
 ```
 
-This processes all files in the current directory. For large collections (hundreds of GB), expect several minutes to several hours depending on file count, file types, and hardware.
+## From Git LFS
 
-### Step 4: Commit
+1. Download every Git LFS file into your working folder.
 
-```bash
-takewhale commit -m "Initial import from Git-LFS"
-```
+   ```bash
+   git lfs pull
+   ```
 
-### Step 5: Configure a remote and push
+2. Make a Takewhale repository in the same folder.
 
-```bash
-# In .takewhale/config.toml
-[remotes.origin]
-url = "http://media-server.example.com/my-project"
-```
+   ```bash
+   takewhale init
+   ```
 
-```bash
-takewhale push origin main
-```
+3. Tell Takewhale to skip the Git folder and your code.
+   Takewhale does not skip `.git/` by itself.
 
-### Ongoing workflow
+   ```bash
+   printf '.git/\nsrc/\n' > .takewhaleignore
+   ```
 
-After migration, continue tracking code with Git and assets with Takewhale:
+   Change `src/` to the folders that Git should keep.
+
+4. Include every file that is left.
+
+   ```bash
+   takewhale add --all
+   ```
+
+5. Save the first version.
+
+   ```bash
+   takewhale commit -m "Import from Git LFS"
+   ```
+
+6. Add your server and push.
+
+   ```bash
+   takewhale remote add origin https://media-server.example.com/my-project
+   takewhale push -u origin main
+   ```
+
+7. In Git, stop tracking the media files.
+   Remove their lines from `.gitattributes`.
+
+After the move, Git keeps your code and Takewhale keeps your media:
 
 ```
 project/
-├── .git/       ← Git repository for code
-├── .takewhale/  ← Takewhale repository for assets
-├── src/        ← tracked by Git
-└── assets/     ← tracked by Takewhale
+├── .git/              Git, for code
+├── .takewhale/        Takewhale, for media
+├── .takewhaleignore   lists .git/ and the code folders
+├── src/               kept by Git
+└── assets/            kept by Takewhale
 ```
 
-Remove large files from Git-LFS tracking in `.gitattributes` and stop using `git lfs track`.
+## From a Git repository with large files
 
----
+1. Find the large files in the current version.
+   This lists files over 10 MiB:
 
-## From Plain Git (Large Files in History)
+   ```bash
+   find . -path ./.git -prune -o -type f -size +10M -print
+   ```
 
-If your Git repository has large binary files committed directly:
+2. Copy them to a new folder.
 
-### Step 1: Export the current state of large files
+   ```bash
+   mkdir ../media
+   cp -r assets ../media/
+   ```
+
+3. Make the Takewhale repository there and save.
+
+   ```bash
+   cd ../media
+   takewhale init
+   takewhale add --all
+   takewhale commit -m "Import from Git"
+   ```
+
+Removing the large files from Git's own history is a separate Git task.
+Takewhale does not do it.
+
+## From plain folders
 
 ```bash
-# Identify large files in Git history
-git rev-list --objects --all | \
-  git cat-file --batch-check='%(objecttype) %(objectname) %(objectsize) %(rest)' | \
-  awk '/^blob/ && $3 > 10485760 {print $4, $3}' | sort -k2 -rn
-```
-
-### Step 2: Copy large files to a separate directory
-
-```bash
-mkdir ../media-export
-# Copy each identified large file:
-cp assets/video.mp4 ../media-export/
-cp assets/textures/ ../media-export/ -r
-```
-
-### Step 3: Import into Takewhale
-
-```bash
-mkdir ../my-media-repo
-cd ../my-media-repo
+cd /path/to/media
 takewhale init
-takewhale add --jobs $(nproc) ../media-export/
-takewhale commit -m "Initial import from Git"
+takewhale add --all
+takewhale commit -m "First import"
 ```
 
-### Step 4: Remove large files from Git history (optional)
-
-Use [`git filter-repo`](https://github.com/newren/git-filter-repo) to remove large files from Git history and reduce repository size:
-
-```bash
-pip install git-filter-repo
-git filter-repo --strip-blobs-bigger-than 10M
-```
-
----
-
-## From File System (No VCS)
-
-If your media assets are on a file system with no version control:
+For a very large collection, save one folder at a time.
+Each version stays small, and a stop halfway loses less work.
 
 ```bash
-takewhale init
-takewhale add --jobs $(nproc) /path/to/media/
-takewhale commit -m "Initial import"
-```
-
-For very large collections (TB-scale), run add in batches by directory:
-
-```bash
-for dir in /media/project/*/; do
-  takewhale add --jobs 16 "$dir"
-  takewhale commit -m "Import $(basename "$dir")"
+for dir in */; do
+  takewhale add "$dir"
+  takewhale commit -m "Import $dir"
 done
 ```
 
----
+> **Tip:** `takewhale add` uses one worker per CPU core, up to 8.
+> Set `--jobs` to change it, for example `takewhale add --jobs 4 --all`.
 
-## Verifying the Migration
-
-After migration, verify all files were ingested correctly:
+## Check the result
 
 ```bash
-# Check object integrity
 takewhale fsck
-
-# Review statistics
 takewhale stats
 ```
 
-`takewhale verify` has no per-file spot-check: its `--path` flag selects the
-*repository* root (same as `-C`), not a file inside it, and `[COMMIT]` takes a
-commit-ish, not a file path (`takewhale verify --help`). For a fuller report use
-`takewhale verify --detailed`; there is no flag to verify a single file's
-checksum in isolation.
+- `fsck` checks that every stored object is intact.
+- `stats` shows how much space your repository uses.
 
----
+For a deeper check of every version:
 
-## Storage Efficiency After Migration
+```bash
+takewhale verify --checksums
+takewhale verify --detailed
+```
 
-How much you save depends almost entirely on whether your bytes are already
-compressed. The figures below are **measured**, from the per-family economics of
-QA campaign `20260909-ga52` and the chain fixtures in
-[BENCHMARKS.md](../../../BENCHMARKS.md) — not estimates.
+`verify` checks versions, not single files.
+There is no flag to check one file on its own.
 
-| Content type | Measured savings vs raw files | Why |
-|---|---|---|
-| Layered design files (PSD) | **67%** | Layer data is stored less aggressively compressed, so unchanged layers dedup across edits |
-| Vector / page containers (SVG) | **67%** | Structured text deltas well |
-| Uncompressed audio (WAV) | **95%** | Raw PCM; both compression and delta apply |
-| 3D meshes (GLB, STL, PLY, DAE) | **80%** on a GLB version chain (39.5 → 7.8 MB); 33–83% per-edit | Float-heavy geometry compresses and deltas extremely well |
-| Illustrator / PDF containers (AI) | **26%** | Embedded streams are already compressed; only structure deltas |
-| ML weights (safetensors, NPZ) | **45–77%** | Large float arrays; content-dependent |
-| Photos (JPEG, PNG) | **0%** | Already compressed — stored as-is, by design |
-| Video, including master + proxy variants | **0%** | Already compressed. Two encodes of the same footage share no *bytes*, so chunk dedup cannot see the shared frames |
-| FLAC | **0%** | Already losslessly compressed |
+## How much space you save
 
-**Aggregate on a mixed real-file corpus: ~26.5%.** That number is lower than most
-rows above because real repositories are dominated by pre-compressed bytes —
-video and JPEG pull the average down no matter how well PSD and WAV do. Estimate
-your own result from your *format mix*, not from the best row in this table.
+It depends mostly on whether your files are already compressed.
+The figures below were measured on test files, as listed in [BENCHMARKS.md](https://github.com/winnyboy5/takewhale-core/blob/main/BENCHMARKS.md).
 
-Run `takewhale stats` after committing multiple versions to see your actual
-compression and deduplication ratios.
+| File type | Space saved over several versions |
+|-----------|-----------------------------------|
+| WAV audio | about 95% |
+| NPZ arrays | about 77% |
+| PSD and SVG | about 67% |
+| Safetensors | about 45% |
+| Illustrator (AI) | about 26% |
+| JPEG, PNG, FLAC, video | 0%. They are already compressed and are stored as is. |
 
----
+On a mixed set of real files, the measured saving was about 26.5%.
+That number is from an older release, 0.2.8-beta.1.
+Most real repositories hold many already compressed files, which save nothing.
 
-## See Also
+After you save a few versions, run `takewhale stats` to see your own numbers.
 
-- [Takewhale vs Git-LFS](../reference/vs-git-lfs.md)
-- [Performance Optimization](../guides/performance.md)
-- [Large File Optimization](./large-files.md)
+## See also
+
+- [Takewhale and Git LFS](../reference/vs-git-lfs.md)
+- [Large Files](./large-files.md)
 - [Storage Backend Configuration](../guides/storage-config.md)
+- [Basic Workflow](../guides/basic-workflow.md)

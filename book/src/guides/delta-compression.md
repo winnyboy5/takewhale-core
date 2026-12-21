@@ -1,249 +1,193 @@
 # Delta Compression Guide
 
-Complete guide to understanding and optimizing delta compression in Takewhale.
+This page explains how Takewhale stores only the differences between versions of a file.
+Read it when you want to know why a repository is the size it is, or why a file was stored whole.
 
-## What is Delta Compression?
+A **delta** is the difference between two versions of a file. Storing a delta instead of a full copy saves space.
 
-Delta compression stores only the differences between file versions instead of complete copies:
+## How it saves space
 
-```
-Traditional Storage:
-  v1.psd: 500 MB
-  v2.psd: 500 MB (full copy)
-  v3.psd: 500 MB (full copy)
-  Total: 1,500 MB
+The diagram shows three versions of one file. Only the first is stored whole.
 
-Delta Compression:
-  v1.psd: 500 MB (base)
-  v2.psd: 15 MB (delta from v1)
-  v3.psd: 8 MB (delta from v2)
-  Total: 523 MB (65% savings!)
+```mermaid
+flowchart LR
+    V1["Version 1: stored whole"] --> V2["Version 2: difference only"]
+    V2 --> V3["Version 3: difference only"]
 ```
 
-## How Takewhale Applies Delta Compression
+How much you save depends on how much each version changes. Takewhale does not promise a fixed saving.
+Use `takewhale stats --compression` to see the real numbers for your repository.
 
-### Automatic Detection
+## When Takewhale uses a delta
 
-Delta is automatic. There is no flag that turns it on, and the decision runs
-in three stages — a candidate has to clear all three:
+Delta is automatic. There is no flag to turn it on.
+The diagram shows the three checks a file must pass.
 
-1. **Is this file type worth trying?** (`should_use_delta`) For files under
-   5 MiB, decided by extension, not by a global size floor. Files of 5 MiB or
-   more skip this table: they are chunked from disk, and delta is decided per
-   chunk by codec (chunks of lossy codecs such as H.264, H.265, VP9, AV1, AAC,
-   Opus, Vorbis and MP3 skip delta). Uncompressed raster and audio
-   (`psd`, `tif`, `bmp`, `wav`, `aiff`), text and code, and text-based 3D
-   formats (`obj`, `gltf`, `stl`, `step`) are always attempted. Already-
-   compressed formats — `jpg`, `png`, `webp`, `gif`, `zip`, `gz`, `7z` — are
-   always skipped, because there is nothing left to find. A few types are
-   size-conditional: compressed video (`mp4`, `mkv`, `flv`, `wmv`) only above
-   100 MB, and PDF containers (`ai`, `indd`, `idml`, `pdf`) only above 50 MB,
-   where even partial similarity in unchanged embedded images is worth the CPU.
-2. **Is a similar enough base available?** Content similarity must clear the
-   per-type threshold in the table below, *and* the candidate base's overall
-   size must be within a per-type ratio of the target's size
-   (`get_size_ratio_threshold` in `similarity.rs` — a tighter allowance for
-   video/3D-scene/game-engine formats at 0.70, creative-container and ML
-   formats at 0.50, everything else at the same 0.80 default).
-3. **Did it actually help?** The encoded delta must come out below a
-   codec-aware threshold of the full object (`delta_ratio_threshold` in
-   `crates/takewhale-versioning/src/odb/mod.rs`): 0.60 for ProRes/DNxHR/JPEG2000/raw
-   video, 0.90 for subtitle/metadata chunks, **0.80 for everything else**.
-   At or above the threshold the delta is discarded and the object is stored
-   whole — a delta that barely saves anything is not worth the
-   reconstruction cost.
+```mermaid
+flowchart TD
+    A[New version] --> B{"Type worth trying?"}
+    B -- no --> W[Stored whole]
+    B -- yes --> C{"Similar base found?"}
+    C -- no --> W
+    C -- yes --> D{"Delta small enough?"}
+    D -- no --> W
+    D -- yes --> S[Stored as delta]
+```
 
-### Similarity Thresholds by File Type
+### Check 1: Is the file type worth trying?
 
-| File Type | Threshold | Behavior |
-|-----------|-----------|----------|
-| **AI/PDF/InDesign** | 0.15 | Very aggressive (compressed streams, structural similarity) |
-| **DOCX/XLSX/PPTX** (Office) | 0.20 | Aggressive (ZIP containers, shared structure) |
-| **MP4/MOV** (Video) | 0.50 | Moderate (metadata/timeline changes) |
-| **WAV/AIF** (Audio) | 0.65 | Medium (clip edits) |
-| **JPG/PNG** (Compressed images) | 0.70 | Moderate — but see the note below |
-| **OBJ/FBX/GLTF/GLB** (3D interchange) | 0.70 | Moderate (geometry changes) |
-| **MA/MB** (Maya) | 0.50 | Moderate |
-| **BLEND/C4D** (3D scenes) | 0.40 | Aggressive (heavy per-edit diffs) |
-| **HIP** (Houdini) | 0.35 | Aggressive |
-| **DRP/FCPBUNDLE/AVB** (NLE projects) | 0.25 | Very aggressive |
-| **PTX/ALS/FLP** (DAW projects) | 0.55 | Medium |
-| **DWG/DXF** (CAD) | 0.45 | Moderate |
-| **RVT/RFA** (Revit) | 0.30 | Aggressive |
-| **TXT/Code** | 0.85 | Conservative (small changes matter) |
-| **JSON/YAML/TOML/XML** (Config) | 0.95 | Very conservative (exact matches preferred) |
-| **Default** | 0.30 | Global minimum (`MIN_SIMILARITY_THRESHOLD`) |
+Files of 5 MiB or more are split into chunks while they are read. For them, Takewhale decides per chunk.
 
-**Lower threshold** = more files use delta compression
-**Higher threshold** = only very similar files use delta
+For files under 5 MiB, Takewhale decides by file extension:
 
-Note **PSD sits with the AI/PDF group at 0.15, not with the images at 0.70**:
-it is a layered container of embedded compressed streams, structurally much
-closer to InDesign than to a flat JPEG. And the 0.70 on JPG/PNG never applies
-in practice — stage 1 skips those types outright.
+| Files | Tried? |
+|---|---|
+| Text and code: `txt`, `md`, `json`, `xml`, `html`, `css`, `js`, `ts`, `py`, `rs`, `go`, `java`, `c`, `cpp`, `h`, `hpp` | Always |
+| Uncompressed images and audio: `psd`, `tif`, `tiff`, `bmp`, `wav`, `aiff` | Always |
+| `avi`, `mov` | Always |
+| Text-like 3D and vector: `obj`, `gltf`, `dae`, `ply`, `stl`, `stp`, `step`, `eps`, `svg` | Always |
+| Binary 3D: `glb`, `fbx`, `blend`, `abc`, `usd`, `usda`, `usdc` | Only above 1 MiB |
+| Compressed images: `jpg`, `jpeg`, `png`, `webp`, `gif` | Never |
+| Archives: `zip`, `gz`, `bz2`, `7z`, `rar` | Never |
+| `mp4`, `mkv`, `flv`, `wmv`, `ai`, `indd`, `pdf` and other types | Not under 5 MiB. Their size gates are higher than 5 MiB |
 
-These thresholds are compile-time constants in
-`crates/takewhale-versioning/src/similarity.rs`. **They are not configurable**,
-by config file or by environment variable; making them so is a tracked backlog
-item, not a current feature.
+Already-compressed files are skipped because a delta finds almost nothing in them.
 
-## Checking Delta Status
+### Check 2: Is a similar enough base available?
 
-Takewhale has no per-object delta inspector — no `show --similarity`, no
-`stats --delta-report`, no `verify --check-deltas`. What exists is aggregate
-and repository-wide:
+Takewhale compares the new version with an earlier one. The two must be similar enough.
+The table shows how similar they must be. A lower number means delta is used more often.
+
+| File type | Similarity needed |
+|---|---|
+| `ai`, `indd`, `idml`, `eps`, `pdf`, `psd`, `psb` | 0.15 |
+| `safetensors`, `gguf`, `ggml` | 0.15 |
+| `docx`, `xlsx`, `pptx`, `odt`, `ods`, `odp` | 0.20 |
+| `drp`, `fcpbundle`, `avb`, `avp` | 0.25 |
+| `rvt`, `rfa` | 0.30 |
+| `hip`, `uasset`, `umap` | 0.35 |
+| `blend`, `c4d`, `unity`, `prefab` | 0.40 |
+| `dwg`, `dxf` | 0.45 |
+| `mp4`, `mov`, `avi`, `mkv`, `ma`, `mb` | 0.50 |
+| `ptx`, `als`, `flp`, `logic` | 0.55 |
+| `wav`, `aiff`, `mp3`, `flac` | 0.65 |
+| `jpg`, `png`, `obj`, `fbx`, `gltf`, `glb` | 0.70 |
+| Text and code | 0.85 |
+| `json`, `yaml`, `toml`, `xml` | 0.95 |
+| Anything else | 0.30 |
+
+The two files must also be close in size. For most files the smaller must be at least 0.80 of the larger.
+Video, 3D scenes and game-engine files allow 0.70. Office files and edit projects allow 0.60. Layout files and ML weights allow 0.50.
+
+These numbers are built into Takewhale. You cannot change them in config or with environment variables.
+
+### Check 3: Is the delta small enough?
+
+Takewhale keeps a delta only if it is clearly smaller than the full version.
+
+| Content | Delta must be smaller than |
+|---|---|
+| Most content | 0.80 of the full size |
+| ProRes, DNxHR, JPEG 2000 and raw video | 0.60 of the full size |
+| Subtitle and metadata parts | 0.90 of the full size |
+
+Otherwise the version is stored whole.
+
+## Turn delta off for one file
 
 ```bash
-# Compression metrics across the repository
-$ takewhale stats --compression
-
-# Everything stats knows, as JSON
-$ takewhale stats --all --json
+takewhale add --no-delta huge-video.mp4
 ```
 
-To watch the decision for a single file, turn on the log for the add path:
+There is no way to force delta on. If a file fails a check, it is stored whole.
+
+## Delta chains
+
+A **chain** is a run of deltas, each built on the one before. Reading a version applies the chain in order.
+
+- A chain is at most **10** deep. At the limit, Takewhale builds the new delta from the whole copy at the start of the chain. The chain then starts again at one step.
+- You never need to tidy chains by hand.
+
+## Store old versions as differences later
+
+`takewhale gc --repack` can shrink history after the fact. It runs only when you ask.
+
+- It stores older versions as differences from the next newer version. The newest version stays whole.
+- These chains are at most 10 deep. Each read is checked against its BLAKE3 hash.
+- Large chunked files get the same treatment, in chains at most 4 deep.
+- With remotes set up, a large file version is converted only when every remote has it.
+- Freed chunks are deleted by a later `gc`, after `TAKEWHALE_GC_GRACE_SECS` (default 3600 seconds).
+- `push` and `clone` always send whole data. A remote never stores these differences.
+
+See [`takewhale gc`](../cli/gc.md).
+
+## Check your savings
 
 ```bash
-$ TAKEWHALE_LOG=warn,takewhale=debug takewhale add large-file.psd
+takewhale stats --compression
+takewhale stats --all --json
 ```
 
-Keep the leading `warn,` — a bare target directive silences every other
-target, which has produced more than one confusing debugging session in this
-repository.
-
-### Overriding for a single file
-
-One override exists, and it only goes one way:
+To see the decision for one file, turn on logging:
 
 ```bash
-# Skip delta for this file
-$ takewhale add --no-delta huge-video.mp4
+TAKEWHALE_LOG=warn,takewhale=debug takewhale add large-file.psd
 ```
 
-There is no force-on counterpart. If the type gate, the similarity threshold,
-or the benefit gate rejects a file, nothing on the command line overrides
-that — the object is stored whole.
+> **Tip:** Keep the `warn,` at the start. Without it, other log messages are hidden.
 
-## Delta Chains
-
-Delta chains form when multiple versions are stored:
-
-```
-Base (v1) -> d2 -> d3 -> d4 -> d5
-```
-
-Reconstruction applies the deltas in sequence, so a deep chain costs more to
-read than a shallow one. Takewhale bounds this for you: `MAX_DELTA_DEPTH` is
-**10**, enforced on both the write and the read side
-(`crates/takewhale-versioning/src/odb/mod.rs`). A chain that would exceed it
-gets a fresh base instead, and `get_chunk` refuses to reconstruct past it.
-
-Two consequences:
-
-- **You cannot end up with a depth-50 chain.** Guidance elsewhere about
-  "optimizing chains over 20 deep" describes a situation this cap makes
-  unreachable.
-- **There is no chain-optimization command**, because there is no unbounded
-  chain to optimize.
-- **`takewhale gc --repack` stores older versions as differences from the next
-  newer version** (a second kind of difference, called ZP). It runs only when
-  you ask for it, never on `add` or auto-gc. The newest version stays whole,
-  chains are at most 10 deep, a difference is kept only if it is smaller, and
-  every read is checked against the BLAKE3 hash. `push` and `clone` send
-  whole objects.
-- **A large file that `add` stored as chunks is handled by the same command.**
-  `gc --repack` stores an old chunked version as one difference from the next
-  newer version, in a chain at most **4** deep. It keeps the difference only
-  when it is smaller than the chunks only that version uses. With remotes
-  configured, only a version that every remote already has is converted. `push`
-  sends such a version as chunks again, so a remote never stores differences.
-  The freed chunks are deleted by a later `gc`, after
-  `TAKEWHALE_GC_GRACE_SECS` (default 3600). See
-  [`takewhale gc`](../cli/gc.md#large-files-stored-as-differences).
-
-To check that chains are actually intact, use the integrity checker:
+To check that every chain can be read, run:
 
 ```bash
-# Full check, including delta chain reconstruction
-$ takewhale fsck --full
+takewhale fsck --full
 ```
 
-## Performance Tuning
+## Settings you can change
 
-Delta has exactly three knobs, all environment variables. There is no
-`[compression.delta]` table — earlier revisions of this guide showed
-`[compression.delta.thresholds]`, `[compression.delta.performance]` and
-`[compression.delta.memory]`, and none of them have ever existed in the config
-schema.
+There is no `[compression]` table in the config file. Delta has three environment variables.
 
-| Variable | Default | Effect |
+| Variable | What it does | Default |
 |---|---|---|
-| `TAKEWHALE_DELTA_LEVEL` | `19` | zstd dictionary compression level for delta encoding. Valid `1`-`22`; outside that range is rejected with a warning and the default used. |
-| `TAKEWHALE_DELTA_ENABLED` | — | Legacy toggle; set to `0`/`false` to force delta off for the whole repo, overriding repo config. Candidacy is otherwise decided per file. |
-| `TAKEWHALE_TENSOR_DELTA` | off | `1` stores `.safetensors` chunks as an XOR of their float byte-planes against the previous version's chunk at the same offset (falling back to the dictionary delta, then a full chunk). Measured: checkpoint chains 12–49% smaller, `add` 4–10x faster, peak `add` memory ~35% lower; checkout of the newest version up to ~1 s slower on deep chains. Binaries older than 0.6.0-rc.1 cannot read these deltas. |
+| `TAKEWHALE_DELTA_LEVEL` | zstd level for deltas. Valid 1 to 22 | `19` |
+| `TAKEWHALE_DELTA_ENABLED` | `0` or `false` turns delta off for `add`, like `--no-delta` | unset (delta on) |
+| `TAKEWHALE_TENSOR_DELTA` | `1` stores `.safetensors` versions as special float deltas | unset (off) |
 
-Parallelism is not delta-specific — it is `add`'s file-level parallelism, and
-the only control is `takewhale add --no-parallel` to turn it off.
+For `TAKEWHALE_TENSOR_DELTA`, `BENCHMARKS.md` records 12% to 49% smaller storage on model checkpoints, and a faster `add`.
+Builds older than 0.6.0-rc.1 cannot read these deltas.
 
-## Troubleshooting
+## Fix common problems
 
-### Delta wasn't applied
+### A file was stored whole
 
-Work the three stages in order — the first one that rejects is the answer.
+Go through the three checks in order. The first one that fails is the answer.
 
-**Is the type eligible at all?** `jpg`, `png`, `webp`, `gif`, `zip`, `gz`,
-`7z` and `rar` are skipped unconditionally. This is correct behavior, not a
-failure: those bytes are already compressed, and a delta of compressed data
-finds nothing.
+1. Is the type tried at all? See the table in Check 1.
+2. Was the file rewritten a lot? Then it is not similar enough.
+3. Was the delta too big? Then it was thrown away on purpose.
 
-**Is it under a size gate?** (Extension table, files under 5 MiB only.) `mp4`/`mkv`/`flv`/`wmv` are only attempted above
-100 MB; `ai`/`indd`/`idml`/`pdf` only above 50 MB.
+Turn on logging, as shown above, to see which check failed.
 
-**Did it clear similarity and benefit?** Run the add with logging on:
+### Reading old versions feels slow
 
-```bash
-$ TAKEWHALE_LOG=warn,takewhale=debug takewhale add large-file.psd
-```
+Chains are at most 10 deep, so they are rarely the cause.
+Run `takewhale fsck --full` first. If it is clean, see [Performance Optimization](./performance.md).
 
-A file that was genuinely rewritten between versions has low similarity, and a
-delta that fails its stream's benefit threshold is discarded by design — 0.80
-of full size for most content, but 0.60 for intra-only video and 0.90 for
-subtitle/metadata streams (`delta_ratio_threshold` in `odb/mod.rs`).
+### `add` uses a lot of memory
 
-### Reconstruction feels slow
-
-Chain depth is capped at 10, so it is very unlikely to be the cause. Confirm
-the repository is actually healthy first:
+There is no delta memory setting. Process files one at a time instead:
 
 ```bash
-$ takewhale fsck --full
+takewhale add --no-parallel large-file.psd
 ```
 
-If fsck is clean, look at storage-layout and transfer concurrency rather than
-at delta — see [Performance Optimization](./performance.md).
+## Good habits
 
-### High memory during add
+1. Let Takewhale decide. Use `--no-delta` only for a file you know was fully rewritten.
+2. Run `takewhale gc` now and then. Use `gc --repack` to store old versions as differences.
+3. Run `takewhale fsck --full` after a big import.
+4. Measure with `takewhale stats --compression`.
 
-There is no delta-specific memory knob. Reduce concurrency instead:
-
-```bash
-$ takewhale add --no-parallel large-file.psd
-```
-
-## Best Practices
-
-1. **Let it decide.** The type gate, similarity thresholds and the benefit
-   gate are all tuned per format. The one useful manual override is `--no-delta`
-   for a file you know was fully rewritten.
-2. **Run `takewhale gc` periodically** to reclaim unreachable objects, and
-   `gc --repack` to consolidate loose objects into packs and store older
-   versions as differences from newer ones.
-3. **Run `takewhale fsck --full` after bulk imports**, which is the check that
-   actually reconstructs delta chains.
-4. **Measure with `takewhale stats --compression`** rather than reasoning about
-   what the thresholds should produce.
-
-## Related Documentation
+## Related pages
 
 - [Delta Encoding Architecture](../architecture/delta-encoding.md)
 - [Compression Strategy](../architecture/compression.md)

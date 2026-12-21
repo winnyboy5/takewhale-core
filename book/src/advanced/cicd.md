@@ -1,243 +1,196 @@
 # CI/CD Integration
 
-Using Takewhale in continuous integration and deployment pipelines.
+This page shows how to use Takewhale in automated build and test pipelines.
+Use it when a CI job needs to read, check or publish files kept in Takewhale.
 
-## Overview
+Takewhale repositories live on a `takewhale-server`, not in your CI system's own source checkout.
+So a CI job usually clones from the server first.
 
-Takewhale's CI/CD integration enables automated testing, verification, and deployment of media asset repositories. The `takewhale-server` binary provides the HTTP API for remote operations, while standard CLI commands work in headless CI environments.
+## The CI flow
 
-## CI Authentication Flow
+The diagram shows a typical job, from start to finish.
 
 ```mermaid
-sequenceDiagram
-    participant Admin
-    participant Server as takewhale-server
-    participant CI as CI Runner
-    participant Repo as Remote Repo
-
-    Admin->>Server: takewhale auth key create --name ci<br/>(prints: ak_xxxxx)
-    Admin->>CI: Store key in CI secrets<br/>as TAKEWHALE_API_KEY
-    
-    CI->>CI: TAKEWHALE_API_KEY=ak_xxxxx<br/>takewhale add assets/
-    CI->>CI: takewhale commit -m "Auto update"
-    CI->>Server: takewhale push origin main<br/>(sends X-API-Key header)
-    Server-->>CI: ✓ Authenticated
-    Server->>Repo: Store objects & packs
-    Repo-->>Server: ✓ Stored
-    Server-->>CI: ✓ Push complete
+flowchart LR
+    A[Install takewhale] --> B["Clone with an API key"]
+    B --> C["Check: verify, fsck"]
+    C --> D["Build or test"]
+    D --> E["Optional: add, commit, push"]
 ```
 
-This approach avoids passwords in CI — the API key is stored as a secret and never logged.
+## Give CI its own key
 
-## GitHub Actions
+CI should sign in with an **API key**, not a person's password. An API key is a long secret made for scripts.
 
-### Basic CI Workflow
+1. Make a key while you are logged in:
 
-```yaml
-name: Takewhale CI
+   ```bash
+   takewhale auth key create --name ci --server http://media-server.example.com:3000
+   ```
 
-on: [push, pull_request]
+2. Copy the key it prints. It is shown only once.
+3. Store it in your CI system's secret store as `TAKEWHALE_API_KEY`.
 
-jobs:
-  verify-assets:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+Takewhale sends `TAKEWHALE_API_KEY` in the `X-Api-Key` header.
+`TAKEWHALE_TOKEN` is the other choice. It sends a bearer token, and it wins if both are set.
 
-      - name: Install Takewhale
-        run: |
-          curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/latest/download/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz \
-            | tar xz -C /usr/local/bin/
+To limit what the key can do, add `--permissions`. To remove it later, run `takewhale auth key revoke`.
+See [Authentication](../reference/authentication.md).
 
-      - name: Verify repository integrity
-        run: takewhale fsck
+## Settings CI uses
 
-      - name: Check repository stats
-        run: takewhale stats
+| Variable | What it does |
+|---|---|
+| `TAKEWHALE_API_KEY` | API key for the server |
+| `TAKEWHALE_TOKEN` | Bearer token for the server. Wins over the API key |
+| `TAKEWHALE_AUTHOR_NAME` | Name on versions the job saves |
+| `TAKEWHALE_AUTHOR_EMAIL` | Email on versions the job saves |
+| `TAKEWHALE_LOG` | Turns on detailed logs, for example `warn,takewhale=debug` |
+
+Storage keys are not among these. `AWS_*` and `AZURE_STORAGE_*` variables are not read.
+See [Environment Variables](../reference/environment.md) for the full list.
+
+## Install the command line
+
+Release files are on the GitHub releases page. Linux archives hold the `takewhale` program at the top level.
+
+```bash
+VERSION="0.9.0-rc.1"
+curl -fsSL "https://github.com/winnyboy5/takewhale-core/releases/download/v${VERSION}/takewhale-${VERSION}-x86_64-linux.tar.gz" \
+  | sudo tar xz -C /usr/local/bin takewhale
+takewhale --version
 ```
 
-### Full Pipeline with S3 Backend
+Other archives: `aarch64-linux`, `x86_64-macos`, `aarch64-macos` (`.tar.gz`) and `x86_64-windows` (`.zip`).
+
+## Example: GitHub Actions
+
+This job clones a repository, checks it, and prints its size.
 
 ```yaml
-name: Media Asset Pipeline
+name: Takewhale checks
 
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-
-env:
-  AWS_REGION: us-east-1
+on: [push, workflow_dispatch]
 
 jobs:
-  validate:
+  check-assets:
     runs-on: ubuntu-latest
+    env:
+      TAKEWHALE_API_KEY: ${{ secrets.TAKEWHALE_API_KEY }}
+      VERSION: "0.9.0-rc.1"
     steps:
-      - uses: actions/checkout@v4
-
       - name: Install Takewhale
         run: |
-          VERSION="0.3.0-rc.5"
           curl -fsSL "https://github.com/winnyboy5/takewhale-core/releases/download/v${VERSION}/takewhale-${VERSION}-x86_64-linux.tar.gz" \
-            | tar xz -C /usr/local/bin/
+            | sudo tar xz -C /usr/local/bin takewhale
 
-      - name: Configure author identity
-        run: |
-          cat >> .takewhale/config.toml << 'EOF'
-          [author]
-          name = "CI Bot"
-          email = "ci@yourorg.com"
-          EOF
+      - name: Clone
+        run: takewhale clone --partial http://media-server.example.com:3000/my-project
 
-      # Credentials must be written INTO config.toml. Takewhale reads no
-      # AWS_* environment variables, so exporting them to the step would
-      # leave the backend with an empty key and fail the push. Note the
-      # unquoted heredoc delimiter - 'EOF' would suppress substitution.
-      - name: Configure S3 backend
-        run: |
-          cat >> .takewhale/config.toml << EOF
-          [storage]
-          backend = "s3"
-          bucket = "${{ vars.TAKEWHALE_S3_BUCKET }}"
-          region = "us-east-1"
-          access_key_id = "${{ secrets.AWS_ACCESS_KEY_ID }}"
-          secret_access_key = "${{ secrets.AWS_SECRET_ACCESS_KEY }}"
-          EOF
-
-      - name: Verify assets
-        run: takewhale verify
-
-      - name: Run fsck
-        run: takewhale fsck
+      - name: Check integrity
+        run: takewhale -C my-project verify
 
       - name: Show stats
-        run: takewhale stats
+        run: takewhale -C my-project stats
 ```
 
-## Environment Variables
+`--partial` skips large files until a step needs them. This keeps the job fast.
 
-Storage credentials are NOT among these — Takewhale reads no `AWS_*` or
-`AZURE_STORAGE_*` variables; write them into `config.toml` as shown above.
-These are the variables CI systems actually use to configure Takewhale
-without modifying `config.toml`:
+## Example: GitLab CI
 
-| Variable | Purpose |
-|----------|---------|
-| `TAKEWHALE_REPO` | Override repository path (used by `-C` flag) |
-| `TAKEWHALE_AUTHOR_NAME` | Commit author name |
-| `TAKEWHALE_AUTHOR_EMAIL` | Commit author email |
-
-See [Environment Variables Reference](../reference/environment.md) for the full list.
-
-## Non-Interactive Operation
-
-Takewhale CLI commands exit cleanly in non-interactive environments. Key flags:
-
-```bash
-# Specify repository explicitly (no directory navigation needed)
-takewhale -C /path/to/repo status
-
-# Commit with author from environment (no config needed)
-TAKEWHALE_AUTHOR_NAME="CI Bot" \
-TAKEWHALE_AUTHOR_EMAIL="ci@example.com" \
-  takewhale commit -m "Automated update"
-
-# Add all changed files
-takewhale add --all
-
-# Parallel add with explicit job count
-takewhale add --jobs 8 assets/
+```yaml
+check-assets:
+  image: ubuntu:24.04
+  variables:
+    VERSION: "0.9.0-rc.1"
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl ca-certificates
+    - curl -fsSL "https://github.com/winnyboy5/takewhale-core/releases/download/v${VERSION}/takewhale-${VERSION}-x86_64-linux.tar.gz" | tar xz -C /usr/local/bin takewhale
+  script:
+    - takewhale clone --partial http://media-server.example.com:3000/my-project
+    - takewhale -C my-project verify
+    - takewhale -C my-project stats
 ```
 
-## Integration with Storage Emulators
+Store `TAKEWHALE_API_KEY` as a masked CI variable.
 
-For running integration tests locally or in CI without cloud credentials, use the bundled Docker Compose setup:
+## Get one file without cloning
+
+`takewhale download` fetches one file by its full address. It needs no repository.
 
 ```bash
-# Start emulators (MinIO, Azurite, fake-gcs-server)
+takewhale download http://media-server.example.com:3000/my-project/assets/logo.png -o logo.png
+takewhale download http://media-server.example.com:3000/my-project/assets/logo.png --ref v1.0
+```
+
+## Save and publish from CI
+
+A job can save new files and push them back.
+
+```bash
+cd my-project
+cp ../build/output/*.exr renders/
+takewhale add renders/
+TAKEWHALE_AUTHOR_NAME="CI Bot" TAKEWHALE_AUTHOR_EMAIL="ci@example.com" \
+  takewhale commit -m "Automated render update"
+takewhale push
+```
+
+The API key needs write access to the repository.
+
+## Read results from a script
+
+Add `--machine` to any command except `completions`. It prints one JSON result on standard output, and progress as JSON lines on standard error.
+A command that would ask a question fails with the code `needs_input` instead of waiting.
+
+```bash
+takewhale --machine -C my-project status
+```
+
+Commands that ask before deleting, such as `restore` and `gc`, need `--yes` in scripts.
+`stash clear` needs `--force`.
+
+## Test against a local MinIO
+
+The repository includes a Compose file with storage emulators for tests.
+It also makes two MinIO buckets: `takewhale-test` and `takewhale-repos`.
+
+```bash
 docker compose -f docker-compose.test.yml up -d
+```
 
-# Run your pipeline
-takewhale init test-repo
-cd test-repo
+Then point a repository's `[storage]` at MinIO. The keys go in the config file, and `endpoint` selects MinIO:
 
-# Configure Takewhale to use MinIO — credentials live in config.toml, not
-# environment variables; `endpoint` is what makes this MinIO instead of AWS.
-cat >> .takewhale/config.toml << 'EOF'
+```toml
 [storage]
 backend = "s3"
-bucket = "test-bucket"
+bucket = "takewhale-test"
 region = "us-east-1"
 access_key_id = "minioadmin"
 secret_access_key = "minioadmin"
 endpoint = "http://localhost:9000"
-EOF
+```
 
-takewhale add assets/
-takewhale commit -m "Test commit"
-takewhale push origin main
+Stop the emulators afterwards:
 
-# Cleanup
+```bash
 docker compose -f docker-compose.test.yml down -v
 ```
 
-## GitLab CI
+## Make CI faster
 
-```yaml
-stages:
-  - validate
+- Cache the `takewhale` binary between runs, keyed on the version.
+- Use `clone --partial` and `clone --sparse <DIR>` to download less.
+- Match `add --jobs` to the runner's CPUs, for example `--jobs "$(nproc)"`.
+- Use `verify` for quick checks. Keep `fsck` for a full check.
+- Put cloud buckets in the same region as the runners.
 
-validate-assets:
-  stage: validate
-  image: ubuntu:22.04
-  before_script:
-    - apt-get update -qq && apt-get install -y -qq curl
-    - curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/latest/download/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz
-        | tar xz -C /usr/local/bin/
-  script:
-    - takewhale fsck
-    - takewhale verify
-    - takewhale stats
-  variables:
-    TAKEWHALE_AUTHOR_NAME: "GitLab CI"
-    TAKEWHALE_AUTHOR_EMAIL: "ci@gitlab.com"
-```
+## Fix CI problems
 
-## Performance in CI
-
-Takewhale is designed for CI performance:
-
-- **Parallel add**: Use `-j N` to match your runner's CPU count
-- **Cache**: The `.takewhale/` directory can be cached between CI runs for faster operations
-- **Shallow operations**: `takewhale log -1` for recent commit checks is instantaneous
-
-### Caching the Takewhale binary (GitHub Actions)
-
-```yaml
-- name: Cache Takewhale binary
-  uses: actions/cache@v4
-  with:
-    path: /usr/local/bin/takewhale
-    key: takewhale-${{ runner.os }}-0.3.0-rc.5
-```
-
-## Troubleshooting CI Issues
-
-### `takewhale: command not found`
-Ensure `/usr/local/bin` is in your PATH, or specify the full path to the binary.
-
-### Authentication failures with S3
-- Verify `access_key_id` and `secret_access_key` are written into the
-  generated `config.toml` — Takewhale has no IAM-role or instance-profile
-  fallback, so an empty key/secret fails with "access key cannot be empty"
-- Check that the underlying AWS key has `s3:GetObject`, `s3:PutObject`,
-  `s3:ListBucket` permissions
-
-### Slow uploads in CI
-- Use parallel add: `takewhale add --jobs $(nproc) assets/`
-- Consider using a regional S3 bucket close to your CI runners
-
-### Repository not found
-- Use `-C /path/to/repo` to specify the repository root explicitly
-- Or set `TAKEWHALE_REPO` environment variable
+| Problem | Fix |
+|---|---|
+| `takewhale: command not found` | Check the install step put it in a folder on `PATH` |
+| `401` or "unauthorized" | Check `TAKEWHALE_API_KEY` is set in the job and the key is not revoked |
+| "The server does not have that" | Check the repository name in the address |
+| `author_missing` | Set `TAKEWHALE_AUTHOR_NAME` and `TAKEWHALE_AUTHOR_EMAIL` |
+| A command waits for an answer | Add `--yes`, or use `--machine` so it fails instead |

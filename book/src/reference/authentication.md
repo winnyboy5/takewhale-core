@@ -1,74 +1,70 @@
 # Authentication
 
-Reference for Takewhale server authentication: registration, login, JWT
-refresh, API keys, per-repo grants, persistence, and the client-side
-credential story. Server behavior is off by default — a repository created
-with `takewhale init` and pushed to a server with `enable_auth = false`
-requires no credentials at all.
+This page explains how a Takewhale server checks who you are, and how the `takewhale` command finds your credential.
+You need it when you run a server with sign-in, or when you push and pull from one.
 
-## Enabling Authentication
+Sign-in is off by default.
+A server with `enable_auth = false` asks for no credential at all.
 
-Set in the server config:
+## Turn on sign-in on the server
+
+The quickest way is the setup wizard.
+It writes `takewhale-server.toml` and can create the first admin account.
+
+```bash
+takewhale-server init --enable-auth
+takewhale-server --config takewhale-server.toml
+```
+
+You can also set the two keys by hand in `takewhale-server.toml`:
 
 ```toml
 enable_auth = true
 jwt_secret = "a long random secret"
 ```
 
-Or supply the secret via environment instead of the config file:
+Or give the secret in the environment instead:
 
 ```bash
 TAKEWHALE_JWT_SECRET=a-long-random-secret takewhale-server
 ```
 
-If both are set, the environment variable wins (and a warning is logged).
-Starting with `enable_auth = true` and no secret in either place is a hard
-error. Starting with `enable_auth = false` on a non-loopback host is also a
-hard error, unless `TAKEWHALE_ALLOW_INSECURE_BIND=1` is set — Takewhale
-refuses to bind an open, credential-free server to the network by default.
+- If both are set, the environment variable wins and the server logs a warning.
+- With `enable_auth = true` and no secret anywhere, the server does not start.
 
-## Setting Up Authentication
+> **Warning:** With sign-in off, the server refuses to listen on a network address other than the local machine.
+> Set `TAKEWHALE_ALLOW_INSECURE_BIND=1` only if you really want an open server.
 
-The typical workflow for multi-user collaboration:
+## How a team gets set up
+
+The diagram shows who does what, from setup to the first push.
 
 ```mermaid
-sequenceDiagram
-    participant Op as Operator
-    participant Init as takewhale-server init
-    participant Srv as takewhale-server
-    participant User as Client user
-    participant KC as OS keychain
-
-    Op->>Init: takewhale-server init --enable-auth
-    Init-->>Op: takewhale-server.toml + JWT secret + first admin
-    Op->>Srv: takewhale-server --config takewhale-server.toml
-    User->>Srv: takewhale auth login --server https://host
-    Srv-->>User: JWT access token
-    User->>KC: credential cached by origin
-    User->>Srv: takewhale clone / push (credential resolved from KC)
+flowchart LR
+    A["Admin runs<br/>server init"] --> B["Server starts"]
+    B --> C["User runs<br/>auth login"]
+    C --> D["Credential saved<br/>in keychain"]
+    D --> E["clone, push, pull<br/>just work"]
 ```
 
-After initial setup:
+1. The admin runs `takewhale-server init --enable-auth`.
+2. The admin starts the server.
+3. Each user signs in once per server:
 
-- **Operator** runs `takewhale-server init --enable-auth`, creating the server config and first admin account
-- **Server** starts with `takewhale-server --config takewhale-server.toml`
-- **Users** run `takewhale auth login --server https://host` once per origin (prompts for username + password)
-- **Credentials** are cached in the OS keychain by origin; future `clone`, `push`, `pull` commands find them automatically
+   ```bash
+   takewhale auth login --server https://host
+   ```
 
-## Auth Model
+4. Takewhale saves the credential in the system keychain, keyed by the server address.
+5. Later `clone`, `push` and `pull` commands find it by themselves.
 
-Two credential types authenticate a request, tried in this order:
+One `auth login` covers every repository on the same server.
+The key is the scheme, host and port, for example `https://host:443`.
 
-1. **JWT bearer token** — `Authorization: Bearer <token>` header
-2. **API key** — `X-API-Key: <key>` header
+## Roles
 
-Either resolves to an `AuthUser` with a `user_id` and a permission list.
-Requests with neither (or an invalid one) get `401 Unauthorized` from any
-protected endpoint.
-
-### Roles and Permissions
-
-Every user has a flat `Role`, which maps to permission strings:
+Every account has one role.
+The role gives a fixed set of permissions.
 
 | Role | Permissions |
 |------|-------------|
@@ -76,188 +72,154 @@ Every user has a flat `Role`, which maps to permission strings:
 | `Write` | `repo:read`, `repo:write` |
 | `Admin` | `repo:read`, `repo:write`, `repo:admin`, `user:manage` |
 
-Self-registration is closed by default (`allow_open_registration = false`).
-When an operator opens it, `POST /auth/register` creates a `Read`-role
-account; there is no client-controlled `role` field, so a caller cannot mint
-an `Admin` account through it.
+Self sign-up is off by default (`allow_open_registration = false`).
+When you turn it on, `POST /auth/register` makes a `Read` account.
+A caller cannot ask for a higher role there.
 
-## Endpoints
+Manage accounts from the command line with `takewhale auth admin`, or with `takewhale-server admin` while the server is stopped.
 
-### Public (no credential required)
+## Send a credential
 
-| Method | Path | Description |
-|--------|------|--------------|
-| POST | `/auth/register` | Register a new user. Body: `{username, email, password}`. Returns `{user, tokens}` with `201`. |
-| POST | `/auth/login` | Log in with email or username. Body: `{identifier, password}`. Returns `{user, tokens}`. |
-| POST | `/auth/refresh` | Exchange a refresh token for a new access token. Body: `{refresh_token}`. Returns a new `TokenPair`. |
-| POST | `/auth/logout` | Revokes the access token presented in the `Authorization` header (it stops working at once) and returns `204`. Only that token is revoked, not the user's other sessions. Without a usable token it is a no-op and still returns `204`. |
+The server accepts two kinds of credential.
+It tries them in this order.
 
-Password requirements: at least 8 characters. Username: at least 3
-characters. Passwords are hashed with bcrypt and never stored in
-plaintext.
+| Order | Header | Where it comes from |
+|-------|--------|---------------------|
+| 1 | `Authorization: Bearer <token>` | `POST /auth/login` |
+| 2 | `X-API-Key: <key>` | `POST /auth/keys`, or `takewhale auth key create` |
 
-### Protected (requires a valid JWT or API key)
+A request with no valid credential gets `401`.
+A request whose account lacks the permission gets `403`.
 
-| Method | Path | Description |
-|--------|------|--------------|
-| GET | `/auth/me` | Current authenticated user's info (id, username, email, role, permissions). |
+The server reads your account on every request.
+So these changes work on your next request, not when your token runs out:
 
-### Admin (requires `user:manage`, i.e. `Role::Admin`)
+- an admin deletes your account,
+- an admin disables your account,
+- an admin changes your role.
 
-| Method | Path | Description |
-|--------|------|--------------|
-| GET | `/auth/users` | List all users: `{id, username, role}` per entry (no email, no password hash). |
-| DELETE | `/auth/users/{id}` | Delete a user account. Cascades: also removes every grant that user held. |
-| POST | `/auth/users/{id}/grants` | Upsert a per-repo grant. Body: `{repo, level}`, `level` one of `read`/`write`/`admin`. |
-| DELETE | `/auth/users/{id}/grants` | Remove a per-repo grant. Body: `{repo}`. |
-| GET | `/auth/keys` | List all API keys across all users: `{id, name, user_id, created_at}` (metadata only — the key hash and plaintext are never returned). |
-| DELETE | `/auth/keys/{id}` | Revoke an API key. |
+## Tokens
 
-The full route list (user creation, role/disable/password changes, `whoami`, `/admin/repos*`) is in [API Documentation](./api.md).
+`POST /auth/login` returns two tokens.
 
-## JWT Tokens
+| Token | Lasts | Used for |
+|-------|-------|----------|
+| Access token | 24 hours | Every request, as `Authorization: Bearer` |
+| Refresh token | 30 days | `POST /auth/refresh`, to get a new access token |
 
-Generated as an access/refresh pair:
+`POST /auth/logout` revokes the access token you send with it.
+Your other sessions keep working.
 
-- **Access token**: 24-hour expiry, carries `sub` (user id), `iat`,
-  `exp`, and the user's `permissions` at issuance time.
-- **Refresh token**: 30-day expiry, same claim shape.
+Password rules:
 
-`POST /auth/refresh` validates the refresh token and mints a new access
-token with the same permissions — it does not re-check whether the user's
-role or grants have since changed, so a permission downgrade doesn't take
-effect until the old access token expires (up to 24 hours) or refresh
-fails for another reason.
+- at least 8 characters,
+- at most 72 bytes, because the password hash ignores the rest,
+- usernames have at least 3 characters.
 
-## API Keys
+Passwords are stored as bcrypt hashes, never as plain text.
 
-Any signed-in user mints a key with `POST /auth/keys` (or
-`takewhale auth key create`; an admin may pass `user_id` for another user).
-The plaintext key is returned exactly once at creation; only its SHA-256
-hash is stored. Send it as `X-API-Key: <key>`. `GET /auth/keys/mine` lists
-your own keys.
+## API keys
 
-## Per-Repo Grants
+An API key suits scripts and build machines.
 
-A grant is `{user_id, repo, level}` with `level` one of `Read < Write <
-Admin` (each level satisfies any requirement at or below it). Grants sit
-alongside the flat role system and can scope a user's access to specific
-repositories once any grant exists.
+```bash
+takewhale auth key create
+takewhale auth key list
+```
 
-Enforcement order, per request:
+- Takewhale shows the key once, when you make it.
+- The server keeps only a SHA-256 hash of it.
+- An admin may make a key for another user.
 
-1. Auth disabled → allow everything.
-2. No authenticated user → `401`.
-3. `Role::Admin` (flat `user:manage` permission) → always allowed,
-   regardless of grants.
-4. `TAKEWHALE_GRANTS_ENFORCE=0`, or **no grant recorded for the repo being
-   accessed** → fall back to the flat role permission check (pre-grants
-   behavior).
-5. Otherwise → the user's grant level for the target repo must be at or
-   above the level implied by the requested permission
-   (`repo:read`/`repo:write`/`repo:admin`). A permission string that
-   isn't repo-scoped (e.g. `user:manage`) always falls back to the flat
-   check regardless of grants.
+## Grants for one repository
+
+A grant gives one user a level on one repository.
+The levels are `read`, `write` and `admin`.
+A higher level includes the lower ones.
+
+The diagram shows how the server decides, for each request.
 
 ```mermaid
 flowchart TD
-    R["request with a required permission"] --> A{"auth enabled?"}
-    A -->|no| OK1["allow"]
-    A -->|yes| U{"authenticated?"}
-    U -->|no| E401["401 Unauthorized"]
-    U -->|yes| AD{"has user:manage<br/>(Role::Admin)?"}
-    AD -->|yes| OK2["allow - bypasses grants entirely"]
-    AD -->|no| M{"TAKEWHALE_GRANTS_ENFORCE"}
-    M -->|"0"| FLAT["flat role check"]
-    M -->|"strict"| GR["grant check"]
-    M -->|"unset (default)"| HAS{"any grant recorded<br/>for THIS repo?"}
-    HAS -->|no| FLAT
-    HAS -->|yes| GR
-    FLAT --> FQ{"role grants the<br/>permission?"}
-    FQ -->|yes| OK3["allow"]
-    FQ -->|no| E403["403 + audit event"]
-    GR --> GQ{"grant level &ge;<br/>required level?"}
-    GQ -->|yes| OK3
-    GQ -->|no| E403
+    R[Request] --> A{"Sign-in on?"}
+    A -->|no| OK["Allow"]
+    A -->|yes| U{"Signed in?"}
+    U -->|no| E1["401"]
+    U -->|yes| AD{"Admin role?"}
+    AD -->|yes| OK
+    AD -->|no| G{"Grants used<br/>for this repository?"}
+    G -->|no| ROLE{"Role allows it?"}
+    G -->|yes| GR{"Grant level<br/>high enough?"}
+    ROLE -->|yes| OK
+    ROLE -->|no| E2["403"]
+    GR -->|yes| OK
+    GR -->|no| E2
 ```
 
-Both denial paths emit an audit event, not just a log line — an audit
-stream that went quiet on exactly the repos an operator configured tenancy
-for would be worse than none.
+`TAKEWHALE_GRANTS_ENFORCE` decides when grants are used.
 
-### Enforcement is decided per repo, not globally
+| Value | Grants are used |
+|-------|-----------------|
+| unset (default) | Only on repositories that have at least one grant |
+| `strict` | On every repository. A repository with no grants refuses everyone but admins. |
+| `0` | Never. Only roles count. |
 
-**Step 4 is scoped to the repository under access.** Recording a grant on
-one repo does not change how any other repo is authorized. Repos with no
-grants keep behaving exactly like the pre-grants flat role check, however
-many grants exist elsewhere on the server.
+A grant on one repository never changes how other repositories are checked.
+Every refusal also writes an audit event.
 
-This is worth stating explicitly because it used to work the other way, and
-the old behavior was a live hazard: enforcement keyed on whether the store
-held *any* grant, so the first grant an operator recorded while onboarding
-one tenant flipped **every other repository** to grant-based authorization
-at the same instant — locking out every user who had no explicit grant
-there. A routine onboarding step had server-wide blast radius, and nothing
-in the API hinted at it (AU-4).
+## Where the server keeps accounts
 
-`TAKEWHALE_GRANTS_ENFORCE` takes three values:
+With sign-in on, the server saves accounts, API keys and grants to disk.
+The folder is `auth_store_dir` in `takewhale-server.toml`.
+By default it is an `auth/` folder next to `repos_dir`.
 
-| Value | Behavior |
-|---|---|
-| `0` | Off everywhere. Flat roles only. |
-| `strict` | On for **every** repo, including those with no grants recorded — an ungranted repo denies instead of falling back. |
-| *unset* (default) | Per repo: enforced on repos that have grants, flat-role fallback on those that don't. |
+| File | Holds |
+|------|-------|
+| `users.jsonl` | Accounts |
+| `api_keys.jsonl` | API key hashes |
+| `grants.jsonl` | Repository grants |
 
-`strict` is the fail-closed posture the old global behavior produced by
-accident. It is now something an operator opts into deliberately, rather
-than something triggered by recording an unrelated grant.
+- Each change rewrites the file through a temporary file, so a crash cannot leave half a file.
+- A file that cannot be read stops the server at start. It is never treated as empty.
+- `TAKEWHALE_AUTH_PERSIST=0` keeps everything in memory only, for tests.
 
-## Persistence
+## How the client finds your credential
 
-When a server is started with `enable_auth = true`, user accounts, API
-keys, and grants are persisted as JSONL files under the auth store
-directory (`auth_store_dir` in the server config, defaulting to a sibling
-`auth/` directory next to `repos_dir`):
+For `clone`, `push`, `pull`, `fetch`, `download` and `lock`, Takewhale looks in three places.
+It uses the first one that has a credential.
 
-- `users.jsonl`
-- `api_keys.jsonl`
-- `grants.jsonl`
+```mermaid
+flowchart LR
+    A["1. Environment<br/>TAKEWHALE_TOKEN"] -->|none| B["2. Remote config<br/>remotes.NAME.token"]
+    B -->|none| C["3. System keychain"]
+    C -->|none| D["No credential"]
+```
 
-Each file starts with a `{"v":1}` header line followed by one JSON record
-per line. Every mutation (register, revoke, grant, etc.) triggers a full
-rewrite via a tmp-file-then-rename, so a crash mid-write can't corrupt the
-live file. A file that exists but fails to parse — a bad header or an
-unparsable line — is a **hard error at server startup**, not silently
-treated as an empty store: that distinction matters because "no users
-registered" and "storage is broken" must never look the same.
+| Order | Source | Details |
+|-------|--------|---------|
+| 1 | Environment | `TAKEWHALE_TOKEN` (bearer token), then `TAKEWHALE_API_KEY`. A blank value counts as unset. |
+| 2 | Remote config | `remotes.<name>.token`, then `remotes.<name>.api_key`, in `.takewhale/config.toml` |
+| 3 | System keychain | The entry for the server address. Skipped when `TAKEWHALE_NO_KEYRING` is set. |
 
-Set `TAKEWHALE_AUTH_PERSIST=0` to force pure in-memory behavior (no load,
-no writes) even when a store directory is configured — useful for tests
-or an ephemeral server.
+With no credential, a server with sign-in answers `401`.
 
-## Client Credential Resolution
+After a request succeeds, Takewhale copies the credential into the keychain.
 
-For remote commands (`push`, `pull`, `fetch`, `clone`, `download`,
-`lock`), the CLI resolves credentials for a given remote in this order:
+- It never copies a credential from the environment. A script cannot overwrite your own sign-in.
+- If a keychain credential gets `401`, Takewhale deletes that entry and tries the next source once.
 
-1. **Environment variables** (checked first, wins over everything):
-   - `TAKEWHALE_TOKEN` → sent as a bearer token
-   - `TAKEWHALE_API_KEY` → sent as an API key
-2. **Config file** — `remotes.<name>.token` / `.api_key` in `config.toml` (token wins over api_key if both are set)
-3. **OS keychain** — a per-remote entry keyed by the remote's *origin*
-   (scheme+host+port, so one `auth login` covers every repo on the same
-   server), falling back to the bare remote name if the URL doesn't parse
-   (skip entirely with `TAKEWHALE_NO_KEYRING`)
-4. **No credentials** → 401 if the server requires auth
+> **Tip:** `takewhale remote add --token` stores the token in the keychain, not in `config.toml`.
+> In scripts, `--token-stdin` with `--machine --secret-stdin` keeps the token out of your shell history.
 
-**Write-through caching**: After a successful request using a credential from the config file, the CLI writes it to the OS keychain so the next invocation resolves faster. A credential taken from `TAKEWHALE_TOKEN` or `TAKEWHALE_API_KEY` is never copied there, so a script or CI job cannot overwrite your own saved sign-in. This only happens after success — credentials are never cached speculatively — and is best-effort; a locked keychain doesn't block commands.
+Check which source is in use:
 
-## See Also
+```bash
+takewhale auth status
+```
 
-- [takewhale lock](../cli/lock.md) — server-enforced file locking, which
-  uses the same authenticated identity for lock ownership when auth is
-  enabled
-- [Security](../architecture/security.md) — the broader security model,
-  including data integrity and encryption
-- [Configuration Reference](./config.md) — `config.toml` remote and
-  author sections
+## See also
+
+- [Server API](./api.md) — every route and its permission
+- [takewhale lock](../cli/lock.md) — locks use your signed-in name
+- [Security](../architecture/security.md) — the wider security model
+- [Configuration Reference](./config.md) — the `[remotes]` section

@@ -1,175 +1,175 @@
 # Configuration Reference
 
-Complete reference for `.takewhale/config.toml`. All sections are optional — Takewhale uses sensible defaults for any missing values.
+This page lists every key in a repository's `.takewhale/config.toml`.
+Read it when you want to change where Takewhale stores files, who you are, or which servers you use.
 
-## File Location
+Every section is optional.
+A missing key uses its default.
+For the server's own settings, see `CONFIGURATION.md` Part 2 at the repository root.
 
+## Where settings live
+
+| File | Holds | Change it with |
+|------|-------|----------------|
+| `<repository>/.takewhale/config.toml` | Everything on this page | `takewhale config set <key> <value>` |
+| `~/.takewhaleconfig` | Only `author.name` and `author.email` | `takewhale config set --global <key> <value>` |
+| `takewhale-server.toml` | The server's settings | Edit the file, or run `takewhale-server init` |
+
+The `config` command has five actions.
+
+```bash
+takewhale config get author.email
+takewhale config set author.email you@example.com
+takewhale config unset performance.upload_concurrency
+takewhale config list
+takewhale config schema
 ```
-<repo-root>/.takewhale/config.toml
+
+`config schema` shows every key you can set, with its type and default.
+
+## Which setting wins
+
+When two places set the same thing, the higher one in the picture wins.
+
+```mermaid
+flowchart TD
+    A["Command-line flag"] --> B["Environment variable"]
+    B --> C["Repository config"]
+    C --> D["~/.takewhaleconfig<br/>(author only)"]
+    D --> E["Built-in default"]
 ```
 
-Edit values with `takewhale config set <key> <value>`; `takewhale config schema` lists every settable key with its type and default.
+> **Warning:** An unknown key is an error, and the config does not load.
+> Put your own keys under `[custom]` instead.
 
-## Minimal Configuration
+## What `init` writes
+
+A new repository starts with this file.
+The numbers at the top are made fresh for each repository.
 
 ```toml
-[author]
-name = "Alice Smith"
-email = "alice@example.com"
-```
-
-## Full Example
-
-```toml
-[author]
-name = "Alice Smith"
-email = "alice@example.com"
+cdc_seed = 2671850592580005425
+repo_namespace = "my-project"
+layout_version = 2
+repo_id = "90e8ecee4eaad52b"
+config_version = 4
 
 [storage]
-backend = "s3"
-bucket = "my-media-bucket"
-region = "us-east-1"
-prefix = "repos/my-project"
-access_key_id = "..."
-secret_access_key = "..."
+backend = "filesystem"
+base_path = ".takewhale/objects"
+create_dirs = true
+sync = false
+file_permissions = "0644"
 
 [performance]
-upload_concurrency = 32
-download_concurrency = 24
-pack_workers = 8
 
-[remotes.origin]
-url = "http://media-server.example.com/my-project"
+[author]
 
-[protected_branches.main]
-prevent_deletion = true
+[remotes]
+
+[branches]
+
+[protected_branches]
+
+[custom]
 ```
 
----
+## Repository identity (top of the file)
 
-## Top-Level — Repository Identity & Layout
+Takewhale writes these once.
+Do not edit them by hand.
 
-Written once at `takewhale init`/`clone`; not meant to be edited by hand.
+| Key | What it does | Default |
+|-----|--------------|---------|
+| `cdc_seed` | Seed for where chunk boundaries fall. A clone copies it from the server. | Made at `init`. `0` in old repositories. |
+| `repo_namespace` | Folder name for this repository inside shared storage. Never change it. | Made at `init` |
+| `layout_version` | Storage layout. `2` is the current one. | `2` for new repositories, `1` if missing |
+| `repo_id` | A unique id. Stops two repositories from sharing a namespace by mistake. | Made at `init` |
+| `config_version` | Version of this file's format. Takewhale upgrades old files on load. | `4` |
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `cdc_seed` | u64 | `0` | Per-repo content-defined chunking seed. Generated at `init`, propagated to clones via protocol capabilities. `0` reproduces legacy unseeded chunk boundaries (pre-existing repos). |
-| `repo_namespace` | string | *(derived)* | Per-repo storage namespace (layout v2): every object key is prefixed `<repo_namespace>/` so one bucket/root can host multiple repos. Absent on pre-v2 repos (falls back to sanitized repo-dir basename). Never change it after init — existing keys would be orphaned. |
-| `layout_version` | u32 | `1` if absent from the file; new repositories are written with `2` | Physical storage layout version (`1` = flat pre-namespace, `2` = namespaced + hash fanout). Mirrored in the storage root's `LAYOUT` marker; a mismatched client fails fast. |
-| `repo_id` | string | *(generated)* | Unique repo identifier recorded in the `LAYOUT` marker so a namespace collision between independent repos is a hard error instead of a silent key-space merge. |
-| `config_version` | u32 | `0` | config.toml schema version, migrated automatically (distinct from `layout_version`). |
+> **Tip:** When Takewhale upgrades an old file, it keeps the original as `config.toml.bak`.
 
----
-
-## Removed in `config_version` 4
-
-On 2026-09-18 a sweep for **read sites outside `takewhale-config`** — rather than
-for symbol names — found twenty-four keys that were parsed, validated and read
-by nothing. They are gone:
-
-`[app]`, `[observability]`, `[observability.metrics]`, `[security]`,
-`[security.rate_limiting]`, `[performance.cache]` and `performance.buffer_size`.
-
-`[performance.connection_pool]` and `[performance.timeouts]` went the same way
-earlier; neither had ever existed on this schema at all.
-
-**Nothing needs to be done.** An older `config.toml` is migrated on first load:
-the original is copied to `config.toml.bak` and the dead sections are dropped
-from the rewritten file.
-
-**Unknown keys are now an error.** Previously a typo like `cors_orgins` parsed,
-validated, reported success and did nothing — indistinguishable from a key that
-had been removed, and from one that never existed. Put keys Takewhale should not
-interpret under `[custom]`:
+## `[author]`: your name on each version
 
 ```toml
-[custom]
-studio_pipeline_id = "vfx-42"
+[author]
+name = "Alice Smith"
+email = "alice@example.com"
 ```
 
-Where the settings that sound load-bearing actually live:
+| Key | What it does | Default |
+|-----|--------------|---------|
+| `name` | Your name on each saved version | not set |
+| `email` | Your email on each saved version | not set |
 
-| Removed | The thing that works |
-|---|---|
-| `[security] cors_origins` | `cors_allowed_origins` in `takewhale-server.toml` |
-| `[security.rate_limiting]` | `enable_rate_limiting` / `rate_limit_rps` / `rate_limit_burst`, same file |
-| `[security] tls_cert_path` / `tls_key_path` | the same keys in `takewhale-server.toml` |
-| `[security] api_key` | `[remotes.<name>].api_key`, or `TAKEWHALE_API_KEY` |
-| `[security] auth_enabled` | `enable_auth` in `takewhale-server.toml` |
-| `[observability.metrics]` | `TAKEWHALE_METRICS_ADDR` — see [Environment Variables](environment.md) |
-| `[performance.cache]`, `buffer_size`, `[app]` | nothing; no read site ever existed |
+`commit` stops with an error until both are set.
+`--author`, `TAKEWHALE_AUTHOR_NAME` and `TAKEWHALE_AUTHOR_EMAIL` win over this section.
+Takewhale never guesses a name.
 
-`encryption_at_rest` / `encryption_key_path` were removed the same way earlier.
-At-rest encryption is per repository via `takewhale key init`; the server side is
-`[encryption]` in `takewhale-server`'s own config.
+## `[storage]`: where objects are kept
 
-See [Authentication](./authentication.md) for the auth model and
-`CONFIGURATION.md` Part 2 at the repo root for every server key.
+Pick a backend with `backend`.
+All other keys sit directly under `[storage]`.
+There is no nested table such as `[storage.s3]`.
 
----
+| `backend` | Storage |
+|-----------|---------|
+| `filesystem` | A local folder. The default. |
+| `s3` | Amazon S3 and S3-compatible services |
+| `azure` | Azure Blob Storage (preview) |
+| `gcs` | Google Cloud Storage |
 
-## `[author]` — Author Identity
+The schema also has a `multi` backend.
+It is not implemented, so a repository set to it does not open.
 
-Used when creating commits. Override with `TAKEWHALE_AUTHOR_NAME` / `TAKEWHALE_AUTHOR_EMAIL` env vars or `--author` CLI flag.
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `name` | string | unset | Display name on commits. `commit` refuses until both name and email are set |
-| `email` | string | unset | Email address on commits |
-
----
-
-## `[storage]` — Storage Backend
-
-The storage backend is selected with the `backend` key. All backend-specific fields are placed **directly in `[storage]`** alongside `backend` — there are no nested `[storage.s3]` or `[storage.filesystem]` subsections.
-
-### Local Filesystem (default)
+### Local folder
 
 ```toml
 [storage]
 backend = "filesystem"
-base_path = "./data"
+base_path = ".takewhale/objects"
 create_dirs = true
 sync = false
 file_permissions = "0644"
 ```
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `backend` | string | `"filesystem"` | Must be `"filesystem"` |
-| `base_path` | string | `"./data"` | Storage root directory. A relative path resolves against the repository root; `init` writes `.takewhale/objects` |
-| `create_dirs` | bool | `true` | Auto-create directories |
-| `sync` | bool | `false` | Sync writes to disk (slower, safer) |
-| `file_permissions` | string | `"0644"` | Octal file permission string |
+| Key | What it does | Default |
+|-----|--------------|---------|
+| `base_path` | Folder for objects. A relative path starts at the repository root. | `./data`. `init` writes `.takewhale/objects`. |
+| `create_dirs` | Make missing folders | `true` |
+| `sync` | Wait for the disk after each write. Slower, but safer after a crash. | `false` |
+| `file_permissions` | Permission code for stored files | `"0644"` |
 
-### Amazon S3
+### Amazon S3 and S3-compatible services
 
 ```toml
 [storage]
 backend = "s3"
 bucket = "my-bucket"
 region = "us-east-1"
+endpoint = "http://localhost:9000"
 prefix = ""
-access_key_id = "..."
+access_key_id = "AKIA..."
 secret_access_key = "..."
 ```
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `backend` | string | — | Must be `"s3"` |
-| `bucket` | string | — | **Required.** S3 bucket name |
-| `region` | string | — | **Required.** AWS region |
-| `access_key_id` | string | — | **Required for real AWS/MinIO/S3-compatible.** No env var or IAM-role fallback; defaults to empty if unset. |
-| `secret_access_key` | string | — | **Required for real AWS/MinIO/S3-compatible.** Same caveat as `access_key_id`. |
-| `endpoint` | string | — | Custom endpoint for S3-compatible services (e.g. MinIO) |
-| `prefix` | string | `""` | Object key prefix |
+| Key | What it does | Default |
+|-----|--------------|---------|
+| `bucket` | Bucket name. The bucket must exist already. | required |
+| `region` | Bucket region | required |
+| `endpoint` | Address of an S3-compatible service. Leave it out for Amazon S3. | not set |
+| `prefix` | Folder inside the bucket | `""` |
+| `access_key_id` | Access key | needed in practice |
+| `secret_access_key` | Secret key | needed in practice |
 
-> **Warning**: `encryption` and `encryption_algorithm` are not real keys —
-> `S3Storage` has no such fields. A config carrying them is rejected as an
-> unknown field and fails to load. If you copied them from an older doc,
-> remove them; they do not enable server-side encryption.
+- The `takewhale` command reads the keys from this file only.
+- `takewhale-server` reads `TAKEWHALE_S3_ACCESS_KEY_ID` and `TAKEWHALE_S3_SECRET_ACCESS_KEY` first.
+- Standard `AWS_*` variables are not read.
 
-### Azure Blob Storage
+> **Warning:** This file holds secrets in plain text.
+> Takewhale keeps it readable by you only, and warns if others can read it.
+
+### Azure Blob Storage (preview)
 
 ```toml
 [storage]
@@ -179,23 +179,22 @@ prefix = ""
 auth = { type = "account_key", account_name = "mystorageaccount", account_key = "..." }
 ```
 
-Credentials are a tagged `auth` block (`config_version` 3+), exactly one of:
-`account_key` (`account_name` + `account_key`), `connection_string` (`value`),
-`sas` (`account_name` + `token`), or `emulator` (no fields). A pre-v3 flat
-config is migrated on first open; if migration cannot decide (both credentials
-present, or neither) it fails with the exact `auth` block to write.
+| Key | What it does | Default |
+|-----|--------------|---------|
+| `container` | Container name | required |
+| `prefix` | Folder inside the container | `""` |
+| `auth` | How to sign in. See the four types below. | required |
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `backend` | string | — | Must be `"azure"` |
-| `container` | string | — | **Required.** Blob container name |
-| `auth` | tagged table | — | **Required.** The credential — see the variants above. |
-| `prefix` | string | `""` | Blob path prefix |
+| `auth` type | Fields |
+|-------------|--------|
+| `account_key` | `account_name`, `account_key` |
+| `connection_string` | `value` |
+| `sas` | `account_name`, `token` |
+| `emulator` | none. For the local Azurite emulator. |
 
-> **Note:** `account_name`, `account_key` and `connection_string` are **not**
-> top-level keys. They live *inside* the `auth` table. Writing them directly
-> under `[storage]` is the pre-v3 layout and is rejected with a migration error.
-> There is no environment-variable fallback for any of them.
+- Azure keys come from this file only.
+- `account_name` and `account_key` go inside `auth`, never directly under `[storage]`.
+- An older file with them directly under `[storage]` is upgraded on first open, when the upgrade is clear.
 
 ### Google Cloud Storage
 
@@ -205,77 +204,60 @@ backend = "gcs"
 bucket = "my-gcs-bucket"
 project_id = "my-gcp-project"
 prefix = ""
-# credentials_path is optional; omit it to use Application Default Credentials,
-# which honour GOOGLE_APPLICATION_CREDENTIALS or a gcloud login session.
 ```
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `backend` | string | — | Must be `"gcs"` |
-| `bucket` | string | — | **Required.** GCS bucket name |
-| `project_id` | string | — | **Required.** GCP project ID |
-| `credentials_path` | string | unset | Path to a service-account JSON key. **Optional** — when unset, Application Default Credentials are used, which honour `GOOGLE_APPLICATION_CREDENTIALS` or a `gcloud auth application-default login` session. GCS is the only backend with a credential path outside this file. |
-| `prefix` | string | `""` | Object prefix |
+| Key | What it does | Default |
+|-----|--------------|---------|
+| `bucket` | Bucket name. The bucket must exist already. | required |
+| `project_id` | Google Cloud project id | required |
+| `credentials_path` | Service-account JSON file | not set: uses Application Default Credentials |
+| `prefix` | Folder inside the bucket | `""` |
 
----
+Application Default Credentials read `GOOGLE_APPLICATION_CREDENTIALS` or a `gcloud auth application-default login` session.
 
-## Compression — automatic, not configurable
+## Compression has no settings
 
-There is **no `[compression]` section**. One existed until v0.4.0, but none of its
-keys were ever read at runtime, so they were removed from `schema.rs` rather than
-left to imply a control that did not exist. A `[compression]` table in an existing
-`config.toml` is now simply an unknown key and is ignored (with a warning).
+Takewhale picks the compression from the file type.
+There is no `[compression]` section and no key for it.
+See [File Formats](./file-formats.md) for what each type gets.
 
-Compression is decided entirely by `SmartCompressor`, per file type:
-- Already-compressed formats (JPEG, MP4, ZIP, docx, InDesign): stored as-is (`none`) — PDF is *not* in this group, see below
-- Raw/uncompressed image formats (TIFF, RAW, EXR) and 3D interchange formats (OBJ/FBX/GLB/STL/PLY): `zstd` at `Best` level (level 19 — levels 20-22 are deliberately never used, they OOM under parallel adds for <0.5% extra ratio)
-- PSD and other creative project files (After Effects, Premiere, Blender, Maya, ...), plus PDF/SVG and Illustrator (AI): `zstd` at `Default` level (level 3)
-- Text, JSON, TOML: `brotli` at `Default` level (falls back to `zstd` above 500 MB)
-- ML checkpoints: `zstd` at `Fast` level (level 1)
+## `[performance]`: speed settings
 
----
+All three keys are empty by default.
+An environment variable wins over each key.
+With neither, Takewhale uses a built-in number.
 
-## `[performance]` — Performance Tuning
+| Key | What it does | Order used |
+|-----|--------------|------------|
+| `upload_concurrency` | Chunks sent at once on `push` | `TAKEWHALE_UPLOAD_CONCURRENCY`, this key, then 32 |
+| `download_concurrency` | Chunks fetched at once on `pull` and `fetch` | `TAKEWHALE_DOWNLOAD_CONCURRENCY`, this key, then 32 (24 for pack reads) |
+| `pack_workers` | Server writes at once while it unpacks a push | `TAKEWHALE_PACK_WORKERS`, this key, then 8 |
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `upload_concurrency` | integer | unset | Override for client-side parallel chunk uploads. Precedence: `TAKEWHALE_UPLOAD_CONCURRENCY` env var, then this key, then internal default (`32`). |
-| `download_concurrency` | integer | unset | Override for client-side parallel chunk downloads. Precedence: `TAKEWHALE_DOWNLOAD_CONCURRENCY` env var, then this key, then internal default (`32` per-chunk path, `24` pack range-GET path). |
-| `pack_workers` | integer | unset | Override for server-side concurrent pack-write workers. Precedence: `TAKEWHALE_PACK_WORKERS` env var, then this key, then internal default (`8`). |
+More speed settings are environment variables.
+See [Environment Variables](./environment.md).
 
-Those three are the whole table. Each is an `Option` with an environment
-variable and an internal default behind it, which is why an empty
-`[performance]` is the normal state of a freshly initialised repository.
-
-> `[performance.cache]`, `buffer_size`, `[performance.connection_pool]` and
-> `[performance.timeouts]` have all been removed — see
-> [Removed in `config_version` 4](#removed-in-config_version-4). The HTTP pool
-> and timeout settings that are genuinely live are environment knobs; see
-> [Environment Variables](environment.md).
-
----
-
-## `[remotes.<name>]` — Remote Repositories
+## `[remotes.<name>]`: servers you push to
 
 ```toml
 [remotes.origin]
 url = "http://media-server.example.com/my-project"
-
-[remotes.backup]
-url = "http://backup-server.example.com/my-project"
 ```
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `url` | string | — | **Required.** Remote server URL |
-| `fetch` | string | `url` | Fetch URL if different from `url` |
-| `push` | string | `url` | Push URL if different from `url` |
-| `token` | string | — | JWT bearer token. `takewhale remote add --token` (or `--token-stdin`) keeps the token in the OS keychain, not in this file; with `TAKEWHALE_NO_KEYRING` set it fails with `keychain_unavailable`. A `token` written by hand or by `config set remotes.<name>.token` is stored in plain text and used as the second credential tier |
-| `api_key` | string | — | API key for this remote; `token` wins if both are set |
+| Key | What it does | Default |
+|-----|--------------|---------|
+| `url` | Server address. Starts with `http://` or `https://`. | required |
+| `fetch` | A different address for fetching | same as `url` |
+| `push` | A different address for pushing | same as `url` |
+| `token` | Sign-in token | not set |
+| `api_key` | API key, stored in plain text in this file | not set |
 
----
+`takewhale remote add --token` and `takewhale config set remotes.<name>.token` save the token in the system keychain, not in this file.
+With `TAKEWHALE_NO_KEYRING` set, they fail with `keychain_unavailable`.
+A `token` you type into the file by hand is still read.
 
-## `[branches.<name>]` — Branch Tracking
+See [Authentication](./authentication.md#how-the-client-finds-your-credential) for the order Takewhale uses.
+
+## `[branches.<name>]`: tracking
 
 ```toml
 [branches.main]
@@ -283,27 +265,57 @@ remote = "origin"
 merge = "refs/heads/main"
 ```
 
-Set automatically by `takewhale push -u origin main`. Rarely edited manually.
+`takewhale push -u origin main` writes this for you.
 
----
-
-## `[protected_branches.<name>]` — Branch Protection
+## `[protected_branches.<name>]`: protection
 
 ```toml
 [protected_branches.main]
 prevent_deletion = true
 ```
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `prevent_deletion` | bool | `true` | Block branch deletion |
+| Key | What it does | Default |
+|-----|--------------|---------|
+| `prevent_deletion` | Stop the branch from being deleted or renamed | `true` |
 
-Protection blocks deleting and renaming the branch; it does not block force pushes. Server-side force-push protection is planned. A `prevent_force_push` key in an older config is accepted and ignored.
+Protection does not block force pushes.
+An old `prevent_force_push` key is accepted and ignored.
 
----
+## `[custom]`: your own keys
 
-## See Also
+```toml
+[custom]
+studio_pipeline_id = "vfx-42"
+```
 
-- [Environment Variables](./environment.md) — env var overrides
-- [Storage Backend Configuration](../guides/storage-config.md) — detailed backend setup
-- [Security](../architecture/security.md) — encryption and authentication details
+Takewhale keeps these keys and never reads them.
+
+## Settings that were removed
+
+These sections did nothing and are gone.
+An old file that has them still loads with a warning.
+Takewhale drops them when it saves the file.
+
+- `[app]`, `[observability]`, `[security]` (removed in `config_version` 4)
+- `[performance.cache]` and `performance.buffer_size` (removed in `config_version` 4)
+- `[compression]`, `[performance.connection_pool]` and `[performance.timeouts]` (never read)
+
+| Removed key | Use this instead |
+|-------------|------------------|
+| `[security] cors_origins` | `cors_allowed_origins` in `takewhale-server.toml` |
+| `[security.rate_limiting]` | `enable_rate_limiting`, `rate_limit_rps`, `rate_limit_burst` in `takewhale-server.toml` |
+| `[security] tls_cert_path`, `tls_key_path` | The same keys in `takewhale-server.toml` |
+| `[security] auth_enabled` | `enable_auth` in `takewhale-server.toml` |
+| `[security] api_key` | `api_key` under `[remotes.<name>]`, or `TAKEWHALE_API_KEY` |
+| `[observability]` logging | `TAKEWHALE_LOG` and `RUST_LOG` |
+| `[observability.metrics]` | `TAKEWHALE_METRICS_ADDR` |
+| `[performance.cache]` | `TAKEWHALE_ODB_CACHE_MB` |
+
+At-rest encryption is per repository, with `takewhale key init`.
+
+## See also
+
+- [Environment Variables](./environment.md)
+- [Authentication](./authentication.md)
+- [Storage Backend Configuration](../guides/storage-config.md)
+- [Security](../architecture/security.md)
