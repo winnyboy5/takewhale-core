@@ -561,3 +561,84 @@ fn reset_hard_needs_no_yes_when_the_staged_file_matches_the_target() {
         .assert()
         .success();
 }
+
+// ============================================================================
+// #209: reset prints the old id and how to go back
+// ============================================================================
+
+fn head_id(dir: &Path) -> String {
+    let out = takewhale()
+        .args(["--machine", "log", "-n", "1"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    v["data"]["commits"][0]["oid"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn reset_prints_the_old_id_and_a_matching_undo_command() {
+    for (mode, undo) in [
+        ("--hard", "takewhale reset --hard "),
+        ("--soft", "takewhale reset --soft "),
+        ("", "takewhale reset "),
+    ] {
+        let t = TempDir::new().unwrap();
+        two_commits(t.path());
+        let old = head_id(t.path());
+        let mut args = vec!["reset"];
+        if !mode.is_empty() {
+            args.push(mode);
+        }
+        args.push("HEAD~1");
+        let out = takewhale()
+            .args(&args)
+            .current_dir(t.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let line = format!("was {}; undo: {undo}{}", &old[..7], &old[..12]);
+        assert!(text.contains(&line), "{mode}: expected `{line}` in: {text}");
+    }
+}
+
+#[test]
+fn the_printed_undo_command_brings_head_back() {
+    let t = TempDir::new().unwrap();
+    two_commits(t.path());
+    let old = head_id(t.path());
+    takewhale()
+        .args(["reset", "--hard", "HEAD~1"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(["reset", "--hard", &old[..12]])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    assert_eq!(head_id(t.path()), old);
+    assert_eq!(fs::read_to_string(t.path().join("a.txt")).unwrap(), "two\n");
+}
+
+#[test]
+fn quiet_reset_and_a_reset_to_head_print_no_undo_line() {
+    let t = TempDir::new().unwrap();
+    two_commits(t.path());
+    let out = takewhale()
+        .args(["reset", "--hard", "-q", "HEAD~1"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("undo:"));
+    let out = takewhale()
+        .args(["reset", "--hard", "HEAD"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("undo:"),
+        "nothing moved, nothing to undo"
+    );
+}

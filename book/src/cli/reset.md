@@ -95,7 +95,17 @@ The file on disk does not change. If the name is not a version, Takewhale treats
 takewhale reset
 ```
 
-### Get back after a hard reset
+### Get back after a reset
+
+Every reset that moves the branch ends with the way back:
+
+```text
+✓ HEAD is now at 1a2b3c4 (working tree updated)
+  → First plates for the dragon shot
+  was 3f9a2c1; undo: takewhale reset --hard 3f9a2c1d8e07
+```
+
+Run the undo command to return. It uses the same mode you used. It brings back the version, not unsaved edits that `--hard` threw away. If the line has scrolled away, find the id in the reflog:
 
 ```bash
 takewhale reflog -n 5

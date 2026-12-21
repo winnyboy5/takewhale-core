@@ -14,6 +14,10 @@ author name and email, and a desktop app that uses plain words. It also fixes
 server bugs with cloud packs and adds size and load limits on the server.
 
 ### Added
+- **A reset shows the way back (#209).** When `reset` moves the branch, it ends with
+  `was <old id>; undo: takewhale reset [--soft|--hard] <old id>`, in the mode you
+  used (no flag for the default mode).
+  `--quiet` and machine output are unchanged.
 - **Partial clone (#154).** `takewhale clone --partial URL` downloads history and
   small files only. Each large file downloads the first time a command needs it.
   `--sparse DIR` checks out only some folders. With both flags, large files

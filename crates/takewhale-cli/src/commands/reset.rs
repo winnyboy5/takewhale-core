@@ -315,6 +315,22 @@ impl ResetCmd {
             }
             let summary = target_commit.summary();
             println!("  {} {}", style("→").dim(), summary);
+            // #209: the way back, while the old id is still on screen. The
+            // command carries 12 characters: a 7-character prefix can match
+            // a chunk too in a large repository, and then it would not run.
+            if old_oid != target_oid {
+                let hex = old_oid.to_hex();
+                let (was, id) = (&hex[..7], &hex[..12]);
+                let flag = match mode {
+                    ResetMode::Soft => "--soft ",
+                    ResetMode::Mixed => "",
+                    ResetMode::Hard => "--hard ",
+                };
+                println!(
+                    "  was {was}; undo: {}",
+                    style(format!("takewhale reset {flag}{id}")).cyan()
+                );
+            }
         }
 
         if output::machine_mode() {
