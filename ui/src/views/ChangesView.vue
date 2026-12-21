@@ -66,7 +66,7 @@ const MODES = [
         <template v-if="changes.counts.total">{{ changes.counts.total }} {{ changes.counts.total === 1 ? 'change' : 'changes' }} since the last saved version</template>
       </p>
       <div class="tools">
-        <Button v-if="changes.adding?.cancel" size="sm" variant="danger" @click="ops.cancel(changes.adding.id)">Stop including</Button>
+        <Button v-if="changes.adding?.cancel" size="sm" variant="secondary" @click="ops.cancel(changes.adding.id)">Stop including</Button>
         <SegmentedControl v-model="changes.mode" label="Folder view" :options="MODES" />
         <DropdownMenu :items="MORE" @select="undo.ask({ kind: 'reset', mode: 'hard', rev: 'HEAD' })">
           <IconButton label="More actions" variant="secondary" :disabled="busy || undo.busy || !changes.counts.total"><Ellipsis :size="18" /></IconButton>

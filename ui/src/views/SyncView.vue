@@ -290,7 +290,7 @@ function go(kind: TransferKind) {
           <div class="rhead">
             <strong>{{ active.label }}</strong>
             <span class="phase">{{ active.phase || 'Connecting…' }}</span>
-            <Button v-if="active.cancel" size="sm" variant="danger" @click="ops.cancel(active.id)">Cancel</Button>
+            <Button v-if="active.cancel" size="sm" variant="secondary" @click="ops.cancel(active.id)">Cancel</Button>
           </div>
           <ul v-if="bars.length">
             <li v-for="b in bars" :key="b.id">

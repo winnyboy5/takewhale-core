@@ -94,7 +94,7 @@ async function submit() {
       </ul>
       <ProgressBar v-if="!bars.length" label="Clone" :value="null" />
       <div class="foot">
-        <Button variant="danger" @click="ops.cancel(op!.id)">Cancel clone</Button>
+        <Button variant="secondary" @click="ops.cancel(op!.id)">Cancel clone</Button>
       </div>
     </div>
   </Dialog>

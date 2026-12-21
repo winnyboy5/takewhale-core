@@ -131,6 +131,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: stopping a transfer is no longer red (#226).** Cancel clone, the Sync
+  and Remote files Cancel buttons and Stop including use the plain style; red is
+  kept for actions that throw work away.
 - **Desktop: Discard on each changed file (#223).** Each file row on Changes has a
   Discard button (shown on hover and on the current or selected row), and the
   Delete key does the same. Both ask first in the same dialog as Discard selected.

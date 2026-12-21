@@ -151,7 +151,7 @@ const open = (e: { kind: string; path: string }) => void (e.kind === 'dir' ? rb.
             <span>{{ rb.active.label }}</span>
             <TransferStats v-if="bar && bar.unit === 'bytes'" :done="bar.pos" :total="bar.len" :rate="rateOf(bar)" :eta="etaOf(bar)" />
             <ProgressBar :label="rb.active.label" :value="bar && bar.len ? bar.pos : null" :max="bar?.len ?? 100" />
-            <Button size="sm" variant="danger" @click="ops.cancel(rb.active.id)">Cancel</Button>
+            <Button size="sm" variant="secondary" @click="ops.cancel(rb.active.id)">Cancel</Button>
           </div>
           <Button v-else variant="primary" :loading="rb.downloading" @click="save">Download to…</Button>
           <p v-if="rb.downloadError" class="err" role="alert">{{ rb.downloadError.message }}</p>
