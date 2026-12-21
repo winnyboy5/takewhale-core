@@ -56,6 +56,9 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **One style for "Created …" lines (#216).** `commit`, `cherry-pick`, `branch
+  create` and `tag create` print a ✅ line with a 12-digit id (the full id with
+  `-v`). Short ids work anywhere a version is asked for.
 - **Subcommand help leads with its own options (#219).** The options every
   command shares (`--verbose`, `--color`, `-C`, `--log-format`, `--machine`,
   `--secret-stdin`) now sit under a "Global options" heading after them.

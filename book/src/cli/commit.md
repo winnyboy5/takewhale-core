@@ -64,7 +64,7 @@ takewhale commit -m "Add hero artwork"
 
 ```text
 🔄 Creating commit...
-✅ Created commit 0ca0dbe1644956e3bd21aaca1f37365f09f69341e67fc73a35f49c2458cad629
+✅ Created commit 0ca0dbe16449
 ```
 
 Stage changed tracked files and save in one step:

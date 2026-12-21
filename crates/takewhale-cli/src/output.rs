@@ -34,6 +34,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const MACHINE_CONTRACT_VERSION: u32 = 1;
 
 static MACHINE_MODE: AtomicBool = AtomicBool::new(false);
+static VERBOSE: AtomicBool = AtomicBool::new(false);
+
+/// The global `-v` (main sets it once). Commands with a local `-v` OR theirs in.
+pub fn set_verbose(on: bool) {
+    VERBOSE.store(on, Ordering::Relaxed);
+}
+
+pub fn verbose() -> bool {
+    VERBOSE.load(Ordering::Relaxed)
+}
+
+/// #216: how a "Created ..." line names an id: 12 hex digits by default
+/// (short enough to read, long enough not to clash with chunk ids when
+/// pasted back), the full id with `-v`.
+pub fn short_id(hex: &str, verbose: bool) -> &str {
+    if verbose || self::verbose() || hex.len() <= 12 {
+        hex
+    } else {
+        &hex[..12]
+    }
+}
 
 pub fn set_machine_mode(on: bool) {
     MACHINE_MODE.store(on, Ordering::Relaxed);

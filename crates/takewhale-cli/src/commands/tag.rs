@@ -297,12 +297,12 @@ impl TagCmd {
             } else {
                 "lightweight"
             };
-            println!(
+            crate::output::success(&format!(
                 "Created {} tag '{}' at {}",
                 tag_type,
                 opts.name,
-                target_oid.to_hex()
-            );
+                crate::output::short_id(&target_oid.to_hex(), false)
+            ));
         }
 
         Ok(())

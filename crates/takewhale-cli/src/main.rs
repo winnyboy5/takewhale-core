@@ -586,6 +586,7 @@ fn main() {
         .unwrap_or_else(|e| usage_exit(e, &args));
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| usage_exit(e, &args));
     let verbose = cli.verbose;
+    output::set_verbose(verbose);
 
     if cli.machine {
         output::set_machine_mode(true);

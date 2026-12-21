@@ -589,7 +589,11 @@ impl BranchCmd {
         refdb.write(&branch_ref).await?;
 
         if !opts.quiet {
-            output::success(&format!("Created branch '{}' at {}", opts.name, start_oid));
+            output::success(&format!(
+                "Created branch '{}' at {}",
+                opts.name,
+                output::short_id(&start_oid.to_hex(), false)
+            ));
         }
 
         // Upstream tracking (M2 plumbing, consumed by `status` in M4).

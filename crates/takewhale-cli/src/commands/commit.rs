@@ -482,7 +482,10 @@ impl CommitCmd {
         }
 
         if !self.quiet {
-            output::success(&format!("Created commit {}", commit_oid));
+            output::success(&format!(
+                "Created commit {}",
+                output::short_id(&commit_oid.to_hex(), self.verbose)
+            ));
             if self.verbose {
                 output::detail("Message", &message);
                 output::detail("Author", &format!("{} <{}>", author_name, author_email));

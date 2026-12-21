@@ -582,11 +582,10 @@ impl CherryPickCmd {
         refdb.write(&moved).await?;
 
         if !self.quiet() {
-            println!(
-                "{} Created commit {}",
-                style("✓").green(),
-                style(commit_oid.to_hex()).yellow()
-            );
+            crate::output::success(&format!(
+                "Created commit {}",
+                crate::output::short_id(&commit_oid.to_hex(), false)
+            ));
         }
 
         Ok(commit_oid)
