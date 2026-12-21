@@ -81,7 +81,7 @@ test('B-11 sparse checkout', async () => {
   rec.check(guard.code !== 0, 'set refuses to exclude a locally modified file', tail(guard))
   rec.check(existsSync(join(repo, 'assets/textures/note.txt')) && readFileSync(join(repo, 'assets/textures/note.txt'), 'utf8').startsWith('edited'), 'the modified file is untouched after the refusal')
   rec.check(!RAW.test(guard.stdout + guard.stderr), 'the refusal is in plain words', tail(guard))
-  await run('reset', '--hard', 'HEAD')
+  await run('reset', '--hard', '--yes', 'HEAD')
 
   // Pattern mode.
   const pat = await run('sparse-checkout', 'set', '--patterns', '*.txt')
@@ -125,7 +125,7 @@ test('R-04 kill the CLI mid-add and mid-restore', async () => {
 
   // Kill a restore that is rewriting the big file.
   rmSync(join(repo, 'shot.mxf'))
-  const k2 = await killAfter(repo, ['reset', '--hard', 'HEAD'], 700)
+  const k2 = await killAfter(repo, ['reset', '--hard', '--yes', 'HEAD'], 700)
   rec.check(k2.killed, `reset --hard was killed while running (after ${k2.ranMs} ms)`, k2.killed ? undefined : 'it finished before the kill')
   const half = existsSync(join(repo, 'shot.mxf')) ? statSync(join(repo, 'shot.mxf')).size : -1
   rec.note(`shot.mxf after the killed restore: ${half < 0 ? 'absent' : `${half} bytes of 1291051092`}; stray temp files: ${walk(repo).filter((f) => /\.tmp|\.partial|~$/i.test(f)).length}`)
@@ -167,7 +167,7 @@ test('R-12 file locked by another program', async () => {
   // Restore over a locked file.
   writeFileSync(join(repo, 'b.txt'), 'b edited\n'); writeFileSync(join(repo, 'c.txt'), 'c edited\n')
   h = hold(join(repo, 'b.txt'), 25); await sleep(3500)
-  const rs = await run('reset', '--hard', 'HEAD')
+  const rs = await run('reset', '--hard', '--yes', 'HEAD')
   rec.note(`reset --hard with b.txt locked: exit ${rs.code} ${tail(rs, 300)}`)
   rec.check(rs.code !== 0, 'reset --hard reports failure when it cannot rewrite a locked file', tail(rs))
   rec.check(!RAW.test(rs.stdout + rs.stderr) && /b\.txt/.test(rs.stdout + rs.stderr), 'the message is plain and names the file', tail(rs))
@@ -176,7 +176,7 @@ test('R-12 file locked by another program', async () => {
   rec.note(`after the failed reset: b.txt="${bNow.trim()}" c.txt="${cNow.trim()}"`)
   const st2 = await run('status', '--porcelain')
   rec.check(bNow === 'b v2\n' || /b\.txt/.test(st2.stdout), 'a file the reset could not rewrite still shows as changed', flat(st2.stdout))
-  const rs2 = await run('reset', '--hard', 'HEAD')
+  const rs2 = await run('reset', '--hard', '--yes', 'HEAD')
   rec.check(rs2.code === 0 && readFileSync(join(repo, 'b.txt'), 'utf8') === 'b v2\n' && readFileSync(join(repo, 'c.txt'), 'utf8') === 'c v2\n', 'reset --hard again, lock released, restores both files', tail(rs2))
   await intCheck(rec, repo, want)
   await rec.finish(); await closeTerm()
@@ -204,7 +204,7 @@ test('R-10 forced errors read in plain words', async () => {
   plain(await run(repo, 'checkout', 'no-such-branch'), 'checkout of an unknown branch', /no-such-branch|not found|unknown/i)
   plain(await run(repo, 'add', 'missing.psd'), 'add of a missing file', /missing\.psd|not found|no such/i)
   plain(await run(repo, 'merge', 'no-such-branch'), 'merge of an unknown branch', /no-such-branch|not found|unknown/i)
-  plain(await run(repo, 'reset', '--hard', 'deadbeef'), 'reset to an unknown version', /deadbeef|not found|unknown|invalid/i)
+  plain(await run(repo, 'reset', '--hard', '--yes', 'deadbeef'), 'reset to an unknown version', /deadbeef|not found|unknown|invalid/i)
   plain(await run(repo, 'push', 'origin', 'main'), 'push with no remote set', /remote|origin/i)
 
   // Server down.
@@ -224,7 +224,7 @@ test('R-10 forced errors read in plain words', async () => {
 
   // Read-only working file must still be restored by reset --hard, or fail loudly.
   writeFileSync(join(repo, 'a.txt'), 'a edited\n'); chmodSync(join(repo, 'a.txt'), 0o444)
-  const ro = await run(repo, 'reset', '--hard', 'HEAD')
+  const ro = await run(repo, 'reset', '--hard', '--yes', 'HEAD')
   const now = readFileSync(join(repo, 'a.txt'), 'utf8')
   rec.note(`reset --hard over a read-only file: exit ${ro.code}, a.txt="${now.trim()}" ${tail(ro, 200)}`)
   rec.check((ro.code === 0 && now === 'a v2\n') || (ro.code !== 0 && /a\.txt/.test(ro.stdout + ro.stderr)), 'reset --hard over a read-only file either restores it or fails naming the file', tail(ro))

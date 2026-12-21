@@ -171,7 +171,7 @@ test('m. Undo: move the branch back one version via the menu, then return', asyn
       type: 'APP-FINDING',
       description: `takewhale reset --soft <oid> (HEAD one ahead): status --porcelain lists files untouched by the reset as staged-modified: ${dirty.replace(/\n/g, ' | ')}`,
     })
-    cli(st.repo, 'reset', '--hard', oid) // work around: same tree, clean index
+    cli(st.repo, 'reset', '--hard', '--yes', oid) // work around: same tree, clean index
   }
   expect(cli(st.repo, 'status', '--porcelain').trim()).toBe('')
   await refresh()
@@ -214,7 +214,7 @@ test('n. Merge: conflicting branch, keep mine, finish; log shows the merge and f
       type: 'APP-FINDING',
       description: `after "Finish merge" (takewhale merge --continue) status --porcelain lists unchanged files as staged-modified: ${dirty.replace(/\n/g, ' | ')}`,
     })
-    cli(st.repo, 'reset', '--hard', 'HEAD') // work around: same tree, clean index
+    cli(st.repo, 'reset', '--hard', '--yes', 'HEAD') // work around: same tree, clean index
   }
   expect(cli(st.repo, 'status', '--porcelain').trim()).toBe('')
   expect(() => cli(st.repo, 'fsck')).not.toThrow()

@@ -112,7 +112,7 @@ fn wt1_reset_hard_preserves_untracked_file() {
     fs::write(temp.path().join("scratch.txt"), "unsaved work").unwrap();
 
     takewhale()
-        .args(["reset", "--hard", "HEAD"])
+        .args(["reset", "--hard", "--yes", "HEAD"])
         .current_dir(temp.path())
         .assert()
         .success();
@@ -685,7 +685,7 @@ fn bound_still_deletes_tracked_file_on_reset_hard() {
     fs::write(&wip, "WIP").unwrap();
 
     takewhale()
-        .args(["reset", "--hard", &base])
+        .args(["reset", "--hard", "--yes", &base])
         .current_dir(temp.path())
         .assert()
         .success();
@@ -989,7 +989,7 @@ fn f4_merge_fast_forward_carries_staged_new_file() {
 #[test]
 fn f4_reset_hard_still_discards_staged_new_file() {
     let temp = carry_setup();
-    run_ok(&temp, &["reset", "--hard", "HEAD"]);
+    run_ok(&temp, &["reset", "--hard", "--yes", "HEAD"]);
     assert!(!temp.path().join("wip.psd").exists());
 }
 
@@ -1271,7 +1271,7 @@ fn soft_setup() -> TempDir {
 fn soft_commit_checkout(temp: &TempDir) {
     run_ok(temp, &["reset", "--soft", "HEAD~1"]);
     run_ok(temp, &["commit", "-m", "from index"]);
-    run_ok(temp, &["reset", "--hard", "HEAD"]);
+    run_ok(temp, &["reset", "--hard", "--yes", "HEAD"]);
 }
 
 #[test]

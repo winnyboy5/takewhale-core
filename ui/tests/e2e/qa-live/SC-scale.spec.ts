@@ -31,7 +31,7 @@ test('SC-01 File-count curve: 1k, 10k, 50k files', async () => {
     const sample = walk(dir).filter((_, i) => i % Math.ceil(n / 25) === 0).slice(0, 25); const want: Record<string, string> = {}
     for (const f of sample) want[f] = await sha256(f)
     for (const f of sample) rmSync(f)
-    const co = await run('reset', '--hard', 'HEAD')
+    const co = await run('reset', '--hard', '--yes', 'HEAD')
     let same = co.code === 0; for (const f of sample) same = same && existsSync(f) && (await sha256(f)) === want[f]
     const store = walk(join(dir, '.takewhale'), () => false).reduce((s, f) => s + statSync(f).size, 0)
     const r = { files: n, MB: Math.round(bytes / 1e6), add_s: +(add.ms / 1000).toFixed(1), add_peakMB: Math.round(add.peakMb), commit_s: +(commit.ms / 1000).toFixed(1), status_cold_ms: cold.ms, status_warm_ms: warm.ms, ls_ms: ls.ms, fsck_s: +(fsck.ms / 1000).toFixed(1), fsck_peakMB: Math.round(fsck.peakMb), gc_s: +(gc.ms / 1000).toFixed(1), edit1_status_ms: st1.ms, edit1_add_ms: add1.ms, edit1_commit_ms: c1.ms, restore25_ms: co.ms, store_MB: Math.round(store / 1e6) }

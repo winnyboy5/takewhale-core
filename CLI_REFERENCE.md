@@ -75,7 +75,7 @@ flowchart LR
 | `rebase` | Replay versions on top of another branch | [rebase](book/src/cli/rebase.md) |
 | `cherry-pick` | Copy versions onto this branch, or onto another with `--onto` | [cherry-pick](book/src/cli/cherry-pick.md) |
 | `revert` | Make a new version that undoes an old one | [revert](book/src/cli/revert.md) |
-| `reset` | Move the branch tip. `--soft` keeps your files. `--hard` throws changes away | [reset](book/src/cli/reset.md) |
+| `reset` | Move the branch tip. `--soft` keeps your files. `--hard` throws changes away, after asking (or with `--yes`) | [reset](book/src/cli/reset.md) |
 | `stash` | Put changes aside: `push`, `save`, `apply`, `list`, `show`, `drop`, `pop`, `clear` | [stash](book/src/cli/stash.md) |
 | `tag` | Name a version: `create`, `list`, `delete`, `show`, `verify` | [tag](book/src/cli/tag.md) |
 

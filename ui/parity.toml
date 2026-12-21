@@ -1181,6 +1181,9 @@ gui = "ChangesView"
 [arg."reset --hard"]
 gui = "ChangesView"
 
+[arg."reset --yes"]
+gui = "ChangesView"
+
 [arg."reset --mixed"]
 gui = "ChangesView"
 

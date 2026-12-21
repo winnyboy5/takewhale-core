@@ -258,7 +258,7 @@ function Test-QaChainExact($Chain, [string[]]$Sources) {
     # Delete first: checkout skips a file that already matches, so without this the
     # last (or only) version would be hashed against itself and never read from the store.
     Remove-Item -LiteralPath $asset -Force -EA SilentlyContinue
-    $rs = Invoke-TW $Chain.Repo @("reset", "--hard", $Chain.Oids[$v]) $Phase -TimeoutSec 3600
+    $rs = Invoke-TW $Chain.Repo @("reset", "--hard", "--yes", $Chain.Oids[$v]) $Phase -TimeoutSec 3600
     $ok = ($rs.Exit -eq 0) -and (Test-Path $asset) -and ((Get-QaHash $asset) -eq (Get-QaHash $Sources[$v]))
     if (-not $ok) { $bad += "v$($v + 1):exit=$($rs.Exit)" }
   }

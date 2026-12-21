@@ -73,6 +73,41 @@ pub fn can_prompt() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
+/// Ask before `operation` throws away uncommitted work in `files`, unless
+/// `yes` or there is nothing to lose (#208). Machine mode gives `needs_input`
+/// (callers that already asked pass `--yes`); with no terminal the command
+/// refuses and names `--yes`. Lists at most 10 files.
+pub fn confirm_discard(
+    yes: bool,
+    files: &[std::path::PathBuf],
+    operation: &str,
+) -> anyhow::Result<()> {
+    if yes || files.is_empty() {
+        return Ok(());
+    }
+    ensure_interactive(&format!("{operation} confirmation (pass --yes)"))?;
+    let mut list = String::new();
+    for f in files.iter().take(10) {
+        list.push_str(&format!("  {}\n", f.display()));
+    }
+    if files.len() > 10 {
+        list.push_str(&format!("  ... and {} more\n", files.len() - 10));
+    }
+    let what = format!("{operation} would discard uncommitted changes to:\n{list}");
+    if !can_prompt() {
+        anyhow::bail!("{what}Not a terminal; pass --yes to discard these files.");
+    }
+    eprint!("{what}");
+    let confirmed = dialoguer::Confirm::new()
+        .with_prompt("Discard these changes? This cannot be undone.")
+        .default(false)
+        .interact()?;
+    if !confirmed {
+        anyhow::bail!("cancelled; nothing was changed");
+    }
+    Ok(())
+}
+
 static SECRET_STDIN: AtomicBool = AtomicBool::new(false);
 
 /// `--secret-stdin` (requires `--machine`): secret prompts read one line each

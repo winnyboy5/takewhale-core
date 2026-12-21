@@ -345,7 +345,7 @@ if (ShouldRun "SAFE13") {
       $c1Only = @(Compare-Object $snap0 (& $snap) | Where-Object { $_.SideIndicator -eq "=>" } | ForEach-Object { $_.InputObject })
 
       # drop c1 from every ref: only c0 is reachable again.
-      $rs = Invoke-TW $repo @("reset", "--hard", $oid0) $Phase -TimeoutSec 3600
+      $rs = Invoke-TW $repo @("reset", "--hard", "--yes", $oid0) $Phase -TimeoutSec 3600
       $bytes = [IO.File]::ReadAllBytes($psd.FullName)
       $r2 = New-Object System.Random(130013)
       $start = [int](($bytes.Length - 4096) / 2)
@@ -374,7 +374,7 @@ if (ShouldRun "SAFE13") {
         Rec "SAFE13" "gc actually collected c1 (non-vacuity)" $nonVacuous ("gc-exit={0} c1-added-files={1} of-which-deleted={2} (must be >0, else a root still holds c1)" -f $gc.Exit, $c1Only.Count, $deleted)
 
         Remove-Item -LiteralPath $asset -Force
-        $co = Invoke-TW $repo @("reset", "--hard", "HEAD") $Phase -TimeoutSec 3600
+        $co = Invoke-TW $repo @("reset", "--hard", "--yes", "HEAD") $Phase -TimeoutSec 3600
         $exact = (Test-Path $asset) -and ((Get-QaHash $asset) -eq $v2Hash)
         $fsck = Invoke-TW $repo @("fsck", "--full") $Phase -TimeoutSec 3600
         $fsckClean = ($fsck.Exit -eq 0) -and ($fsck.Out -notmatch "(?i)corrupt|missing|failed")
@@ -456,7 +456,7 @@ if (ShouldRun "SAFE15") {
   $rep = Invoke-TW $r @("fsck", "--repair") $Phase
   $after = Invoke-TW $r @("fsck", "--full") $Phase
   Remove-Item -LiteralPath (Join-Path $r "big.bin") -Force
-  $co = Invoke-TW $r @("reset", "--hard", "HEAD") $Phase
+  $co = Invoke-TW $r @("reset", "--hard", "--yes", "HEAD") $Phase
   $got = if (Test-Path -LiteralPath (Join-Path $r "big.bin")) { Get-QaHash (Join-Path $r "big.bin") } else { "" }
   $pass = ($detect.Exit -ne 0) -and ($after.Exit -eq 0) -and ($co.Exit -eq 0) -and ($got -eq $want)
   Rec "SAFE15" "fsck --repair restores a damaged object from the working file" $pass ("detect-exit={0} repair-exit={1} after-exit={2} checkout-exit={3} bytes-back={4}" -f $detect.Exit, $rep.Exit, $after.Exit, $co.Exit, ($got -eq $want))
@@ -523,7 +523,7 @@ if (ShouldRun "SAFE18") {
     $noAbs = ($st.Out -notmatch '//\?/') -and ($st.Out -notmatch '\\\\\?\\')
     Remove-Item -LiteralPath (Join-Path $r "ok\plain.txt") -Force
     [IO.File]::Delete($fileLp)
-    $co = Invoke-TW $r @("reset", "--hard", "HEAD") $Phase
+    $co = Invoke-TW $r @("reset", "--hard", "--yes", "HEAD") $Phase
     $plainBack = (Test-Path -LiteralPath (Join-Path $r "ok\plain.txt"))
     $deepBack = [IO.File]::Exists($fileLp) -and ([IO.File]::ReadAllText($fileLp) -eq "deep")
     $pass = $longOk -and ($a.Exit -eq 0) -and ($c.Exit -eq 0) -and $noAbs -and ($co.Exit -eq 0) -and $plainBack -and $deepBack
@@ -558,7 +558,7 @@ if (ShouldRun "SAFE19") {
     $show = Invoke-TW $r @("show", "HEAD") $Phase
     $one = ($show.Out -match "hero\.txt\s*\|\s*new file") -and ($show.Out -match "Hero\.txt\s*\|\s*deleted")
     Remove-Item -LiteralPath (Join-Path $r "keep.txt") -Force
-    $co = Invoke-TW $r @("reset", "--hard", "HEAD") $Phase
+    $co = Invoke-TW $r @("reset", "--hard", "--yes", "HEAD") $Phase
     $names = @(Get-ChildItem -LiteralPath (Join-Path $r "art") -Name)
     $exact = ($names.Count -eq 1) -and ($names[0] -ceq "hero.txt")
     $keepBack = Test-Path -LiteralPath (Join-Path $r "keep.txt")
@@ -663,7 +663,7 @@ if (ShouldRun "SAFE24") {
   $head = Get-HeadId $r
   $bad = @()
   foreach ($rev in @('HEAD^^', 'HEAD^2', 'HEAD~')) {
-    $x = Invoke-TW $r @("reset", "--hard", $rev) $Phase
+    $x = Invoke-TW $r @("reset", "--hard", "--yes", $rev) $Phase
     if (($x.Exit -eq 0) -or ((Get-HeadId $r) -ne $head) -or -not (Test-Path -LiteralPath (Join-Path $r "w.txt"))) { $bad += $rev }
   }
   Rec "SAFE24" "reset refuses HEAD^^ / HEAD^2 / HEAD~ and changes nothing" ($bad.Count -eq 0) ("accepted-or-moved=[{0}]" -f ($bad -join ","))

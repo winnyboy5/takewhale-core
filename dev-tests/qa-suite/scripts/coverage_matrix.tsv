@@ -235,6 +235,7 @@ reflog expire	--keep	yes	USAGE
 reset	-(bare invocation)	no	OK
 reset	--soft	no	OK
 reset	--hard	no	OK
+reset	-y,--yes	no	OK
 revert	-(bare invocation)	no	OK
 revert	-n,--no-commit	no	OK
 revert	-m,--message	yes	OK

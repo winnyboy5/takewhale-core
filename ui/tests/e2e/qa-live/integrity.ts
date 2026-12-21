@@ -90,7 +90,7 @@ export async function intCheck(rec: Recorder, repo: string, want?: Record<string
  */
 export async function restoreCheck(rec: Recorder, repo: string, want: Record<string, string>): Promise<boolean> {
   for (const rel of Object.keys(want)) rmSync(join(repo, rel), { force: true })
-  const r = await rec.cli(repo, ['reset', '--hard', 'HEAD'])
+  const r = await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'])
   rec.check(r.code === 0, `restore: reset --hard HEAD rewrote the deleted files (${r.ms} ms, peak ${r.peakMb.toFixed(0)} MB)`, r.code === 0 ? undefined : (r.stdout + r.stderr).slice(-400))
   return hashCompare(rec, repo, want, 'INT restored-from-store hash compare')
 }

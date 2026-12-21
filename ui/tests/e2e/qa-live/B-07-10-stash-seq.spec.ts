@@ -114,7 +114,7 @@ test('B-07 Stash: every option, with one large file', async () => {
   rec.check(diffTree(await k.tree(), mine).length === 0, 'a second apply does not damage my files')
   rec.check(!raw(again), 'a refused apply is explained in plain words', again)
   await page.getByRole('button', { name: 'Dismiss' }).click().catch(() => {})
-  await k.cli('reset', '--hard', 'HEAD')
+  await k.cli('reset', '--hard', '--yes', 'HEAD')
   await rec.step('Pop stash 0', async () => { await refocus(page); await page.waitForTimeout(1500); await page.getByRole('button', { name: 'Pop stash 0' }).click(); await page.waitForTimeout(4000) })
   rec.check(diffTree(await k.tree(), mine).length === 0 && (await list()).length === 0, 'pop brings the work back and removes the entry', `${(await list()).length} left`)
 
@@ -141,7 +141,7 @@ test('B-07 Stash: every option, with one large file', async () => {
   })
   rec.check((await k.staged()) === 'art/banner.ai', '--index restores the Include state: only banner.ai is staged', await k.staged())
   rec.check((await k.tree())['notes.txt'] === mine['notes.txt'], 'and notes.txt has my edit, not staged')
-  await k.cli('reset', '--hard', 'HEAD'); rmSync(join(repo, 'scratch'), { recursive: true, force: true })
+  await k.cli('reset', '--hard', '--yes', 'HEAD'); rmSync(join(repo, 'scratch'), { recursive: true, force: true })
 
   writeFileSync(join(repo, 'notes.txt'), 'stashed text\n')
   await rec.step('Stash a notes.txt edit, then edit notes.txt differently', async () => { rec.note(`submit: ${await stashNow({ message: 'clash' })}`); writeFileSync(join(repo, 'notes.txt'), 'newer text\n'); await refocus(page); await page.waitForTimeout(1500) })
@@ -160,7 +160,7 @@ test('B-07 Stash: every option, with one large file', async () => {
     await page.getByRole('dialog').getByRole('button', { name: 'Overwrite and apply', exact: true }).click(); await page.waitForTimeout(4000)
   })
   rec.check(k.read('notes.txt') === 'stashed text\n', '--force replaces my edit with the stashed one', JSON.stringify(k.read('notes.txt')))
-  await k.cli('reset', '--hard', 'HEAD')
+  await k.cli('reset', '--hard', '--yes', 'HEAD')
 
   if (bigSrc) {
     appendFileSync(join(repo, 'video/master.mov'), Buffer.alloc(1 << 20, 7))
@@ -171,7 +171,7 @@ test('B-07 Stash: every option, with one large file', async () => {
     await rec.step('Pop the large file back', async () => { await page.getByRole('button', { name: 'Pop stash 0' }).click(); await page.waitForFunction(() => !document.querySelector('[data-testid="stash-progress"]'), null, { timeout: 300_000 }).catch(() => {}); await page.waitForTimeout(3000) })
     rec.note(`pop of the large file took about ${Date.now() - t0} ms`)
     rec.check((await k.hash('video/master.mov')) === bigMine, 'the edited large file comes back byte for byte')
-    await k.cli('reset', '--hard', 'HEAD')
+    await k.cli('reset', '--hard', '--yes', 'HEAD')
   }
 
   writeFileSync(join(repo, 'notes.txt'), 'a\n'); await k.cli('stash', 'push', '-m', 'one')
@@ -243,7 +243,7 @@ test('B-08 Rebase: clean, conflict then continue, cancel', async () => {
   rec.check((await k.log())[0]!.oid === c2, 'cancel puts the branch back on its old tip')
   rec.check(diffTree(before, await k.tree()).length === 0, 'cancel restores every file by hash', diffTree(before, await k.tree()).join(','))
   rec.check(k.sweep('rebase cancel'), 'cancel leaves no operation in progress (BUG-020)')
-  await k.cli('reset', '--hard', 'HEAD') // BUG-026 leaves markers in notes.txt; clean up so the continue path can be tested
+  await k.cli('reset', '--hard', '--yes', 'HEAD') // BUG-026 leaves markers in notes.txt; clean up so the continue path can be tested
 
   await rec.step('Rebase again, keep the second choice for notes.txt, continue', async () => {
     await tool(page, /rebase/i); await choose(page, 'Rebase onto', /main/); await page.getByRole('button', { name: 'Start rebase…' }).click(); await page.waitForTimeout(600); await page.getByRole('alertdialog').getByRole('button', { name: 'Start rebase' }).click(); await page.waitForTimeout(6000)
@@ -281,7 +281,7 @@ test('B-08b Rebase UPSTREAM BRANCH: refusals leave the current branch, then reba
   rec.check(onMain(), 'the refusal happened before the switch: still on main', head())
   rec.check(k.read('notes.txt') === 'my unsaved edit\n', 'the unsaved edit is untouched')
   rec.check(k.left().length === 0, 'no operation left in progress', k.left().join(','))
-  await k.cli('reset', '--hard', 'HEAD')
+  await k.cli('reset', '--hard', '--yes', 'HEAD')
   const nobranch = await k.cli('rebase', 'main', 'no-such-branch')
   rec.note(`missing branch: exit ${nobranch.code} ${flat(nobranch.stdout + nobranch.stderr).slice(-300)}`)
   rec.check(nobranch.code !== 0 && onMain(), 'an unknown BRANCH is refused and the current branch stays put', head())
@@ -353,7 +353,7 @@ test('B-09 Cherry-pick: one, already applied, conflict, cancel, options', async 
   await rec.step('Copy "feat: photo" with "Let me look" and "Note where it was copied from"', () => pickIt('feat', /feat: photo/, ['Let me look before it is saved']))
   rec.note(`no-commit: ${await says(page, 'pick')} | staged ${await k.staged()} | state ${k.left().join(',')}`)
   rec.check((await k.log())[0]!.oid === tipB && existsSync(join(repo, 'art/photo.jpeg')), '--no-commit: the file arrives, no version is made')
-  await k.cli('reset', '--hard', 'HEAD'); rmSync(join(repo, 'art/photo.jpeg'), { force: true }); for (const n of STATE) rmSync(join(repo, '.takewhale', n), { recursive: true, force: true })
+  await k.cli('reset', '--hard', '--yes', 'HEAD'); rmSync(join(repo, 'art/photo.jpeg'), { force: true }); for (const n of STATE) rmSync(join(repo, '.takewhale', n), { recursive: true, force: true })
   await rec.step('Copy "feat: photo" with "Note where it was copied from"', () => pickIt('feat', /feat: photo/, ['Note where it was copied from']))
   const full = await rec.cli(repo, ['show', 'HEAD'])
   rec.check(/cherry picked from commit/.test(full.stdout), '--append-message adds the source note', flat(full.stdout).slice(0, 300))

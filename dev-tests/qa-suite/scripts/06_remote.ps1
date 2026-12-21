@@ -340,11 +340,11 @@ foreach ($backend in $QA.Backends) {
       }
     }
     # back to the incremental commit: drop the scene commits made above
-    Invoke-TW $SRC @("reset", "--hard", "HEAD~$made") $Phase | Out-Null
+    Invoke-TW $SRC @("reset", "--hard", "--yes", "HEAD~$made") $Phase | Out-Null
     Remove-Item $scene -Force -ErrorAction SilentlyContinue
 
     # -- reset source for the next backend: drop the incremental commit/tag/branch state --
-    Invoke-TW $SRC @("reset", "--hard", "HEAD~1") $Phase | Out-Null
+    Invoke-TW $SRC @("reset", "--hard", "--yes", "HEAD~1") $Phase | Out-Null
     Remove-Item (Join-Path $SRC "gen\incr.bin") -Force -ErrorAction SilentlyContinue
     Invoke-TW $SRC @("tag", "delete", "qa-tag-$backend") $Phase | Out-Null
     Invoke-TW $SRC @("tag", "delete", "qa-ann-$backend") $Phase | Out-Null
@@ -820,7 +820,7 @@ if ((-not $Only) -or ($Only -eq "rechunk")) {
         $mism = 0; $checked = 0
         if ($cl.Exit -eq 0) {
           for ($v = $nV - 1; $v -ge 0; $v--) {
-            if ($v -lt $nV - 1) { Invoke-TW $cC @("reset", "--hard", "HEAD~1") $Phase -TimeoutSec 1800 | Out-Null }
+            if ($v -lt $nV - 1) { Invoke-TW $cC @("reset", "--hard", "--yes", "HEAD~1") $Phase -TimeoutSec 1800 | Out-Null }
             $cf = Join-Path $cC "clip.bin"
             if ((Test-Path $cf) -and ((Get-QaHash $cf) -eq $vh[$v])) { $checked++ } else { $mism++ }
           }

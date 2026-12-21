@@ -363,7 +363,7 @@ function Run-G6 {
   $c2 = Invoke-TW $repo @("commit", "-m", "v2 texture") $Phase
   $v2Oid = Get-CommitHash $c2.Out
 
-  $rs = Invoke-TW $repo @("reset", "--hard", "HEAD~1") $Phase
+  $rs = Invoke-TW $repo @("reset", "--hard", "--yes", "HEAD~1") $Phase
   Add-Row $id "reset-hard" "reset --hard HEAD~1" "exit 0" $rs.Exit $(if ($rs.Exit -eq 0) { "PASS" } else { "FAIL" }) $rs.Sec ""
   $lostConfirmed = (Get-QaHash $dest) -ne $v2Hash
   Add-Row $id "v2-lost" "hash after reset" "v2 gone from worktree" 0 $(if ($lostConfirmed) { "PASS" } else { "FAIL" }) 0 ""
@@ -372,7 +372,7 @@ function Run-G6 {
   $foundInReflog = $v2Oid -and ($rl.Out -match $v2Oid.Substring(0, 7))
   Add-Row $id "reflog" "reflog" "lost commit listed" $rl.Exit $(if ($foundInReflog) { "PASS" } else { "FAIL" }) $rl.Sec "v2_oid=$v2Oid"
 
-  $rb = Invoke-TW $repo @("reset", "--hard", $v2Oid) $Phase
+  $rb = Invoke-TW $repo @("reset", "--hard", "--yes", $v2Oid) $Phase
   Add-Row $id "reset-back" "reset --hard <lost oid>" "exit 0" $rb.Exit $(if ($rb.Exit -eq 0) { "PASS" } else { "FAIL" }) $rb.Sec ""
   Assert-HashEq $id "v2-recovered" $v2Hash (Get-QaHash $dest) "texture after recovery"
 

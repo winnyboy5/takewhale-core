@@ -306,7 +306,7 @@ function Check-09-MergeAbortClearsPhantomIndex {
   New-QaCommit $repo "art.bin" "b edit" 2 902
   Invoke-TW $repo @("merge", "a") $Phase | Out-Null
   Invoke-TW $repo @("merge", "--abort", "a") $Phase | Out-Null
-  Invoke-TW $repo @("reset", "--hard", "HEAD") $Phase | Out-Null
+  Invoke-TW $repo @("reset", "--hard", "--yes", "HEAD") $Phase | Out-Null
   Remove-Item (Join-Path $repo "art.bin") -Force
   $statusOut = (Invoke-TW $repo @("status") $Phase).Out
   $noPhantomNewFile = $statusOut -notmatch "(?i)new file"
@@ -408,7 +408,7 @@ function Check-14-StashRoundtripAfterPhantomIndex {
   New-QaCommit $repo "art.bin" "b edit" 2 1402
   Invoke-TW $repo @("merge", "a") $Phase | Out-Null
   Invoke-TW $repo @("merge", "--abort", "a") $Phase | Out-Null
-  Invoke-TW $repo @("reset", "--hard", "HEAD") $Phase | Out-Null   # -> phantom index state
+  Invoke-TW $repo @("reset", "--hard", "--yes", "HEAD") $Phase | Out-Null   # -> phantom index state
   Add-Content (Join-Path $repo "art.bin") "WIP-EDIT-MARKER"
   $wipHash = Get-QaHash (Join-Path $repo "art.bin")
   Invoke-TW $repo @("stash", "push", "-m", "wip") $Phase | Out-Null
@@ -446,7 +446,7 @@ function Check-16-RevertConflictPhantomIndexClears {
   $head = ((Invoke-TW $repo @("log", "--oneline", "-n", "1") $Phase).Out.Trim() -split " ")[0]
   Invoke-TW $repo @("revert", $v2) $Phase | Out-Null
   Invoke-TW $repo @("revert", "--abort") $Phase | Out-Null
-  Invoke-TW $repo @("reset", "--hard", $head) $Phase | Out-Null
+  Invoke-TW $repo @("reset", "--hard", "--yes", $head) $Phase | Out-Null
   $statusOut = (Invoke-TW $repo @("status") $Phase).Out
   $pass = $statusOut -notmatch "(?i)new file"
   Rec $id "revert; revert --abort; reset --hard" $pass "phantom-staging-cleared=$pass"
@@ -920,7 +920,7 @@ function Matrix-ResetSoftMixedHard {
       # reflog-based recovery: the pre-reset commit must still be listed in reflog and recoverable
       $reflogOut = (Invoke-TW $repo @("reflog") $Phase).Out
       $inReflog = $reflogOut -match [regex]::Escape($preOid.Substring(0, [Math]::Min(7, $preOid.Length)))
-      Invoke-TW $repo @("reset", "--hard", $preOid) $Phase | Out-Null
+      Invoke-TW $repo @("reset", "--hard", "--yes", $preOid) $Phase | Out-Null
       $recovered = (Get-QaHashOrNull (Join-Path $repo "extra.bin")) -eq $extraHash
       $pass = ($r.Exit -eq 0) -and $gone -and $inReflog -and $recovered
       Rec $id "reset --hard HEAD~1 + reflog recovery" $pass "exit=$($r.Exit) worktree-cleared=$gone pre-reset-oid-in-reflog=$inReflog reflog-recovery-ok=$recovered"

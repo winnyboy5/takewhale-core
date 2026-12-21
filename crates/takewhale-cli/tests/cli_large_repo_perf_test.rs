@@ -126,7 +126,7 @@ fn hard_reset_restores_a_same_size_edit_the_cache_has_seen() {
     let committed = fs::read_to_string(&f).unwrap();
 
     fs::write(&f, committed.replacen("file 2\n", "file 8\n", 1)).unwrap();
-    run(p, &["reset", "--hard", "HEAD"]);
+    run(p, &["reset", "--hard", "--yes", "HEAD"]);
 
     assert_eq!(fs::read_to_string(&f).unwrap(), committed);
 }
@@ -166,6 +166,6 @@ fn unchanged_files_are_not_read_by_add_or_reset_when_the_cache_is_warm() {
 
     run(p, &["status"]);
     fs::remove_file(&other).unwrap();
-    run(p, &["reset", "--hard", "HEAD"]);
+    run(p, &["reset", "--hard", "--yes", "HEAD"]);
     assert!(other.exists(), "the deleted file is restored");
 }

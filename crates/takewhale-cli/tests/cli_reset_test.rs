@@ -389,3 +389,175 @@ fn reset_hard_over_a_locked_file_has_a_plain_headline() {
         .unwrap_or("");
     assert!(details.contains("rename"), "{stderr}");
 }
+
+// ============================================================================
+// #208: `reset --hard` asks before it discards uncommitted changes
+// ============================================================================
+
+fn two_commits(dir: &Path) {
+    init_repo(dir);
+    add_and_commit(dir, "a.txt", "one\n", "first");
+    add_and_commit(dir, "a.txt", "two\n", "second");
+}
+
+/// Stdin is not a terminal under the test runner, so a refusal is the
+/// "pass --yes" error rather than a prompt.
+#[test]
+fn reset_hard_on_a_dirty_tree_without_yes_refuses_and_keeps_the_edit() {
+    let t = TempDir::new().unwrap();
+    two_commits(t.path());
+    fs::write(t.path().join("a.txt"), "my edit\n").unwrap();
+    let out = takewhale()
+        .args(["reset", "--hard", "HEAD~1"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !out.status.success(),
+        "a dirty hard reset must not run unasked: {text}"
+    );
+    assert!(
+        text.contains("a.txt") && text.contains("--yes"),
+        "names the file and --yes: {text}"
+    );
+    assert!(
+        !text.contains("Resetting to"),
+        "a refusal announces no reset: {text}"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path().join("a.txt")).unwrap(),
+        "my edit\n"
+    );
+}
+
+#[test]
+fn reset_hard_with_yes_discards_the_edit() {
+    let t = TempDir::new().unwrap();
+    two_commits(t.path());
+    fs::write(t.path().join("a.txt"), "my edit\n").unwrap();
+    takewhale()
+        .args(["reset", "--hard", "--yes", "HEAD~1"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(t.path().join("a.txt")).unwrap(), "one\n");
+}
+
+#[test]
+fn reset_hard_on_a_clean_tree_needs_no_yes() {
+    let t = TempDir::new().unwrap();
+    two_commits(t.path());
+    takewhale()
+        .args(["reset", "--hard", "HEAD~1"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(t.path().join("a.txt")).unwrap(), "one\n");
+}
+
+/// A staged new file is deleted by a hard reset, so it is at risk too.
+#[test]
+fn reset_hard_counts_a_staged_new_file() {
+    let t = TempDir::new().unwrap();
+    two_commits(t.path());
+    fs::write(t.path().join("new.txt"), "draft\n").unwrap();
+    takewhale()
+        .args(["add", "new.txt"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    let out = takewhale()
+        .args(["reset", "--hard", "HEAD"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !out.status.success(),
+        "a staged new file must not be dropped unasked: {text}"
+    );
+    assert!(text.contains("new.txt"), "{text}");
+    assert!(t.path().join("new.txt").exists());
+}
+
+/// `merge --abort` leaves index entries equal to HEAD; they are not changes
+/// and must not make the next hard reset ask (QA 05_branching relies on it).
+#[test]
+fn reset_hard_after_merge_abort_needs_no_yes() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    two_commits(d);
+    takewhale()
+        .args(["branch", "create", "side"])
+        .current_dir(d)
+        .assert()
+        .success();
+    add_and_commit(d, "a.txt", "main side\n", "main change");
+    takewhale()
+        .args(["branch", "switch", "side"])
+        .current_dir(d)
+        .assert()
+        .success();
+    add_and_commit(d, "a.txt", "other side\n", "side change");
+    takewhale()
+        .args(["branch", "switch", "main"])
+        .current_dir(d)
+        .assert()
+        .success();
+    let _ = takewhale()
+        .args(["merge", "side"])
+        .current_dir(d)
+        .output()
+        .unwrap();
+    takewhale()
+        .args(["merge", "--abort"])
+        .current_dir(d)
+        .assert()
+        .success();
+    takewhale()
+        .args(["reset", "--hard", "HEAD"])
+        .current_dir(d)
+        .assert()
+        .success();
+}
+
+/// A file that already holds the target's bytes loses nothing, so it is not
+/// asked about.
+#[test]
+fn reset_hard_needs_no_yes_when_the_edit_matches_the_target() {
+    let t = TempDir::new().unwrap();
+    two_commits(t.path());
+    fs::write(t.path().join("a.txt"), "one\n").unwrap();
+    takewhale()
+        .args(["reset", "--hard", "HEAD~1"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+}
+
+/// A staged file that already holds the target's bytes loses nothing either.
+#[test]
+fn reset_hard_needs_no_yes_when_the_staged_file_matches_the_target() {
+    let t = TempDir::new().unwrap();
+    two_commits(t.path());
+    fs::write(t.path().join("a.txt"), "one\n").unwrap();
+    takewhale()
+        .args(["add", "a.txt"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(["reset", "--hard", "HEAD~1"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+}

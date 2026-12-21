@@ -382,12 +382,14 @@ fn reset_argv(mode: &str, rev: &str, confirmed: bool) -> Result<Vec<String>, Eng
     if mode == "hard" && !confirmed {
         return Err(invalid("reset --hard", "needs the person's confirmation"));
     }
-    Ok(vec![
-        "reset".into(),
-        format!("--{mode}"),
-        "--".into(),
-        rev.into(),
-    ])
+    let mut argv = vec!["reset".to_string(), format!("--{mode}")];
+    // #208: the CLI asks before a hard reset drops unsaved work; the app
+    // already asked, so it says yes (machine mode would answer needs_input).
+    if mode == "hard" {
+        argv.push("--yes".into());
+    }
+    argv.extend(["--".to_string(), rev.to_string()]);
+    Ok(argv)
 }
 
 /// What a new tag carries besides its name. `tagger`, `email` and `message` make an
@@ -1993,7 +1995,7 @@ mod tests {
         );
         assert_eq!(
             reset_argv("hard", oid, true).unwrap(),
-            ["reset", "--hard", "--", oid]
+            ["reset", "--hard", "--yes", "--", oid]
         );
         // `--hard` discards unsaved work: never without the person's yes.
         assert!(bad(reset_argv("hard", oid, false)));

@@ -158,7 +158,7 @@ try {
     $bad = @()
     foreach ($n in @("U1", "U2", "U0")) {
       if (Test-Path $edit) { Remove-Item $edit -Force }
-      $r = Invoke-TW $repo @("reset", "--hard", $oids[$n]) $Phase -TimeoutSec 3600
+      $r = Invoke-TW $repo @("reset", "--hard", "--yes", $oids[$n]) $Phase -TimeoutSec 3600
       $got = if (Test-Path $edit) { Get-QaHash $edit } else { "<missing>" }
       if ($got -ne $hashes[$n]) { $bad += ("{0}(exit={1})" -f $n, $r.Exit) }
     }
@@ -227,7 +227,7 @@ try {
       # packed restore
       $gc = Measure-VideoOp "big-repack" { Invoke-TW $repo @("gc", "--repack", "-y") $Phase -TimeoutSec 7200 }
       if (Test-Path $big) { Remove-Item $big -Force }
-      $rs = Measure-VideoOp "big-packed-restore" { Invoke-TW $repo @("reset", "--hard", "HEAD") $Phase -TimeoutSec 7200 }
+      $rs = Measure-VideoOp "big-packed-restore" { Invoke-TW $repo @("reset", "--hard", "--yes", "HEAD") $Phase -TimeoutSec 7200 }
       $c["packed-restore"] = ($gc.Exit -eq 0) -and ($rs.Exit -eq 0) -and (Test-Path $big) -and ((Get-QaHash $big) -eq $srcHash)
     }
 

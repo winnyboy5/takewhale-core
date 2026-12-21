@@ -314,7 +314,7 @@ function Run-M5 {
   Invoke-TW $repo @("branch", "switch", "-c", "post-gc-check") $Phase | Out-Null
   Invoke-TW $repo @("branch", "switch", "main") $Phase | Out-Null
   Remove-Item -Force $dest
-  $rs = Invoke-TW $repo @("reset", "--hard", "HEAD") $Phase
+  $rs = Invoke-TW $repo @("reset", "--hard", "--yes", "HEAD") $Phase
   $restored = (Test-Path $dest) -and ((Get-QaHash $dest) -eq $preHash)
   Add-Row $id "checkout-after-gc" "delete file + reset --hard HEAD" "file rematerialized from ODB" $rs.Exit $(if ($restored) { "PASS" } else { "FAIL" }) $rs.Sec ""
 }
@@ -383,7 +383,7 @@ function Run-M6 {
       for ($v = 1; $v -le 3; $v++) {
         if (-not $oids[$v - 1]) { $script:m6Exact = $false; $script:m6Detail += "$Tag-v${v}:no-oid"; continue }
         Remove-Item -LiteralPath $dest -Force -EA SilentlyContinue  # force a read from the store
-        $rs = Invoke-TW $repoOn @("reset", "--hard", $oids[$v - 1]) $Phase -TimeoutSec 3600
+        $rs = Invoke-TW $repoOn @("reset", "--hard", "--yes", $oids[$v - 1]) $Phase -TimeoutSec 3600
         $ok = ($rs.Exit -eq 0) -and (Test-Path $dest) -and ((Get-QaHash $dest) -eq $srcHashes[$v - 1])
         if (-not $ok) { $script:m6Exact = $false; $script:m6Detail += "$Tag-v${v}:exit=$($rs.Exit)" }
       }

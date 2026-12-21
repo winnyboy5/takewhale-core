@@ -284,19 +284,8 @@ pub async fn ensure_index_clean(
     head: Option<&Oid>,
     operation: &str,
 ) -> Result<()> {
-    let head_files = match head {
-        Some(oid) => {
-            CheckoutManager::new(odb, repo_root)
-                .tracked_files_at(oid)
-                .await?
-        }
-        None => Default::default(),
-    };
-    let index = Index::load(repo_root)?;
-    let mut staged: Vec<PathBuf> = index
-        .entries()
-        .filter(|e| head_files.get(&e.path).map(|(o, _)| o) != Some(&e.oid))
-        .map(|e| e.path.clone())
+    let (head_files, index) = head_and_index(repo_root, odb, head).await?;
+    let mut staged: Vec<PathBuf> = staged_entries(&head_files, &index)
         .chain(
             index
                 .deleted_paths()
@@ -319,6 +308,59 @@ Please commit them, or unstage them with `takewhale reset <path>`, before you {o
         ),
     )
     .into())
+}
+
+type HeadFiles = std::collections::HashMap<PathBuf, (Oid, FileMode)>;
+
+async fn head_and_index(
+    repo_root: &Path,
+    odb: &ObjectDatabase,
+    head: Option<&Oid>,
+) -> Result<(HeadFiles, Index)> {
+    let head_files = match head {
+        Some(oid) => {
+            CheckoutManager::new(odb, repo_root)
+                .tracked_files_at(oid)
+                .await?
+        }
+        None => Default::default(),
+    };
+    Ok((head_files, Index::load(repo_root)?))
+}
+
+/// Index entries that differ from `head`: staged edits and staged new files.
+/// An entry equal to HEAD (left behind by `merge --abort`) is not a change.
+fn staged_entries<'a>(
+    head_files: &'a HeadFiles,
+    index: &'a Index,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    index
+        .entries()
+        .filter(|e| head_files.get(&e.path).map(|(o, _)| o) != Some(&e.oid))
+        .map(|e| e.path.clone())
+}
+
+/// Staged edits and staged new files that a hard reset to `target` would
+/// throw away (#208). An entry already equal to the target's blob loses
+/// nothing; staged deletions are not listed: the reset brings the file back.
+pub async fn staged_changes(
+    repo_root: &Path,
+    odb: &ObjectDatabase,
+    head: Option<&Oid>,
+    target: &Oid,
+) -> Result<Vec<PathBuf>> {
+    let (head_files, index) = head_and_index(repo_root, odb, head).await?;
+    let target_files = CheckoutManager::new(odb, repo_root)
+        .tracked_files_at(target)
+        .await?;
+    Ok(index
+        .entries()
+        .filter(|e| {
+            let same = |files: &HeadFiles| files.get(&e.path).map(|(o, _)| o) == Some(&e.oid);
+            !same(&head_files) && !same(&target_files)
+        })
+        .map(|e| e.path.clone())
+        .collect())
 }
 
 /// Paths a checkout is entitled to delete: tracked at `head`.

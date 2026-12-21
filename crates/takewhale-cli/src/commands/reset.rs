@@ -29,6 +29,7 @@ EXAMPLES:
     takewhale reset --soft HEAD~1
     takewhale reset HEAD~1
     takewhale reset --hard HEAD~1
+    takewhale reset --hard --yes HEAD~1   # no question (scripts)
     takewhale reset file.txt")]
 pub struct ResetCmd {
     /// Commit to reset to (defaults to HEAD)
@@ -54,6 +55,10 @@ pub struct ResetCmd {
     /// Quiet mode
     #[arg(short, long)]
     pub quiet: bool,
+
+    /// With --hard, discard uncommitted changes without asking
+    #[arg(short = 'y', long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -141,6 +146,7 @@ impl ResetCmd {
                         mixed: false,
                         hard: false,
                         quiet: self.quiet,
+                        yes: self.yes,
                     };
                     return path_reset.reset_paths(&repo_root).await;
                 }
@@ -188,6 +194,32 @@ impl ResetCmd {
             .await
             .with_context(|| "Invalid commit reference")?;
 
+        // WT-1: `--hard` must not silently overwrite an untracked file that
+        // the target tree materializes, and (via `with_tracked_paths` below)
+        // it must not delete untracked files at all. #208: the edits and
+        // staged work it is *meant* to discard are asked about first (or need
+        // --yes). Checked before anything is announced or moved, so a refusal
+        // leaves nothing half done.
+        if mode == ResetMode::Hard {
+            let mut at_risk = crate::worktree_guard::AtRisk::check_exact(
+                repo_root,
+                &odb,
+                Some(&old_oid),
+                Some(&target_oid),
+            )
+            .await?;
+            let mut discarded = std::mem::take(&mut at_risk.modified);
+            at_risk.staged_collisions.clear();
+            at_risk.ensure_clean("reset --hard")?;
+            discarded.extend(
+                crate::worktree_guard::staged_changes(repo_root, &odb, Some(&old_oid), &target_oid)
+                    .await?,
+            );
+            discarded.sort();
+            discarded.dedup();
+            output::confirm_discard(self.yes, &discarded, "reset --hard")?;
+        }
+
         if !self.quiet() {
             let mode_str = match mode {
                 ResetMode::Soft => "soft",
@@ -199,25 +231,6 @@ impl ResetCmd {
                 &target_oid.to_hex()[..7],
                 mode_str
             ));
-        }
-
-        // WT-1: `--hard` is *meant* to discard tracked modifications, so it
-        // does not consult the modified list — but it must not silently
-        // overwrite an untracked file that the target tree materializes, and
-        // (via `with_tracked_paths` below) it must not delete untracked files
-        // at all. Checked before HEAD moves so a refusal leaves nothing half
-        // done.
-        if mode == ResetMode::Hard {
-            let mut at_risk = crate::worktree_guard::AtRisk::check(
-                repo_root,
-                &odb,
-                Some(&old_oid),
-                Some(&target_oid),
-            )
-            .await?;
-            at_risk.modified.clear();
-            at_risk.staged_collisions.clear();
-            at_risk.ensure_clean("reset --hard")?;
         }
 
         // Get current branch from HEAD file

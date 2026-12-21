@@ -71,7 +71,7 @@ test('R-01 Cancel mid-add, then retry', async () => {
   const cm = await rec.cli(dir, ['commit', '-m', 'after two cancels'])
   rec.check(cm.code === 0, 'the version saves', flat(cm.stdout + cm.stderr).slice(-200))
   for (const f of files) rmSync(join(dir, f.rel))
-  const back = await rec.cli(dir, ['reset', '--hard', 'HEAD'])
+  const back = await rec.cli(dir, ['reset', '--hard', '--yes', 'HEAD'])
   let same = back.code === 0
   for (const f of files) same = same && existsSync(join(dir, f.rel)) && (await sha256(join(dir, f.rel))) === want[f.rel]
   rec.check(same, 'every large file comes back from the store byte for byte after the cancelled attempts', `restore exit ${back.code}, peak ${back.peakMb} MB, ${back.ms} ms`)
@@ -124,7 +124,7 @@ test('R-03 Kill the app mid-add, reopen', async () => {
   const cm = await rec.cli(dir, ['commit', '-m', 'after a killed add'])
   rec.check(cm.code === 0, 'the version saves', flat(cm.stdout + cm.stderr).slice(-200))
   for (const f of files) rmSync(join(dir, f.rel))
-  const back = await rec.cli(dir, ['reset', '--hard', 'HEAD'])
+  const back = await rec.cli(dir, ['reset', '--hard', '--yes', 'HEAD'])
   let same = back.code === 0
   for (const f of files) same = same && existsSync(join(dir, f.rel)) && (await sha256(join(dir, f.rel))) === want[f.rel]
   rec.check(same, 'every large file comes back from the store byte for byte', `restore exit ${back.code}`)

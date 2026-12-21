@@ -177,7 +177,7 @@ fn in_place_edit_with_restored_mtime_is_seen_by_status_add_and_reset() {
     takewhale(p).args(["add", "--all", "-q"]).assert().success();
     let staged = porcelain(p, false);
     takewhale(p)
-        .args(["reset", "--hard", "HEAD"])
+        .args(["reset", "--hard", "--yes", "HEAD"])
         .assert()
         .success();
     assert_eq!(fs::read(p.join("a.bin")).unwrap(), b"hello", "{staged:?}");
@@ -195,7 +195,7 @@ fn add_all_stages_in_place_edit_with_restored_mtime() {
         .success();
     // Committed content must be the edit: a hard reset keeps it.
     takewhale(p)
-        .args(["reset", "--hard", "HEAD"])
+        .args(["reset", "--hard", "--yes", "HEAD"])
         .assert()
         .success();
     assert_eq!(fs::read(p.join("a.bin")).unwrap(), b"jello");

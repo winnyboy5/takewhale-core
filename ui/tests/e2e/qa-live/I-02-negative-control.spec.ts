@@ -55,7 +55,7 @@ test('I-02 negative control: the checks can fail', async () => {
   rec.check(r.code !== 0, 'verify --checksums goes red on a corrupt object', `exit ${r.code}`)
   // restore from the corrupt store: must fail loudly or produce bytes the hash compare rejects
   for (const rel of Object.keys(want)) rmSync(join(a, rel), { force: true })
-  r = await rec.cli(a, ['reset', '--hard', 'HEAD'])
+  r = await rec.cli(a, ['reset', '--hard', '--yes', 'HEAD'])
   const silent: string[] = []
   const probe = await Recorder.start('I-02x', 'probe')
   const same = await hashCompare(probe, a, want, 'probe')

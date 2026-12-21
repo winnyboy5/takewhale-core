@@ -240,7 +240,7 @@ fn stash_machine_save_list_apply_pop_drop() {
     assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "edited");
 
     // Back to clean, then pop (apply + drop) reports once.
-    human(dir, &["reset", "--hard"]);
+    human(dir, &["reset", "--hard", "--yes"]);
     let d = ok(dir, &["stash", "pop"]);
     assert_eq!(d["action"], "pop");
     assert_eq!(
@@ -282,7 +282,7 @@ fn reset_machine_modes_and_paths() {
     let d = ok(dir, &["reset", "--soft", &first]);
     assert_eq!(d["mode"], "soft");
     assert_eq!(d["oid"], first);
-    let d = ok(dir, &["reset", "--hard", &first]);
+    let d = ok(dir, &["reset", "--hard", "--yes", &first]);
     assert_eq!(d["mode"], "hard");
     let d = ok(dir, &["reset"]);
     assert_eq!(d["mode"], "mixed");
@@ -294,7 +294,10 @@ fn reset_machine_modes_and_paths() {
     assert_eq!(d["unstaged"], 1);
     assert!(d["oid"].is_null());
 
-    assert_eq!(err(dir, &["reset", "--hard", "no-such-rev"]), "error");
+    assert_eq!(
+        err(dir, &["reset", "--hard", "--yes", "no-such-rev"]),
+        "error"
+    );
 }
 
 #[test]

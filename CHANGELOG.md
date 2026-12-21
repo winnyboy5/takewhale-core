@@ -47,6 +47,11 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **`reset --hard` asks before it throws away unsaved work (#208).** It lists up to
+  10 edited or staged files and asks y/N. With no terminal it refuses and says to
+  pass the new `-y`/`--yes`; machine mode answers `needs_input`. A clean tree, or a
+  file that already matches the target, is not asked about. The desktop app
+  already asks, so it passes `--yes`.
 - **MediaGit is now Takewhale.** The rename has no fallback. It covers the
   `takewhale`, `takewhale-server` and `takewhale-desktop` programs, the
   `.takewhale/` folder, `.takewhaleignore`, `~/.takewhaleconfig`, all

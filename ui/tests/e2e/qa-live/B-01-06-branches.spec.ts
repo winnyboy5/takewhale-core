@@ -61,7 +61,7 @@ const raw = (s: string) => /os error|panicked|exit code|stderr|\bErr\(|protocol|
 async function clean(rec: Recorder, oid: string) {
   for (const n of STATE) rmSync(join(repo, '.takewhale', n), { recursive: true, force: true })
   await cli(rec, 'branch', 'switch', 'main', '--force')
-  await cli(rec, 'reset', '--hard', oid)
+  await cli(rec, 'reset', '--hard', '--yes', oid)
   for (const b of (await branches(rec)).list) if (b.name !== 'main') await cli(rec, 'branch', 'delete', b.name, '--force')
   for (const f of walk(repo)) if (!/art[\\/](banner\.ai|photo\.jpeg)$|notes\.txt$/.test(f)) rmSync(f, { force: true })
 }
@@ -140,9 +140,9 @@ test('B-01 Create, switch, rename, details, protect', async () => {
   rec.check(del.code !== 0 && (await names(rec)).includes('main'), 'CLI also refuses to delete protected main, even with --force', flat(del.stdout + del.stderr).slice(0, 200))
   if (!(await names(rec)).includes('main')) await rec.cli(repo, ['branch', 'create', 'main', 'grade-pass']) // restore so B-02..B-06 can run (the deletion is already recorded as a failed check)
   const rs = await rec.cli(repo, ['branch', 'switch', 'main'])
-  const hard = await rec.cli(repo, ['reset', '--hard', V1])
+  const hard = await rec.cli(repo, ['reset', '--hard', '--yes', V1])
   rec.note(`reset --hard on protected main to v1: exit ${hard.code} ${flat(hard.stdout + hard.stderr).slice(0, 200)} (switch exit ${rs.code})`)
-  await cli(rec, 'reset', '--hard', V2)
+  await cli(rec, 'reset', '--hard', '--yes', V2)
   await rec.step('Remove protection from main', async () => { await refocus(page); await page.waitForTimeout(1500); await rowMenu(page, 'main', /Remove protection/); rec.note(`unprotect dialog: ${await dialogText(page)}`); await page.getByRole('button', { name: 'Remove protection' }).click(); await page.waitForTimeout(2000) })
   rec.check((await branches(rec)).list.find((x) => x.name === 'main')?.protected === false, 'protection is removed')
   const app = (await rows(page)).map((r) => r.split(' / ')[0]!.trim()).sort().join(',')
@@ -267,14 +267,14 @@ test('B-04 Clean merges: fast-forward, no-ff, squash, ff-only, no-commit, messag
   rec.check(t.oid === G, 'fast-forward: main is now exactly the tip of grade (no merge version)', t.summary)
   rec.check((await hash('art/banner.ai')) === (await corpus(banner(3))), 'fast-forward: banner.ai on disk is v3')
 
-  await cli(rec, 'reset', '--hard', V2)
+  await cli(rec, 'reset', '--hard', '--yes', V2)
   await rec.step('Always create a merge version (--no-ff) with a message', () => startMerge(rec, page, 'grade', { ticks: ['Always create a merge version'], message: 'Bring in the grade' }))
   t = (await tip(rec))!
   rec.note(await mergeSays(page))
   rec.check(t.parents.length === 2 && t.parents.includes(G) && t.parents.includes(V2), 'no-ff: a merge version with two parents', JSON.stringify(t.parents.map((p) => p.slice(0, 7))))
   rec.check(t.summary === 'Bring in the grade', 'the custom message is used', t.summary)
 
-  await cli(rec, 'reset', '--hard', V2)
+  await cli(rec, 'reset', '--hard', '--yes', V2)
   await rec.step('Combine into one change (--squash)', () => startMerge(rec, page, 'grade', { ticks: ['Combine into one change'] }))
   t = (await tip(rec))!
   const sq = await statusOut(rec)
@@ -295,7 +295,7 @@ test('B-04 Clean merges: fast-forward, no-ff, squash, ff-only, no-commit, messag
   rec.check(/catch up|fast-forward|both|diverged|new work/i.test(ff) && !raw(ff), 'the refusal is in plain words', ff.slice(0, 300))
   await page.keyboard.press('Escape'); await page.waitForTimeout(400)
   rec.check(left().length === 0, 'a refused merge leaves no state behind', left().join(','))
-  await cli(rec, 'reset', '--hard', M) // BUG-024 merged anyway; put main back so the next step is a real test
+  await cli(rec, 'reset', '--hard', '--yes', M) // BUG-024 merged anyway; put main back so the next step is a real test
 
   await rec.step('Let me look before it is saved (--no-commit)', () => startMerge(rec, page, 'grade', { ticks: ['Let me look before it is saved'] }))
   const nc = await statusOut(rec)
@@ -366,15 +366,15 @@ test('B-05 Conflicting merge on binary files: mine, theirs, finish', async () =>
   rec.check(readFileSync(join(repo, 'notes.txt'), 'utf8') === 'retouch notes\n', 'notes.txt on disk is THEIRS', JSON.stringify(readFileSync(join(repo, 'notes.txt'), 'utf8')))
   rec.check(existsSync(join(repo, 'art/extra.ai')) && (await hash('art/extra.ai')) === (await corpus(banner(4))), 'the non-clashing new file from retouch came along')
   rec.check(left().length === 0 && (await statusOut(rec)).lines === 1, 'no merge state is left', left().join(','))
-  const stored = await rec.cli(repo, ['reset', '--hard', 'HEAD'])
+  const stored = await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'])
   rec.check(stored.code === 0 && (await hash('art/photo.jpeg')) === (await corpus(P2)) && readFileSync(join(repo, 'notes.txt'), 'utf8') === 'retouch notes\n', 'the saved merge version holds the same choices (restored from the store)')
 
-  await cli(rec, 'reset', '--hard', M); rmSync(join(repo, 'art/extra.ai'), { force: true })
+  await cli(rec, 'reset', '--hard', '--yes', M); rmSync(join(repo, 'art/extra.ai'), { force: true })
   await rec.step('Again with "Keep their version of every conflict"', () => startMerge(rec, page, 'retouch', { strategy: /Keep their version/ }))
   t = (await tip(rec))!
   rec.note(`theirs strategy: ${await mergeSays(page)} | tip "${t.summary}" parents ${t.parents.length} | rows ${JSON.stringify(await conflictRows(page))}`)
   rec.check(t.parents.length === 2 && (await hash('art/photo.jpeg')) === (await corpus(P3)) && readFileSync(join(repo, 'notes.txt'), 'utf8') === 'retouch notes\n', 'strategy "theirs": merged at once with their bytes for both files')
-  await cli(rec, 'reset', '--hard', M); rmSync(join(repo, 'art/extra.ai'), { force: true })
+  await cli(rec, 'reset', '--hard', '--yes', M); rmSync(join(repo, 'art/extra.ai'), { force: true })
   await rec.step('Again with "Keep my version of every conflict"', () => startMerge(rec, page, 'retouch', { strategy: /Keep my version/ }))
   t = (await tip(rec))!
   rec.note(`ours strategy: ${await mergeSays(page)} | tip "${t.summary}" parents ${t.parents.length}`)

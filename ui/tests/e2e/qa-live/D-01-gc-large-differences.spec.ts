@@ -90,7 +90,7 @@ test('D-01 gc --repack: large files stored as differences, freed after grace, re
   const tip = readFileSync(join(repo, 'clip.bin')).equals(versions[2]!)
   rec.check(tip, 'version 3 (newest) is byte for byte')
   for (const i of [1, 0]) {
-    const r = await sh(['reset', '--hard', 'HEAD~1'])
+    const r = await sh(['reset', '--hard', '--yes', 'HEAD~1'])
     const same = r.code === 0 && readFileSync(join(repo, 'clip.bin')).equals(versions[i]!)
     rec.check(same, `version ${i + 1} restores byte for byte`, `exit ${r.code}`)
   }
@@ -130,7 +130,7 @@ test('D-01 gc --repack: large files stored as differences, freed after grace, re
     const shC = (args: string[]) => rec.cli(clone, args, { quietFrame: true })
     for (const i of [2, 1, 0]) {
       if (cl.code !== 0) break
-      if (i < 2) await shC(['reset', '--hard', 'HEAD~1'])
+      if (i < 2) await shC(['reset', '--hard', '--yes', 'HEAD~1'])
       const f = join(clone, 'clip.bin')
       rec.check(existsSync(f) && readFileSync(f).equals(versions[i]!), `clone: version ${i + 1} byte for byte`)
     }
@@ -141,7 +141,7 @@ test('D-01 gc --repack: large files stored as differences, freed after grace, re
   } finally {
     srv.stop()
   }
-  await sh2(['reset', '--hard', 'HEAD~2'])
+  await sh2(['reset', '--hard', '--yes', 'HEAD~2'])
   rec.check(readFileSync(join(repo2, 'clip.bin')).equals(versions[0]!), 'the oldest version restores byte for byte after its chunks were freed')
   await rec.finish()
 })

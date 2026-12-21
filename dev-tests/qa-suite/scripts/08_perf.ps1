@@ -362,9 +362,9 @@ foreach ($co in $coSrcs) {
   $oid1 = if ($c1.Out -match "Created commit ([0-9a-fA-F]{8,})") { $Matches[1] } else { $null }
   $oid2 = if ($c2.Out -match "Created commit ([0-9a-fA-F]{8,})") { $Matches[1] } else { $null }
   if (-not $oid1 -or -not $oid2) { Write-QaLog $Phase "$($co.op): could not parse commit oids - SKIPPED"; continue }
-  Invoke-TW $sb @("reset", "--hard", $oid1) $Phase -TimeoutSec 3600 | Out-Null
+  Invoke-TW $sb @("reset", "--hard", "--yes", $oid1) $Phase -TimeoutSec 3600 | Out-Null
 
-  $coRes = Invoke-TW $sb @("reset", "--hard", $oid2) $Phase -TimeoutSec 3600
+  $coRes = Invoke-TW $sb @("reset", "--hard", "--yes", $oid2) $Phase -TimeoutSec 3600
   $coOk = ($coRes.Exit -eq 0) -and ((Get-QaHash $asset) -eq $v2Hash)
   Write-QaRow $TIMING_OUT $TIMING_HEADER @($coMB, $co.op, $coRes.Sec)
   # Own gate, not a regression count: with no baseline the aggregate below is WARN, which

@@ -398,7 +398,7 @@ function Drill-A6-SpacesAndUnicodePaths {
   $c = Invoke-TW $repo @("commit", "-m", "paths") $Phase
   $fsckOk = Test-QaFsckClean $repo
   # round-trip through reset --hard to force a checkout of both paths
-  Invoke-TW $repo @("reset", "--hard", "HEAD") $Phase | Out-Null
+  Invoke-TW $repo @("reset", "--hard", "--yes", "HEAD") $Phase | Out-Null
   $h1b = if (Test-Path $spaceFile) { Get-QaHash $spaceFile } else { $null }
   $h2b = if (Test-Path $uniFile) { Get-QaHash $uniFile } else { $null }
   $hashOk = ($h1b -eq $h1) -and ($h2b -eq $h2)
@@ -1671,7 +1671,7 @@ function Drill-A16-EncryptionLifecycle {
 
     # 4. round-trip WITH the key: delete the working file, reset --hard, hash matches.
     Remove-Item $asset -Force
-    $reset1 = Invoke-TW $repo @("reset", "--hard", "HEAD") $Phase
+    $reset1 = Invoke-TW $repo @("reset", "--hard", "--yes", "HEAD") $Phase
     $roundTripOk = ($reset1.Exit -eq 0) -and (Test-Path $asset) -and ((Get-QaHash $asset) -eq $origHash)
 
     # 5. read WITHOUT the key must fail - both halves gated separately. A
@@ -1679,7 +1679,7 @@ function Drill-A16-EncryptionLifecycle {
     # quietly writing the plaintext back out; the file must simply not be there.
     Remove-Item $asset -Force -ErrorAction SilentlyContinue
     Remove-Item Env:TAKEWHALE_ENCRYPTION_KEYFILE -ErrorAction SilentlyContinue
-    $reset2 = Invoke-TW $repo @("reset", "--hard", "HEAD") $Phase
+    $reset2 = Invoke-TW $repo @("reset", "--hard", "--yes", "HEAD") $Phase
     $env:TAKEWHALE_ENCRYPTION_KEYFILE = $keyfile
     $nokeyFailed = ($reset2.Exit -ne 0)
     $nokeyNotRestored = -not (Test-Path $asset)
@@ -1762,7 +1762,7 @@ function Drill-A17-EncryptionRecovery {
     $logAfter = Invoke-TW $repo @("log") $Phase
     $logShowsCommit = ($logAfter.Exit -eq 0) -and ($logAfter.Out -match "before recovery")
     Remove-Item $asset -Force
-    $resetAfter = Invoke-TW $repo @("reset", "--hard", "HEAD") $Phase
+    $resetAfter = Invoke-TW $repo @("reset", "--hard", "--yes", "HEAD") $Phase
     $recoveredHashOk = ($resetAfter.Exit -eq 0) -and (Test-Path $asset) -and ((Get-QaHash $asset) -eq $origHash)
 
     # 9. a WRONG recovery code must be refused and must change nothing on disk.

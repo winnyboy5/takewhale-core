@@ -216,7 +216,7 @@ test('F-07 Many small files: include and save 1,186 files in one go', async () =
   const c1 = await count(page).catch(() => 'no dock')
   const edited = (await rec.cli(repo, ['status', '--porcelain'], { quietFrame: true })).stdout.split('\n').filter(Boolean).length
   rec.check(c1.replace(/,/g, '').includes(`of ${edited}`), 'the watcher picks up a burst of edits within 4 s', `dock "${c1}", CLI ${edited}`)
-  await rec.cli(repo, ['reset', '--hard', 'HEAD'], { quietFrame: true })
+  await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'], { quietFrame: true })
   await restoreCheck(rec, repo, want)
   await intCheck(rec, repo)
   await rec.finish()

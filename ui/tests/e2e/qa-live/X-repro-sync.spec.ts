@@ -57,7 +57,7 @@ test('X-S10 pull when both sides changed the same file, CLI only', async () => {
   rec.note(`way out by hand: fetch exit ${f.code}; \`merge origin/main\`: exit ${viaMerge.code} ${flat(viaMerge.stdout + viaMerge.stderr).slice(-200)}; merge state now ${readdirSync(join(a, '.takewhale')).filter((n) => /MERGE/.test(n)).join(',') || 'none'}`)
   const lg = await run(a, 'log', 'origin/main')
   rec.note(`\`log origin/main\`: exit ${lg.code} ${flat(lg.stdout + lg.stderr).slice(0, 160)}`)
-  const rs = await run(a, 'reset', '--hard', 'origin/main')
+  const rs = await run(a, 'reset', '--hard', '--yes', 'origin/main')
   rec.note(`\`reset --hard origin/main\`: exit ${rs.code} ${flat(rs.stdout + rs.stderr).slice(0, 160)}`)
   rec.check(existsSync(join(a, 'photo.jpeg')), 'files are intact')
   s.stop()

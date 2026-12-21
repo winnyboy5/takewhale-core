@@ -13,7 +13,7 @@
 ## Usage
 
 ```bash
-takewhale reset [--soft | --hard] [COMMIT]
+takewhale reset [--soft | --hard [--yes]] [COMMIT]
 takewhale reset [COMMIT] <PATHS>...
 ```
 
@@ -40,7 +40,7 @@ flowchart LR
 |---|---|---|---|
 | `--soft` | Moves | Kept. Undone versions show as staged. | Kept |
 | default (no flag) | Moves | Reset. Undone versions show as unstaged. | Kept |
-| `--hard` | Moves | Reset | Reset. Unsaved changes are lost. |
+| `--hard` | Moves | Reset | Reset. Unsaved changes are lost, so Takewhale asks first. |
 
 ## Flags
 
@@ -48,6 +48,7 @@ flowchart LR
 |---|---|---|
 | `--soft` | Move the branch only. | Off |
 | `--hard` | Move the branch, reset the staged list and reset your files. | Off |
+| `-y`, `--yes` | With `--hard`, discard unsaved changes without asking. Scripts need it, because they cannot answer the question. | Off |
 | `-q`, `--quiet` | Print only errors. | Off |
 
 `--soft` and `--hard` cannot be used with `PATHS`.
@@ -70,6 +71,14 @@ takewhale reset HEAD~1
 
 ```bash
 takewhale reset --hard HEAD~1
+```
+
+If you have unsaved edits or staged files, Takewhale lists up to 10 of them and asks before it throws them away. Answer `y` to go on. A file that already matches the version you reset to is not listed, because nothing in it is lost.
+
+In a script, or anywhere Takewhale cannot ask, add `--yes`:
+
+```bash
+takewhale reset --hard --yes HEAD~1
 ```
 
 ### Unstage one file
@@ -103,6 +112,7 @@ Copy the id from the reflog line. `HEAD@{1}` is not accepted as a version name.
 |---|---|
 | `No commits yet, cannot reset to a specific revision` | Save a first version, or run `takewhale reset` with no version to unstage. |
 | `Not staged: <path>` | The file was not staged. Nothing to do. |
+| `reset --hard would discard uncommitted changes to: …` `Not a terminal; pass --yes` | Takewhale could not ask you. Save or stash the files first, or add `--yes` to discard them. |
 | A version name that cannot be found | Check the id with `takewhale log` or `takewhale reflog`. |
 
 ## See also
