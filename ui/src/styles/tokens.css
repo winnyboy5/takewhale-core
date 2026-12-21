@@ -64,8 +64,9 @@
   --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
   --fs-xs: 12px;
-  --fs-sm: 13px;
-  --fs-md: 14px;
+  /* #228: 14px small text and 15px body in the default density; compact keeps 13/14. */
+  --fs-sm: 14px;
+  --fs-md: 15px;
   --fs-lg: 16px;
   --fs-xl: 20px;
   --fs-2xl: 24px;
@@ -188,6 +189,8 @@
 :root[data-density="compact"] {
   --row-h: var(--row-h-compact);
   --row-h-hub: 36px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
 }
 
 @media (prefers-reduced-motion: reduce) {

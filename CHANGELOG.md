@@ -131,6 +131,8 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: larger text by default (#228).** Small text is 14px and body text 15px
+  in the default density; the Compact density keeps 13px and 14px.
 - **Desktop: selected rows are easier to see (#230).** A selected file, version,
   branch or section row now has a 3px bar on its left edge (3:1 or more in both
   themes), on top of the light fill.
