@@ -109,3 +109,42 @@ fn switch_and_checkout_are_listed_and_switch_switches() {
         );
     }
 }
+
+/// #219: a subcommand's help leads with its own options; the options every
+/// command shares come after, under "Global options", and include --machine.
+#[test]
+fn subcommand_help_puts_global_options_last() {
+    for args in [
+        &["tag", "--help"][..],
+        &["tag", "create", "--help"],
+        &["branch", "delete", "--help"],
+        &["status", "--help"],
+        &["add", "--help"],
+    ] {
+        let out = Command::cargo_bin("takewhale")
+            .unwrap()
+            .args(args)
+            .output()
+            .unwrap();
+        let help = String::from_utf8_lossy(&out.stdout);
+        let global = help
+            .find("Global options:")
+            .unwrap_or_else(|| panic!("{args:?}: no Global options heading:\n{help}"));
+        let tail = &help[global..];
+        for flag in ["--machine", "--repository", "--color", "--log-format"] {
+            assert!(
+                tail.contains(flag),
+                "{args:?}: {flag} not under Global options:\n{help}"
+            );
+        }
+        let head = &help[..global];
+        assert!(
+            !head.contains("--machine"),
+            "{args:?}: --machine before the command's own options:\n{help}"
+        );
+        assert!(
+            !head.contains("--log-format"),
+            "{args:?}: --log-format before the command's own options:\n{help}"
+        );
+    }
+}

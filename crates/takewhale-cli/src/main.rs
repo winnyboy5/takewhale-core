@@ -44,19 +44,31 @@ struct Cli {
     command: Option<Commands>,
 
     /// Enable verbose output
-    #[arg(short, long, global = true)]
+    #[arg(short, long, global = true, help_heading = "Global options")]
     verbose: bool,
 
     /// Suppress output
-    #[arg(short, long, global = true)]
+    #[arg(short, long, global = true, help_heading = "Global options")]
     quiet: bool,
 
     /// Colored output (always|auto|never)
-    #[arg(long, global = true, value_name = "WHEN", default_value = "auto")]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        value_name = "WHEN",
+        default_value = "auto"
+    )]
     color: String,
 
     /// Repository path
-    #[arg(short = 'C', long, global = true, value_name = "PATH")]
+    #[arg(
+        short = 'C',
+        long,
+        global = true,
+        help_heading = "Global options",
+        value_name = "PATH"
+    )]
     repository: Option<String>,
 
     /// Log output format (pretty|full|compact|json). Env: TAKEWHALE_LOG_FORMAT.
@@ -64,19 +76,29 @@ struct Cli {
     // renderer -- written, tested and shipped in this workspace -- could not be
     // selected by either binary. `TAKEWHALE_LOG_FORMAT` sets the same thing.
     // `TAKEWHALE_LOG` / `RUST_LOG` still control the filter, not the format.
-    #[arg(long, global = true, value_name = "FORMAT")]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        value_name = "FORMAT"
+    )]
     log_format: Option<String>,
 
     /// Machine-readable mode for GUI/automation: one JSON envelope on stdout,
     /// NDJSON progress on stderr, prompts fail with `needs_input`.
     /// Supported by every subcommand except `completions`.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     machine: bool,
 
     /// With --machine: read secrets (encryption passphrase, auth password,
     /// recovery code) from stdin, one line per prompt in prompt order, instead
     /// of failing with `needs_input`. Never read from argv or the environment.
-    #[arg(long, global = true, requires = "machine")]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        requires = "machine"
+    )]
     secret_stdin: bool,
 }
 

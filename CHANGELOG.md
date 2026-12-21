@@ -56,6 +56,9 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **Subcommand help leads with its own options (#219).** The options every
+  command shares (`--verbose`, `--color`, `-C`, `--log-format`, `--machine`,
+  `--secret-stdin`) now sit under a "Global options" heading after them.
 - **push and pull check the remote first (#217).** With no such remote they fail
   before printing "Preparing to …", and `lock` gives the same "Add it with:
   takewhale remote add" error (code `remote_missing` with `--machine`). A switch
