@@ -20,6 +20,7 @@ import TextField from '@/components/TextField.vue'
 import TransferStats from '@/components/TransferStats.vue'
 import { errorAction } from '@/lib/errorActions'
 import { refNameError } from '@/lib/inspect'
+import { lateError, missingHint } from '@/lib/lateError'
 import { baseName, timeAgo } from '@/lib/persist'
 import { etaOf, primaryBar, rateOf, useOpsStore } from '@/stores/ops'
 import { useRepoStore } from '@/stores/repo'
@@ -68,8 +69,13 @@ const nameError = computed(() => (name.value ? (refNameError(name.value) ?? (syn
 const urlError = computed(() =>
   url.value && !/^https?:\/\/[^\s/]+/.test(url.value) && !/^([a-zA-Z]:)?[\\/]/.test(url.value) ? 'Use an http(s) address or a local folder path' : undefined,
 )
+// #225: errors wait for a pause in typing; the disabled Add remote says what is missing.
+const addNameLate = lateError(nameError)
+const addUrlLate = lateError(urlError)
 function openAdd() {
   sync.actionError = null
+  addNameLate.reset()
+  addUrlLate.reset()
   addOpen.value = true
 }
 // "Publish…" in the top bar lands here with the Add remote form open (also when Sync is already showing).
@@ -90,7 +96,20 @@ const addCreates = ref(false)
 const urlCreates = ref(false)
 const token = ref('')
 const canAdd = computed(() => !!name.value && !!url.value && !nameError.value && !urlError.value && !sync.busy)
+// The disabled Add remote says what is missing.
+const addWhy = computed(() =>
+  sync.busy
+    ? ''
+    : missingHint([
+        [!!name.value, 'Enter a name for the remote.'],
+        [!nameError.value, 'Fix the name.'],
+        [!!url.value, 'Enter the address or pick a server.'],
+        [!urlError.value, 'Fix the address.'],
+      ]),
+)
 async function add() {
+  addNameLate.now()
+  addUrlLate.now()
   if (!canAdd.value) return
   if (await sync.addRemote(name.value, url.value, { fetch: fetchNow.value, token: token.value, create: addCreates.value })) {
     addOpen.value = false
@@ -327,8 +346,8 @@ function go(kind: TransferKind) {
 
     <Dialog v-model:open="addOpen" title="Add remote" description="The address your team shares versions through.">
       <form id="add-remote" class="form" @submit.prevent="add">
-        <TextField v-model="name" label="Name" placeholder="origin" :error="nameError" mono />
-        <ServerPicker v-model="url" v-model:creates="addCreates" :default-name="repoBase" :typed-error="urlError" />
+        <TextField v-model="name" label="Name" placeholder="origin" :error="addNameLate.shown.value" mono />
+        <ServerPicker v-model="url" v-model:creates="addCreates" :default-name="repoBase" :typed-error="addUrlLate.shown.value" />
         <MoreOptions data-testid="remote-more">
           <OptionCheck v-model="fetchNow" label="Fetch right after adding" flag="--fetch" />
           <TextField
@@ -342,8 +361,9 @@ function go(kind: TransferKind) {
         <p v-if="sync.actionError && addOpen" class="derr" role="alert">{{ sync.actionError.message }}</p>
       </form>
       <template #footer>
+        <p v-if="addWhy" id="add-why" class="why">{{ addWhy }}</p>
         <Button @click="addOpen = false">Cancel</Button>
-        <Button type="submit" form="add-remote" variant="primary" :disabled="!canAdd" :loading="sync.busy">Add remote</Button>
+        <Button type="submit" form="add-remote" variant="primary" :disabled="!canAdd" :loading="sync.busy" :aria-describedby="addWhy ? 'add-why' : undefined">Add remote</Button>
       </template>
     </Dialog>
 
@@ -640,6 +660,11 @@ h2 {
 .derr {
   margin: 0;
   color: var(--danger);
+  font-size: var(--fs-sm);
+}
+.why {
+  margin: 0 auto 0 0;
+  color: var(--text-muted);
   font-size: var(--fs-sm);
 }
 </style>

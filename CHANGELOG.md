@@ -131,6 +131,11 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: Clone and Add remote forms check calmly and say what is missing
+  (#225).** An address or name error waits until you pause typing (or press the
+  button). While Clone or Add remote is off, a line beside it says what to fill
+  in. The Clone dialog can't be closed by accident while a clone runs; use
+  Cancel clone.
 - **Desktop: larger text by default (#228).** Small text is 14px and body text 15px
   in the default density; the Compact density keeps 13px and 14px.
 - **Desktop: selected rows are easier to see (#230).** A selected file, version,
