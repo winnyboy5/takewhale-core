@@ -62,10 +62,13 @@ const emit = defineEmits<{ select: [id: string] }>()
   padding: 0 var(--space-3);
   border-radius: var(--radius-control);
   cursor: pointer;
-  outline: none;
 }
+/* #224: keyboard and pointer highlight: a 2px ring (3:1+ in both themes)
+   on a stronger fill, so the current option is visible without colour. */
 .tw-menu-item[data-highlighted] {
-  background: var(--accent-soft);
+  background: var(--surface-3);
+  outline: 2px solid var(--border-strong);
+  outline-offset: -2px;
 }
 .tw-menu-item[data-disabled] {
   opacity: 0.5;

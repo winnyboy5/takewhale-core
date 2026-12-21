@@ -131,6 +131,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: the highlighted menu option is easy to see (#224).** Select and
+  menu options now show a 2px ring (3:1 or more in light and dark) on a stronger
+  fill when you move through them with the keyboard or the mouse.
 - **Pack index lost on first load (#113).** Loading the index now merges with
   what is in memory instead of replacing it.
 - **Integrity check flagged healthy files (#112).** `push --repair` no longer
