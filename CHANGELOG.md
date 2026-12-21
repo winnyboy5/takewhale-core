@@ -150,6 +150,10 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **`reset --soft` over a deleted file keeps the deletion staged (#233).** Going
+  back over a version that deleted a file showed the file as an unsaved deletion,
+  and saving again put it back. Now `status` shows `D  file` and the next commit
+  records the same files.
 - **Desktop: every error banner offers a way on (#231).** On Sync, Locks and
   Branches, a failed action's banner shows the fix for that error or, if there is
   none, Retry of the action that failed.

@@ -781,3 +781,70 @@ fn unborn_reset_hard_in_machine_mode_needs_yes_and_reports_the_count() {
         .success()
         .stdout(predicate::str::is_empty());
 }
+
+/// #233: `reset --soft` back over a version that deleted a file keeps that
+/// deletion staged (the staged list is what the version held), and saving
+/// again records the same files.
+#[test]
+fn soft_reset_over_a_deletion_keeps_the_deletion_staged() {
+    let t = TempDir::new().unwrap();
+    init_repo(t.path());
+    fs::write(t.path().join("a.txt"), "a").unwrap();
+    takewhale()
+        .args(["add", "a.txt"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(["commit", "-m", "one"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    fs::remove_file(t.path().join("a.txt")).unwrap();
+    fs::write(t.path().join("c.txt"), "c").unwrap();
+    takewhale()
+        .args(["add", "-A"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(["commit", "-m", "two"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+
+    takewhale()
+        .args(["reset", "--soft", "HEAD~1"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    let st = takewhale()
+        .args(["status", "--porcelain"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    let st = String::from_utf8_lossy(&st.stdout);
+    assert!(
+        st.lines().any(|l| l == "D  a.txt"),
+        "deletion not staged:\n{st}"
+    );
+    assert!(st.lines().any(|l| l == "A  c.txt"), "{st}");
+    assert!(!st.lines().any(|l| l == " D a.txt"), "{st}");
+
+    takewhale()
+        .args(["commit", "-m", "two again"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    let ls = takewhale()
+        .args(["ls-files"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    let ls = String::from_utf8_lossy(&ls.stdout);
+    assert!(
+        !ls.contains("a.txt"),
+        "the new version still has a.txt:\n{ls}"
+    );
+    assert!(ls.contains("c.txt"), "{ls}");
+}

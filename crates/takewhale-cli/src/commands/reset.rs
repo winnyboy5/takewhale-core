@@ -269,6 +269,28 @@ impl ResetCmd {
                 .await
                 .with_context(|| "Failed to read old HEAD commit for soft reset")?;
             self.reset_index(repo_root, &odb, &old_commit, true).await?;
+            // #233: the index only lists what differs from HEAD, so a file the
+            // old version had deleted must be marked deleted, or status shows
+            // it as an unsaved deletion and the next commit puts it back.
+            // One path set (the old version's); the target's files are streamed
+            // against it, so memory stays at one tree's paths.
+            let old_files = self.tree_files(&odb, &old_commit.tree).await?;
+            let mut index = Index::load(repo_root)?;
+            let mut stack = vec![(PathBuf::new(), target_commit.tree)];
+            while let Some((prefix, oid)) = stack.pop() {
+                for entry in Tree::read(&odb, &oid).await?.iter() {
+                    let path = prefix.join(&entry.name);
+                    if entry.is_tree() {
+                        stack.push((path, entry.oid));
+                    } else if !old_files.contains(&path)
+                        && !index.contains(&path)
+                        && !index.is_deleted(&path)
+                    {
+                        index.mark_deleted(path);
+                    }
+                }
+            }
+            index.save(repo_root)?;
         }
 
         // Step 2: Reset index (mixed populates it from the target tree)
@@ -483,6 +505,28 @@ impl ResetCmd {
 
         index.save(repo_root)?;
         Ok(())
+    }
+
+    /// Every file path in a tree, folders walked.
+    async fn tree_files(
+        &self,
+        odb: &ObjectDatabase,
+        tree_oid: &Oid,
+    ) -> Result<std::collections::HashSet<PathBuf>> {
+        let mut out = std::collections::HashSet::new();
+        let mut stack = vec![(PathBuf::new(), *tree_oid)];
+        while let Some((prefix, oid)) = stack.pop() {
+            let tree = Tree::read(odb, &oid).await?;
+            for entry in tree.iter() {
+                let path = prefix.join(&entry.name);
+                if entry.is_tree() {
+                    stack.push((path, entry.oid));
+                } else {
+                    out.insert(path);
+                }
+            }
+        }
+        Ok(out)
     }
 
     #[allow(clippy::only_used_in_recursion)]
