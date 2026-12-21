@@ -124,13 +124,20 @@ pub fn append_promised(repo_root: &Path, oids: &[crate::Oid]) -> anyhow::Result<
         buf.extend_from_slice(oid.as_bytes());
     }
     let _one_at_a_time = APPEND.lock().unwrap_or_else(|e| e.into_inner());
+    let path = promised_file(repo_root);
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(promised_file(repo_root))?;
+        .open(&path)?;
     let len = f.metadata()?.len();
     if len % 32 != 0 {
-        f.set_len(len - len % 32)?;
+        // On Windows an append-only handle lacks the write access `set_len`
+        // needs, so cut the torn record through a write handle. The append
+        // handle stays, so each record still lands at the end.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_len(len - len % 32)?;
     }
     f.write_all(&buf)?;
     Ok(())
