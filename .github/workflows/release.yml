@@ -229,12 +229,13 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           # Detect architecture
-          $Arch = if ([Environment]::Is64BitOperatingSystem) {
-              if ([Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITECTURE") -eq "ARM64") {
-                  "aarch64"
-              } else {
-                  "x86_64"
-              }
+          # No native ARM64 Windows build is published; Windows 11 on ARM runs the
+          # x86_64 build under emulation, so install that rather than a 404.
+          $Arch = if ([Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITECTURE") -eq "ARM64") {
+              Write-Host "ARM64 Windows: installing the x86_64 build (runs under emulation)." -ForegroundColor Yellow
+              "x86_64"
+          } elseif ([Environment]::Is64BitOperatingSystem) {
+              "x86_64"
           } else {
               throw "32-bit Windows is not supported"
           }
@@ -319,7 +320,7 @@ jobs:
           ### Supported Platforms
           - Linux (x86_64, ARM64)
           - macOS (Intel, Apple Silicon)
-          - Windows (x86_64, ARM64)
+          - Windows (x86_64; Windows on ARM runs the x86_64 build under emulation)
 
           ### Checksums
           SHA-256 checksums are provided for all archives (`.sha256` files).
