@@ -1147,8 +1147,11 @@ mod tests {
             ),
         )
         .unwrap();
-        let _ = create_storage_backend(temp.path()).await;
-        let auth = seen.await.unwrap();
+        let built = create_storage_backend(temp.path()).await;
+        let auth = tokio::time::timeout(std::time::Duration::from_secs(20), seen)
+            .await
+            .unwrap_or_else(|_| panic!("no request reached the fake S3: {:?}", built.err()))
+            .unwrap();
         assert!(
             auth.contains("/eu-central-003/s3/aws4_request"),
             "signed for the wrong region: {auth}"

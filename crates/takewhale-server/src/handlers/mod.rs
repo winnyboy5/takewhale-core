@@ -1051,7 +1051,10 @@ async fn build_minio_compatible_storage(
         &s3_config.prefix,
         &s3_config.region,
     )
-    .map_err(|e| init_status(&e))?;
+    .map_err(|e| {
+        tracing::error!("Invalid S3 storage config: {:#}", e);
+        init_status(&e)
+    })?;
     MinIOBackend::with_config(config)
         .await
         .map(|b| Arc::new(b) as Arc<dyn StorageBackend>)
@@ -1083,7 +1086,10 @@ async fn build_aws_s3_storage(
         &s3_config.prefix,
         &s3_config.region,
     )
-    .map_err(|e| init_status(&e))?;
+    .map_err(|e| {
+        tracing::error!("Invalid S3 storage config: {:#}", e);
+        init_status(&e)
+    })?;
     MinIOBackend::with_config(aws_config)
         .await
         .map(|b| Arc::new(b) as Arc<dyn StorageBackend>)

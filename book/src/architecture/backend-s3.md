@@ -33,7 +33,7 @@ On a server, you can leave out the two keys and set them in the environment inst
 Bucket name rules:
 
 - 3 to 63 characters.
-- Lowercase letters, digits and hyphens. Avoid dots: the S3-compatible path does not accept them.
+- Lowercase letters, digits and hyphens. On AWS a name with dots also works: Takewhale then uses path-style addresses, because the AWS certificate does not cover dotted names. With an `endpoint`, dots are refused.
 
 ## Where the keys come from
 

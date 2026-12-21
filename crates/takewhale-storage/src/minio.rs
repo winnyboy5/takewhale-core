@@ -139,15 +139,23 @@ impl MinIOConfig {
             "" => "us-east-1".to_string(),
             r => r.to_string(),
         };
+        if access_key.is_empty() {
+            return Err(anyhow::anyhow!("access key cannot be empty"));
+        }
+        if secret_key.is_empty() {
+            return Err(anyhow::anyhow!("secret key cannot be empty"));
+        }
         let Some(endpoint) = endpoint else {
+            // A dotted bucket name does not fit AWS's `*.s3.<region>` TLS
+            // certificate, so it is addressed path-style instead.
             return Ok(MinIOConfig {
                 endpoint: format!("https://s3.{region}.amazonaws.com"),
                 bucket: bucket.to_string(),
                 access_key: access_key.to_string(),
                 secret_key: secret_key.to_string(),
                 prefix: prefix.to_string(),
+                path_style: bucket.contains('.'),
                 region,
-                path_style: false,
                 ..Default::default()
             });
         };
@@ -176,12 +184,6 @@ impl MinIOConfig {
             return Err(anyhow::anyhow!(
                 "bucket name cannot start or end with a hyphen"
             ));
-        }
-        if access_key.is_empty() {
-            return Err(anyhow::anyhow!("access key cannot be empty"));
-        }
-        if secret_key.is_empty() {
-            return Err(anyhow::anyhow!("secret key cannot be empty"));
         }
 
         Ok(MinIOConfig {
@@ -1904,10 +1906,16 @@ mod tests {
         assert_eq!(c.region, "eu-central-003");
         assert_eq!(c.endpoint, "https://s3.eu-central-003.backblazeb2.com");
         assert!(c.path_style);
-        let aws = MinIOConfig::for_s3(None, "media.assets", "ak", "sk", "", "ap-south-1").unwrap();
+        let aws = MinIOConfig::for_s3(None, "media-assets", "ak", "sk", "", "ap-south-1").unwrap();
         assert_eq!(aws.region, "ap-south-1");
         assert_eq!(aws.endpoint, "https://s3.ap-south-1.amazonaws.com");
         assert!(!aws.path_style, "AWS uses virtual-hosted addressing");
+        let dotted =
+            MinIOConfig::for_s3(None, "media.assets", "ak", "sk", "", "ap-south-1").unwrap();
+        assert!(
+            dotted.path_style,
+            "a dotted bucket does not fit the AWS TLS certificate"
+        );
         let blank =
             MinIOConfig::for_s3(Some("http://localhost:9000"), "media", "ak", "sk", "", " ")
                 .unwrap();
@@ -1919,6 +1927,10 @@ mod tests {
         assert!(MinIOConfig::for_s3(Some("localhost:9000"), "media", "ak", "sk", "", "x").is_err());
         assert!(MinIOConfig::for_s3(Some("http://h"), "Bad_Bucket", "ak", "sk", "", "x").is_err());
         assert!(MinIOConfig::for_s3(Some("http://h"), "media", "", "sk", "", "x").is_err());
+        assert!(
+            MinIOConfig::for_s3(None, "media", "ak", "", "", "x").is_err(),
+            "AWS keys are checked too"
+        );
     }
 
     // #122: the multipart plan keeps the part count within S3's 10,000 and
