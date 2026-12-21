@@ -129,6 +129,8 @@ takewhale tag create approved-2026-11 3f9a2c1
 takewhale tag list 'v*' --sort version --reverse
 ```
 
+With no tags, `tag` prints `No tags. Create one: takewhale tag create <name>`. With a pattern that matches nothing, it prints `No tags match <pattern>`.
+
 ### See a tag's details
 
 ```bash

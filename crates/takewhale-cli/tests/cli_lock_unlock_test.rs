@@ -102,7 +102,13 @@ async fn owner_unlocks_without_force_on_no_auth_server() {
         .args(["lock", "unlock", "hero.psd", "--force"])
         .assert()
         .success();
-    assert!(!locked_paths(p).contains("hero.psd"));
+    let empty = locked_paths(p);
+    assert!(!empty.contains("hero.psd"));
+    // #215: an empty list says so and names the next step.
+    assert!(
+        empty.contains("No locks. Lock a file: takewhale lock create <path>"),
+        "{empty}"
+    );
 }
 
 /// #129: a no-auth server records the client-sent owner, so the owner is never

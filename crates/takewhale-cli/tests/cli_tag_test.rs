@@ -644,3 +644,35 @@ fn signing_ignores_an_empty_or_relative_home() {
             .stdout(predicate::str::contains(&name).not());
     }
 }
+
+/// #215: an empty list says so and names the next step; machine output stays
+/// an empty list.
+#[test]
+fn an_empty_tag_list_says_how_to_create_one() {
+    let t = TempDir::new().unwrap();
+    init_repo(t.path());
+    add_and_commit(t.path(), "a.txt", "a", "first");
+    let out = takewhale()
+        .arg("tag")
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success());
+    assert!(
+        text.contains("No tags. Create one: takewhale tag create <name>"),
+        "{text}"
+    );
+    let out = takewhale()
+        .args(["tag", "list", "v9*"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No tags match v9*"));
+    let out = takewhale()
+        .args(["--machine", "tag", "list"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("No tags"));
+}

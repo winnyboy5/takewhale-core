@@ -711,9 +711,8 @@ impl RemoteCmd {
         }
 
         if config.remotes.is_empty() {
-            if verbose {
-                println!("No remotes configured");
-            }
+            // #215: shown with or without -v, with the next step.
+            output::info("No remotes. Add one: takewhale remote add <name> <url>");
             return Ok(());
         }
 

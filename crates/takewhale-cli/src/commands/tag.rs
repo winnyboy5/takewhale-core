@@ -408,6 +408,15 @@ impl TagCmd {
             return self.list_machine(&repo_path, &refdb, tags).await;
         }
 
+        // #215: say so, and what to do next, instead of printing nothing.
+        if tags.is_empty() {
+            match &opts.pattern {
+                Some(p) => crate::output::info(&format!("No tags match {p}")),
+                None => crate::output::info("No tags. Create one: takewhale tag create <name>"),
+            }
+            return Ok(());
+        }
+
         // Display tags
         if opts.show_info {
             self.list_verbose(&repo_path, &refdb, tags).await?;

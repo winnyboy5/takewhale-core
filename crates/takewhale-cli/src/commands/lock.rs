@@ -362,7 +362,7 @@ impl LockCmd {
         }
 
         if locks.is_empty() {
-            output::info("No active locks");
+            output::info("No locks. Lock a file: takewhale lock create <path>");
             return Ok(());
         }
         for l in &locks {

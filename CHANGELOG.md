@@ -51,6 +51,10 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **Empty lists say so (#215).** `tag`, `remote` and `lock list` with nothing to
+  show print one line with the next step (`No tags. Create one: …`, `No remotes.
+  Add one: …`, `No locks. Lock a file: …`); a tag pattern that matches nothing
+  says `No tags match <pattern>`. Machine output is unchanged.
 - **`reset --hard` asks before it throws away unsaved work (#208).** It lists up to
   10 edited or staged files and asks y/N. With no terminal it refuses and says to
   pass the new `-y`/`--yes`; machine mode answers `needs_input`. A clean tree, or a

@@ -518,3 +518,22 @@ fn test_remote_add_with_path() {
         .assert()
         .success();
 }
+
+/// #215: `remote` with none says so and how to add one, without `-v`.
+#[test]
+fn an_empty_remote_list_says_how_to_add_one() {
+    let t = TempDir::new().unwrap();
+    takewhale()
+        .args(["init", "-q"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    takewhale()
+        .arg("remote")
+        .current_dir(t.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "No remotes. Add one: takewhale remote add <name> <url>",
+        ));
+}
