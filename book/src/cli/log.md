@@ -12,14 +12,12 @@ You can filter it by count, date, author, message, branch or file.
 ## Usage
 
 ```bash
-takewhale log [OPTIONS] [REVISION] [PATHS]...
+takewhale log [OPTIONS] [REVISION] [PATHS]... [-- <PATH>...]
 ```
 
 `REVISION` is where the history starts: a branch, tag, version id or `HEAD~N`. It defaults to `HEAD`. It can also be a range (see below).
 
-`PATHS` keep only versions that touched those files. Give a revision first, for example `takewhale log HEAD hero.psd`.
-
-> **Warning:** `takewhale log -- hero.psd` does not work. Takewhale reads the file name as a revision and fails. Write `takewhale log HEAD hero.psd` instead.
+`PATHS` keep only versions that touched those files. Put them after `--`, for example `takewhale log -- hero.psd`. Everything after `--` is a path, never a revision. With a revision, write `takewhale log main -- hero.psd`.
 
 ## Flags
 

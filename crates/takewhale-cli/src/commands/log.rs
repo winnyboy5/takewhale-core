@@ -17,7 +17,7 @@ use takewhale_versioning::{
 ///
 /// Display commits in reverse chronological order. The output can be filtered
 /// by author, date range, or commit message pattern.
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(after_help = "EXAMPLES:
     # Show commit history
     takewhale log
@@ -90,6 +90,11 @@ pub struct LogCmd {
     #[arg(value_name = "PATHS")]
     pub paths: Vec<String>,
 
+    /// Paths after `--`: `log -- <path>` or `log <rev> -- <path>`. Everything
+    /// after `--` is a path, never a revision.
+    #[arg(last = true, value_name = "PATH")]
+    pub paths_after_dashdash: Vec<String>,
+
     /// Show verbose output
     #[arg(short, long)]
     pub verbose: bool,
@@ -109,6 +114,12 @@ pub struct LogCmd {
 
 impl LogCmd {
     pub async fn execute(&self) -> Result<()> {
+        // Paths after `--` join the path filter; the rest of the command reads `paths`.
+        if !self.paths_after_dashdash.is_empty() {
+            let mut cmd = self.clone();
+            cmd.paths.append(&mut cmd.paths_after_dashdash);
+            return Box::pin(cmd.execute()).await;
+        }
         if self.quiet {
             return Ok(());
         }

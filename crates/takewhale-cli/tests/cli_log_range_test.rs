@@ -142,3 +142,18 @@ fn all_with_a_range_and_bad_ranges_are_refused() {
             .failure();
     }
 }
+
+/// `log -- <path>` (the form `log --help` shows) filters by path; it must not
+/// read the path as a revision. `log <rev> -- <path>` keeps the revision.
+#[test]
+fn paths_after_double_dash_filter_the_log() {
+    let dir = diverged();
+    let repo = dir.path();
+    let only_m: BTreeSet<String> = ["m3".to_owned()].into();
+    assert_eq!(machine(repo, &["--", "m.txt"]), only_m);
+    assert_eq!(human(repo, &["--", "m.txt"]), only_m);
+    let feature_f: BTreeSet<String> = ["f1".to_owned(), "f2".to_owned()].into();
+    assert_eq!(machine(repo, &["feature", "--", "f.txt"]), feature_f);
+    // The old form, revision then paths without `--`, still works.
+    assert_eq!(machine(repo, &["feature", "f.txt"]), feature_f);
+}

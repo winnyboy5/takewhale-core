@@ -917,6 +917,9 @@ gui = "HistoryView"
 [arg."log PATHS"]
 gui = "HistoryView"
 
+[arg."log PATH"]
+excluded = "paths after `--`: the same path filter as PATHS, a terminal spelling the GUI never needs"
+
 [arg."log --max-count"]
 gui = "HistoryView"
 
