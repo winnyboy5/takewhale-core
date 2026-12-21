@@ -87,7 +87,7 @@ pub struct ResetReport {
     pub mode: String,
     /// New HEAD; `None` for `paths` and for a reset on an unborn HEAD.
     pub oid: Option<String>,
-    /// `paths`: how many index entries were removed.
+    /// `paths`, and a reset on an unborn HEAD: how many index entries were removed.
     #[cfg_attr(test, ts(type = "number | null"))]
     pub unstaged: Option<u64>,
 }
@@ -350,17 +350,57 @@ impl ResetCmd {
     /// --hard, leave the working tree untouched (never delete user files
     /// before the first commit).
     fn reset_unborn(&self, repo_root: &Path, mode: ResetMode) -> Result<()> {
-        Index::new().save(repo_root)?;
+        // #210: with nothing committed, the staged list is the only record of
+        // what the first save would hold. `--hard` asks before clearing it;
+        // `--soft` never touches the index (there is no HEAD to move).
+        if mode == ResetMode::Soft {
+            if !self.quiet() {
+                println!(
+                    "{} No versions yet; nothing to move, staged files kept",
+                    style("ℹ").cyan()
+                );
+            }
+            if output::machine_mode() {
+                return output::emit_ok(&ResetReport {
+                    mode: mode.name().into(),
+                    oid: None,
+                    unstaged: None,
+                });
+            }
+            return Ok(());
+        }
+        let staged: Vec<std::path::PathBuf> = Index::load(repo_root)?
+            .entries()
+            .map(|e| e.path.clone())
+            .collect();
+        if mode == ResetMode::Hard {
+            output::confirm_loss(
+                self.yes,
+                &staged,
+                "reset --hard",
+                "unstage these files (there is no saved version yet; the files stay on disk)",
+                "unstage them",
+                "Unstage these files? They stay on disk.",
+            )?;
+        }
+        if !staged.is_empty() {
+            Index::new().save(repo_root)?;
+        }
 
         if !self.quiet() {
-            match mode {
-                ResetMode::Hard => println!(
-                    "{} unborn HEAD: index cleared, working tree untouched",
+            let n = staged.len();
+            if n == 0 {
+                println!(
+                    "{} No versions yet and nothing staged; nothing changed",
                     style("ℹ").cyan()
-                ),
-                ResetMode::Soft | ResetMode::Mixed => {
-                    println!("{} No commits yet; index cleared", style("✓").green())
-                }
+                );
+            } else {
+                println!(
+                    "{} No versions yet: {} staged {} unstaged; the files stay on disk",
+                    style("✓").green(),
+                    n,
+                    if n == 1 { "entry" } else { "entries" }
+                );
             }
         }
 
@@ -368,7 +408,7 @@ impl ResetCmd {
             return output::emit_ok(&ResetReport {
                 mode: mode.name().into(),
                 oid: None,
-                unstaged: None,
+                unstaged: Some(staged.len() as u64),
             });
         }
 

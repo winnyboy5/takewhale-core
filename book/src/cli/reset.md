@@ -75,6 +75,12 @@ takewhale reset --hard HEAD~1
 
 If you have unsaved edits or staged files, Takewhale lists up to 10 of them and asks before it throws them away. Answer `y` to go on. A file that already matches the version you reset to is not listed, because nothing in it is lost.
 
+Before your first version there is nothing to go back to:
+
+- `reset` and `reset --hard` only unstage files, and say how many. Your files stay on disk.
+- `reset --hard` asks first if anything is staged, because the staged list is all the first save would hold.
+- `reset --soft` changes nothing.
+
 In a script, or anywhere Takewhale cannot ask, add `--yes`:
 
 ```bash

@@ -53,6 +53,11 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **`reset --hard` before the first version asks too (#210).** With files staged
+  and nothing committed, it asks (or needs `--yes`) before it unstages them.
+  `reset` and `reset --hard` there say how many entries they unstaged (also as
+  `unstaged` in `--machine` output); `reset --soft` no longer clears the staged
+  list. Files stay on disk.
 - **`status -s` is short (#214).** It prints only the `XY path` lines, the same as
   `--porcelain`, with no header, titles or hints. `-sb` adds one `## <branch>`
   line first.

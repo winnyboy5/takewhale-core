@@ -13,6 +13,6 @@ mode: string,
  */
 oid: string | null, 
 /**
- * `paths`: how many index entries were removed.
+ * `paths`, and a reset on an unborn HEAD: how many index entries were removed.
  */
 unstaged: number | null, };

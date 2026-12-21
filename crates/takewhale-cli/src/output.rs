@@ -82,6 +82,27 @@ pub fn confirm_discard(
     files: &[std::path::PathBuf],
     operation: &str,
 ) -> anyhow::Result<()> {
+    confirm_loss(
+        yes,
+        files,
+        operation,
+        "discard uncommitted changes to",
+        "discard these files",
+        "Discard these changes? This cannot be undone.",
+    )
+}
+
+/// [`confirm_discard`] with the wording spelled out: the list reads
+/// `"{operation} would {loss}:"`, a non-terminal is told to "pass --yes to
+/// {act}", and a terminal is asked `question`.
+pub fn confirm_loss(
+    yes: bool,
+    files: &[std::path::PathBuf],
+    operation: &str,
+    loss: &str,
+    act: &str,
+    question: &str,
+) -> anyhow::Result<()> {
     if yes || files.is_empty() {
         return Ok(());
     }
@@ -93,13 +114,13 @@ pub fn confirm_discard(
     if files.len() > 10 {
         list.push_str(&format!("  ... and {} more\n", files.len() - 10));
     }
-    let what = format!("{operation} would discard uncommitted changes to:\n{list}");
+    let what = format!("{operation} would {loss}:\n{list}");
     if !can_prompt() {
-        anyhow::bail!("{what}Not a terminal; pass --yes to discard these files.");
+        anyhow::bail!("{what}Not a terminal; pass --yes to {act}.");
     }
     eprint!("{what}");
     let confirmed = dialoguer::Confirm::new()
-        .with_prompt("Discard these changes? This cannot be undone.")
+        .with_prompt(question)
         .default(false)
         .interact()?;
     if !confirmed {

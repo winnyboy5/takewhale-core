@@ -642,3 +642,142 @@ fn quiet_reset_and_a_reset_to_head_print_no_undo_line() {
         "nothing moved, nothing to undo"
     );
 }
+
+// ============================================================================
+// #210: reset --hard before the first version asks before clearing staging
+// ============================================================================
+
+#[test]
+fn unborn_reset_hard_with_staged_files_refuses_without_yes() {
+    let t = TempDir::new().unwrap();
+    init_repo(t.path());
+    fs::write(t.path().join("a.txt"), "a").unwrap();
+    takewhale()
+        .args(["add", "a.txt"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    let out = takewhale()
+        .args(["reset", "--hard"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !out.status.success(),
+        "staged work must not be dropped unasked: {text}"
+    );
+    assert!(text.contains("a.txt") && text.contains("--yes"), "{text}");
+    // Still staged: the first save has something to save.
+    takewhale()
+        .args(["commit", "-m", "first"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+}
+
+#[test]
+fn unborn_reset_hard_with_yes_says_how_many_were_unstaged_and_keeps_files() {
+    let t = TempDir::new().unwrap();
+    init_repo(t.path());
+    for f in ["a.txt", "b.txt"] {
+        fs::write(t.path().join(f), f).unwrap();
+        takewhale()
+            .args(["add", f])
+            .current_dir(t.path())
+            .assert()
+            .success();
+    }
+    takewhale()
+        .args(["reset", "--hard", "--yes"])
+        .current_dir(t.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("2 staged entries unstaged"));
+    assert!(t.path().join("a.txt").exists() && t.path().join("b.txt").exists());
+}
+
+#[test]
+fn unborn_reset_with_nothing_staged_or_mixed_needs_no_yes() {
+    let t = TempDir::new().unwrap();
+    init_repo(t.path());
+    takewhale()
+        .args(["reset", "--hard"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    fs::write(t.path().join("a.txt"), "a").unwrap();
+    takewhale()
+        .args(["add", "a.txt"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(["reset"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+}
+
+#[test]
+fn unborn_reset_counts_one_entry_and_soft_keeps_the_staged_list() {
+    let t = TempDir::new().unwrap();
+    init_repo(t.path());
+    fs::write(t.path().join("a.txt"), "a").unwrap();
+    takewhale()
+        .args(["add", "a.txt"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(["reset", "--soft"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(["status", "--porcelain"])
+        .current_dir(t.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("A  a.txt"));
+    takewhale()
+        .args(["reset"])
+        .current_dir(t.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1 staged entry unstaged"));
+}
+
+#[test]
+fn unborn_reset_hard_in_machine_mode_needs_yes_and_reports_the_count() {
+    let t = TempDir::new().unwrap();
+    init_repo(t.path());
+    fs::write(t.path().join("a.txt"), "a").unwrap();
+    takewhale()
+        .args(["add", "a.txt"])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(["--machine", "reset", "--hard"])
+        .current_dir(t.path())
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("needs_input"));
+    takewhale()
+        .args(["--machine", "reset", "--hard", "--yes"])
+        .current_dir(t.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"unstaged\":1"));
+    takewhale()
+        .args(["-q", "reset"])
+        .current_dir(t.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::is_empty());
+}
