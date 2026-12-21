@@ -27,13 +27,11 @@ use takewhale_observability::LogFormat;
 #[derive(Parser)]
 #[command(name = "takewhale")]
 #[command(version, about = "Version control for media and large files")]
-#[command(
-    long_about = "Version control for media and large files.
+#[command(long_about = "Version control for media and large files.
 
 Takewhale is a standalone version control system for media and binary files.
 It adapts familiar version-control workflows to large assets — it is not built on Git and is
-not Git-compatible; repositories, objects and the wire protocol are its own."
-)]
+not Git-compatible; repositories, objects and the wire protocol are its own.")]
 #[command(propagate_version = true)]
 #[command(author = "Takewhale Contributors")]
 #[command(arg_required_else_help = false)]
