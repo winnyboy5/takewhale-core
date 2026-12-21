@@ -333,9 +333,7 @@ impl TagCmd {
         message: &str,
         opts: &CreateOpts,
     ) -> Result<()> {
-        let storage = create_storage_backend(repo_path)
-            .await
-            .with_context(|| format!("Cannot resolve commit reference: {commit_ref}"))?;
+        let storage = create_storage_backend(repo_path).await?;
         let odb = ObjectDatabase::with_smart_compression(storage, 1000);
 
         let (tagger_name, tagger_email) = self.resolve_tagger(repo_path, opts).await?;
@@ -837,7 +835,9 @@ impl TagCmd {
 
         // #218: the shared resolver takes short ids (like the "(was <id>)"
         // that `tag delete` prints), HEAD~N and the rest, as `branch create` does.
-        let storage = create_storage_backend(repo_path).await?;
+        let storage = create_storage_backend(repo_path)
+            .await
+            .with_context(|| format!("Cannot resolve commit reference: {commit_ref}"))?;
         let odb = ObjectDatabase::with_smart_compression(storage, 64);
         takewhale_versioning::resolve_revision(commit_ref, refdb, &odb)
             .await
