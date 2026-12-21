@@ -131,6 +131,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: Get latest and Send say why they are off (#221).** With no
+  repository, no server, another step still running or a delete with no branch name, each
+  button gives the reason (tooltip and screen reader) and stays in the tab order.
 - **Desktop: the highlighted menu option is easy to see (#224).** Select and
   menu options now show a 2px ring (3:1 or more in light and dark) on a stronger
   fill when you move through them with the keyboard or the mouse.
