@@ -51,6 +51,9 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **`status -s` is short (#214).** It prints only the `XY path` lines, the same as
+  `--porcelain`, with no header, titles or hints. `-sb` adds one `## <branch>`
+  line first.
 - **Empty lists say so (#215).** `tag`, `remote` and `lock list` with nothing to
   show print one line with the next step (`No tags. Create one: …`, `No remotes.
   Add one: …`, `No locks. Lock a file: …`); a tag pattern that matches nothing

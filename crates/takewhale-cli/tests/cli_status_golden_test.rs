@@ -132,3 +132,48 @@ fn test_status_human_golden() {
         "missing untracked.txt:\n{stdout}"
     );
 }
+
+/// #214: `status -s` prints the short `XY path` lines and nothing else, the
+/// same lines as `--porcelain`; `-sb` adds one `## <branch>` line on top.
+#[test]
+fn test_status_short_is_only_xy_path_lines() {
+    let temp_dir = TempDir::new().unwrap();
+    build_fixture(temp_dir.path());
+    let run = |args: &[&str]| {
+        let out = takewhale()
+            .arg("status")
+            .args(args)
+            .current_dir(temp_dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let short = run(&["-s"]);
+    assert_eq!(
+        short,
+        run(&["--porcelain"]),
+        "-s must print only the short lines"
+    );
+    for line in short.lines() {
+        assert!(
+            line.len() > 3 && &line[2..3] == " ",
+            "not an `XY path` line: {line:?} in:\n{short}"
+        );
+    }
+    let with_branch = run(&["-s", "-b"]);
+    assert_eq!(with_branch, format!("## main\n{short}"));
+    // --json and --machine keep their own shape with -s.
+    let json = run(&["-s", "--json"]);
+    assert!(json.trim_start().starts_with('{'), "{json}");
+    let out = takewhale()
+        .args(["--machine", "status", "-s", "-b"])
+        .current_dir(temp_dir.path())
+        .output()
+        .unwrap();
+    let machine = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !machine.contains("## ") && machine.contains("\"ok\""),
+        "{machine}"
+    );
+}

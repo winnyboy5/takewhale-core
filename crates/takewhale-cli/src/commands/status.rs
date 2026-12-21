@@ -303,7 +303,11 @@ impl StatusCmd {
         let repo_root = dunce::canonicalize(find_repo_root()?)
             .unwrap_or_else(|_| find_repo_root().expect("repo root"));
 
-        if !self.quiet && !self.json && !self.porcelain {
+        // #214: `-s` is the short form: `XY path` lines only, like --porcelain.
+        // --json, --machine and -q keep their own output.
+        let short_form =
+            self.porcelain || (self.short && !self.json && !self.quiet && !output::machine_mode());
+        if !self.quiet && !self.json && !short_form {
             output::header("Repository Status");
         }
 
@@ -371,7 +375,7 @@ impl StatusCmd {
             .map(|i| i.unresolved_paths())
             .unwrap_or_default();
         if !self.json
-            && !self.porcelain
+            && !short_form
             && !output::machine_mode()
             && (op.is_some() || !unresolved.is_empty())
         {
@@ -396,7 +400,15 @@ impl StatusCmd {
         // Display current branch (independent of --verbose, which instead
         // enriches the summary line below). Skipped for --json (single JSON
         // document, no interleaved human text).
-        if (self.branch || !(self.short || self.porcelain || self.quiet)) && !self.json {
+        if short_form && !self.porcelain && self.branch {
+            // `-sb`: one plain `## <branch>` line above the short lines.
+            match &branch_state {
+                BranchState::OnBranch(name) => println!("## {name}"),
+                BranchState::Detached(oid) => println!("## HEAD (detached at {oid})"),
+                BranchState::NoCommitsYet => println!("## main (no commits yet)"),
+                BranchState::Invalid => println!("## HEAD (invalid)"),
+            }
+        } else if (self.branch || !(short_form || self.quiet)) && !self.json {
             match &branch_state {
                 BranchState::OnBranch(name) => {
                     let mut line = format!("On branch: {}", name);
@@ -587,8 +599,9 @@ impl StatusCmd {
         let show_tracked = !self.untracked || self.tracked;
         let show_untracked = !self.tracked || self.untracked;
 
-        // Porcelain output mode: machine-readable, no colors/emojis/headers
-        if self.porcelain {
+        // Porcelain output mode: machine-readable, no colors/emojis/headers.
+        // `-s` prints the same lines (#214).
+        if short_form {
             if show_tracked {
                 // Staged files (new files in index)
                 for entry in &staged_entries {

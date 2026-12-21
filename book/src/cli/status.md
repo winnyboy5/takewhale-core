@@ -36,7 +36,7 @@ flowchart LR
 | `--tracked` | Show only staged, modified and deleted files. | Both shown |
 | `--untracked` | Show only untracked files. | Both shown |
 | `--ignored` | Also show files that `.takewhaleignore` excludes. | Off |
-| `-s`, `--short` | One short line per file, such as `A ` or ` M`. | Off |
+| `-s`, `--short` | Only one short `XY path` line per file, such as `A  new.psd` or ` M hero.psd`: no header, titles or hints. With `-b`, a `## <branch>` line comes first. | Off |
 | `--porcelain` | Stable one-line-per-file output for scripts. | Off |
 | `-b`, `--branch` | Show the branch line, with ahead and behind counts. Long output shows it anyway. | Off |
 | `--json` | Print one JSON document. No colours or progress. | Off |
@@ -154,8 +154,16 @@ takewhale status
 ### Short list
 
 ```bash
-takewhale status -s
+takewhale status -sb
 ```
+
+```text
+## main
+ M textures/hero.psd
+?? renders/shot_010.exr
+```
+
+The first letter is the staged state and the second is the state on disk: `A` added, `M` modified, `D` deleted, `??` not tracked. The short form leaves out the hints about a merge or rebase in progress; run plain `status` to see them.
 
 ### Check against the server
 
