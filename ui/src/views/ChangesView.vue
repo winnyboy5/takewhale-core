@@ -31,6 +31,12 @@ function askDiscard() {
   const files = changes.selectedFiles.map((f) => ({ path: f.path, size: f.size ?? null, isNew: f.status === 'untracked' || f.status === 'added' }))
   if (files.length) undo.ask({ kind: 'discard', files })
 }
+// #223: one file from its own row, through the same confirm dialog.
+function askDiscardOne(path: string) {
+  if (busy.value || undo.busy) return
+  const f = changes.rows.find((r) => r.node.path === path && !r.node.isDir)?.node
+  if (f) undo.ask({ kind: 'discard', files: [{ path, size: f.size ?? null, isNew: f.status === 'untracked' || f.status === 'added' }] })
+}
 const ops = useOpsStore()
 const MORE = [{ id: 'discard', label: 'Discard all unsaved changes…', danger: true }]
 
@@ -122,11 +128,13 @@ const MODES = [
         group="changes"
         label="Changes"
         checks="all"
+        discard
         :progress="progress"
         @select="(p, m) => changes.select(p, m)"
         @toggle="(p) => changes.toggleFolder(p)"
         @select-all="changes.selectAll()"
         @check="(p) => changes.toggleInclude(p)"
+        @discard="askDiscardOne"
       />
       <!-- Outside the clipped list, so opening it never squeezes the file list. -->
       <MoreOptions label="Include options" data-testid="stage-more" class="opts">

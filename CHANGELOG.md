@@ -131,6 +131,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: Discard on each changed file (#223).** Each file row on Changes has a
+  Discard button (shown on hover and on the current or selected row), and the
+  Delete key does the same. Both ask first in the same dialog as Discard selected.
 - **Desktop: keyboard shortcuts are shown (#222).** Each sidebar item shows its
   shortcut (Ctrl+1 to Ctrl+4, Ctrl+, for Settings) on hover and keyboard focus,
   and Settings has a Keyboard shortcuts list.

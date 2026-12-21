@@ -81,6 +81,7 @@ The **Save a version** box shows how many changes are included, a message box, a
 More ways to work with changes:
 
 - Select several changes to get **Include selected**, **Exclude selected** and **Discard selected…**.
+- To throw away the changes to one file, press the **Discard** button at the end of its row, or press **Delete** on it. The app asks first.
 - **Include options**, below the list, hold the other `add` options. For example **Include removed files** and **Preview only**.
 - While files are being included, **Stop including** cancels it.
 
