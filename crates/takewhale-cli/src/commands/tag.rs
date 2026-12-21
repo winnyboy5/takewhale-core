@@ -247,7 +247,7 @@ impl TagCmd {
 
         // Resolve target commit
         let target_oid = if let Some(ref commit_ref) = opts.commit {
-            self.resolve_commit(&refdb, commit_ref).await?
+            self.resolve_commit(&refdb, &repo_path, commit_ref).await?
         } else {
             // Default to HEAD
             refdb
@@ -333,7 +333,9 @@ impl TagCmd {
         message: &str,
         opts: &CreateOpts,
     ) -> Result<()> {
-        let storage = create_storage_backend(repo_path).await?;
+        let storage = create_storage_backend(repo_path)
+            .await
+            .with_context(|| format!("Cannot resolve commit reference: {commit_ref}"))?;
         let odb = ObjectDatabase::with_smart_compression(storage, 1000);
 
         let (tagger_name, tagger_email) = self.resolve_tagger(repo_path, opts).await?;
@@ -591,6 +593,9 @@ impl TagCmd {
                 continue;
             }
 
+            // #218: what it pointed to, read before it is gone.
+            let was = refdb.resolve(&tag_ref).await.ok();
+
             // Delete tag reference. Note: this does not garbage-collect the
             // Tag object itself for an annotated tag — that's `gc`'s job,
             // same as any other now-unreferenced object.
@@ -601,7 +606,10 @@ impl TagCmd {
 
             deleted.push(name.clone());
             if !opts.quiet && !crate::output::machine_mode() {
-                println!("Deleted tag '{}'", name);
+                match was {
+                    Some(o) => println!("Deleted tag '{}' (was {})", name, &o.to_hex()[..12]),
+                    None => println!("Deleted tag '{}'", name),
+                }
             }
         }
 
@@ -799,7 +807,12 @@ impl TagCmd {
     }
 
     /// Resolve commit reference to OID
-    async fn resolve_commit(&self, refdb: &RefDatabase, commit_ref: &str) -> Result<Oid> {
+    async fn resolve_commit(
+        &self,
+        refdb: &RefDatabase,
+        repo_path: &Path,
+        commit_ref: &str,
+    ) -> Result<Oid> {
         // Try direct OID first
         if let Ok(oid) = Oid::from_hex(commit_ref) {
             return Ok(oid);
@@ -818,8 +831,15 @@ impl TagCmd {
         }
 
         // Try resolving directly
-        refdb
-            .resolve(commit_ref)
+        if let Ok(oid) = refdb.resolve(commit_ref).await {
+            return Ok(oid);
+        }
+
+        // #218: the shared resolver takes short ids (like the "(was <id>)"
+        // that `tag delete` prints), HEAD~N and the rest, as `branch create` does.
+        let storage = create_storage_backend(repo_path).await?;
+        let odb = ObjectDatabase::with_smart_compression(storage, 64);
+        takewhale_versioning::resolve_revision(commit_ref, refdb, &odb)
             .await
             .context(format!("Cannot resolve commit reference: {}", commit_ref))
     }

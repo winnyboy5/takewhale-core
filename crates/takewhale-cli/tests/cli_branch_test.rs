@@ -737,3 +737,43 @@ fn qa_b01_rename_refuses_protected_source_and_overwrite_target() {
         "{text}"
     );
 }
+
+/// #218: deleting a branch prints what it pointed to and the command that
+/// brings it back, and that command works.
+#[test]
+fn branch_delete_prints_the_old_id_and_a_working_undo() {
+    let temp_dir = TempDir::new().unwrap();
+    init_repo(temp_dir.path());
+    add_and_commit(temp_dir.path(), "file.txt", "Content", "Initial commit");
+    takewhale()
+        .args(["branch", "create", "to-delete"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+    let out = takewhale()
+        .args(["branch", "delete", "to-delete"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).to_string()
+        + &String::from_utf8_lossy(&out.get_output().stderr);
+    let line = text
+        .lines()
+        .find(|l| l.contains("Deleted branch 'to-delete' (was "))
+        .unwrap_or_else(|| panic!("no 'was' line in: {text}"));
+    let id = line.split("(was ").nth(1).unwrap()[..12].to_string();
+    assert!(id.chars().all(|c| c.is_ascii_hexdigit()), "{line}");
+    let undo = format!("takewhale branch create to-delete {id}");
+    assert!(text.contains(&undo), "no undo command in: {text}");
+    takewhale()
+        .args(["branch", "create", "to-delete", &id])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(["log", "--oneline", "-n", "1", "to-delete"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(&id[..7]));
+}

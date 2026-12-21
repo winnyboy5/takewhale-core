@@ -676,3 +676,32 @@ fn an_empty_tag_list_says_how_to_create_one() {
         .unwrap();
     assert!(!String::from_utf8_lossy(&out.stdout).contains("No tags"));
 }
+
+/// #218: deleting a tag prints the id it pointed to, so it can be made again.
+#[test]
+fn tag_delete_prints_the_old_id() {
+    let temp_dir = TempDir::new().unwrap();
+    init_repo(temp_dir.path());
+    add_and_commit(temp_dir.path(), "file.txt", "Content", "Initial commit");
+    takewhale()
+        .args(["tag", "create", "v1"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+    let out = takewhale()
+        .args(["tag", "delete", "v1"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+    let line = text
+        .lines()
+        .find(|l| l.contains("Deleted tag 'v1' (was "))
+        .unwrap_or_else(|| panic!("no 'was' line in: {text}"));
+    let id = &line.split("(was ").nth(1).unwrap()[..12];
+    takewhale()
+        .args(["tag", "create", "v1", id])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+}

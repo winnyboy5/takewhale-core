@@ -66,6 +66,8 @@ Moves you to a branch and updates your files.
 
 Without `-D`, `delete` refuses a branch that is not merged.
 
+Each delete prints the version the branch pointed to and the command that brings it back, for example `Deleted branch 'feature' (was 3fa9c01b2d4e); undo: takewhale branch create feature 3fa9c01b2d4e`.
+
 ### rename (aliases `move`, `mv`)
 
 One name renames the current branch. Two names rename the first to the second.

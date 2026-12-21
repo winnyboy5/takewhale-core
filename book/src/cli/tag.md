@@ -18,7 +18,7 @@ takewhale tag verify <NAME>
 takewhale tag delete <NAME>...
 ```
 
-`COMMIT` is the version to tag. The default is `HEAD`, your latest version.
+`COMMIT` is the version to tag: a branch, a tag, a short or full id, or a form like `HEAD~2`. The default is `HEAD`, your latest version.
 
 ## Two kinds of tag
 
@@ -77,6 +77,8 @@ Giving `-m`, `--tagger` or `--email` also makes the tag annotated.
 |---|---|---|
 | `NAME...` | One or more tags to delete. | None |
 | `-f`, `--force` | Accepted. Delete does not ask in any case. | Off |
+
+Each delete prints the id the tag pointed to, for example `Deleted tag 'v1.0' (was 3fa9c01b2d4e)`. To make it again, run `takewhale tag create v1.0 3fa9c01b2d4e`.
 
 ## Signing a tag
 

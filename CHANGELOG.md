@@ -56,6 +56,10 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **Deleting a branch or tag says what it pointed to (#218).** `branch delete`
+  prints `(was <id>)` and the `branch create` command that brings it back;
+  `tag delete` prints `(was <id>)`. `tag create` now takes a short id or `HEAD~N`
+  as its commit, like `branch create`.
 - **A bare name after `tag` or `lock` makes nothing (#211).** `takewhale tag v2`
   and `takewhale lock <path>` used to create; now they stop, like `branch v2`,
   and print the `create` form. Type `tag create` / `lock create`.

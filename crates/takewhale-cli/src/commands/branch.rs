@@ -1136,6 +1136,8 @@ impl BranchCmd {
                 // Verify ref exists and delete
                 match refdb.read(&remote_ref_name).await {
                     Ok(_) => {
+                        // #218: what it pointed to, read before it is gone.
+                        let was = refdb.resolve(&remote_ref_name).await.ok();
                         refdb.delete(&remote_ref_name).await?;
                         if let Err(e) =
                             takewhale_versioning::lazy_refs::forget(&repo_root, &remote_ref_name)
@@ -1147,8 +1149,10 @@ impl BranchCmd {
 
                         if !opts.quiet {
                             output::success(&format!(
-                                "Deleted remote-tracking branch '{}'",
-                                branch_name
+                                "Deleted remote-tracking branch '{}'{}",
+                                branch_name,
+                                was.map(|o| format!(" (was {})", &o.to_hex()[..12]))
+                                    .unwrap_or_default()
                             ));
                         }
                     }
@@ -1251,13 +1255,25 @@ impl BranchCmd {
             // Verify branch exists
             match refdb.read(&branch_ref_name).await {
                 Ok(_) => {
+                    // #218: what it pointed to, read before it is gone, so a
+                    // mistaken delete can be undone from the terminal.
+                    let was = refdb.resolve(&branch_ref_name).await.ok();
                     // Delete the branch reference
                     refdb.delete(&branch_ref_name).await?;
                     deleted_count += 1;
                     deleted_names.push(branch_name.clone());
 
                     if !opts.quiet {
-                        output::success(&format!("Deleted branch '{}'", branch_name));
+                        match was {
+                            // 12 hex digits: short ids can be ambiguous with chunk objects.
+                            Some(o) => {
+                                let id = &o.to_hex()[..12];
+                                output::success(&format!(
+                                    "Deleted branch '{branch_name}' (was {id}); undo: takewhale branch create {branch_name} {id}"
+                                ));
+                            }
+                            None => output::success(&format!("Deleted branch '{}'", branch_name)),
+                        }
                     }
                 }
                 Err(_) => {
