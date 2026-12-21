@@ -48,6 +48,8 @@ export const useBranchesStore = defineStore('branches', () => {
     }
   }
 
+  /** #231: repeats the action that failed (set only on failure), for the error banner's Retry. */
+  const retry = ref<(() => void) | undefined>()
   async function act(label: string, run: (root: string, report: (p: Progress) => void) => Promise<unknown>, done: string, isSwitch = false) {
     if (!repo.path || busy.value) return false
     const root = repo.path
@@ -61,6 +63,7 @@ export const useBranchesStore = defineStore('branches', () => {
       return true
     } catch (e) {
       actionError.value = toApiError(e)
+      retry.value = () => void act(label, run, done, isSwitch)
       return false
     } finally {
       busy.value = false
@@ -94,6 +97,7 @@ export const useBranchesStore = defineStore('branches', () => {
       detail.value = await api.branchShow(repo.path, name)
     } catch (e) {
       actionError.value = toApiError(e)
+      retry.value = () => void show(name)
     }
   }
 
@@ -111,5 +115,5 @@ export const useBranchesStore = defineStore('branches', () => {
     },
   )
 
-  return { list, remotes, current, loaded, loading, error, actionError, busy, switching, detail, refresh, create, switchTo, checkoutRemote, remove, forgetRemote, rename, protect, unprotect, show }
+  return { list, remotes, current, loaded, loading, error, actionError, busy, switching, detail, retry, refresh, create, switchTo, checkoutRemote, remove, forgetRemote, rename, protect, unprotect, show }
 })

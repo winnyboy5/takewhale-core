@@ -92,6 +92,8 @@ export const useSyncStore = defineStore('sync', () => {
       return true
     } catch (e) {
       actionError.value = toApiError(e)
+      // #231: the banner's Retry redoes this edit, never an older transfer.
+      retry.value = () => void edit(label, run)
       // A failure can still change the list: `remote add --fetch` keeps the
       // remote when only the fetch fails.
       void refresh()
@@ -144,6 +146,7 @@ export const useSyncStore = defineStore('sync', () => {
       return true
     } catch (e) {
       actionError.value = toApiError(e)
+      retry.value = () => void showRemote(name)
       return false
     }
   }

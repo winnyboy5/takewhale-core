@@ -57,7 +57,7 @@ export const useLocksStore = defineStore('locks', () => {
     }
   }
 
-  async function act(key: string, label: string, run: (root: string) => Promise<unknown>, done: string) {
+  async function act(key: string, label: string, run: (root: string) => Promise<unknown>, done: string, again?: () => void) {
     if (!repo.path || busy.value) return false
     const root = repo.path
     busy.value = key
@@ -67,6 +67,8 @@ export const useLocksStore = defineStore('locks', () => {
       return true
     } catch (e) {
       actionError.value = toApiError(e)
+      // #231: set only on failure, so a refused or later call never replaces it.
+      retry.value = again
       return false
     } finally {
       busy.value = null
@@ -78,16 +80,16 @@ export const useLocksStore = defineStore('locks', () => {
   const retry = ref<(() => void) | undefined>()
 
   async function lock(path: string, owner?: string) {
-    retry.value = () => void lock(path, owner)
     return act(`lock:${path}`, `Lock ${path}`, async (root) => {
       const made = await api.lockCreate(root, path, owner?.trim() || undefined, remote.value ?? undefined)
       me.value = made.owner
       save(OWNER_KEY, made.owner)
-    }, `Locked ${path}`)
+    }, `Locked ${path}`, () => void lock(path, owner))
   }
 
-  const unlock = (l: LockReport, force: boolean) =>
-    act(`unlock:${l.lock_id}`, `${force ? 'Force unlock' : 'Unlock'} ${l.path}`, (root) => api.lockUnlock(root, l.lock_id, force, remote.value ?? undefined), `Unlocked ${l.path}`)
+  const unlock = (l: LockReport, force: boolean) => {
+    return act(`unlock:${l.lock_id}`, `${force ? 'Force unlock' : 'Unlock'} ${l.path}`, (root) => api.lockUnlock(root, l.lock_id, force, remote.value ?? undefined), `Unlocked ${l.path}`, () => void unlock(l, force))
+  }
 
   watch(
     () => repo.path,

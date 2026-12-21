@@ -131,6 +131,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: every error banner offers a way on (#231).** On Sync, Locks and
+  Branches, a failed action's banner shows the fix for that error or, if there is
+  none, Retry of the action that failed.
 - **Desktop: one toast timing (#231).** Plain notices close after 5 seconds
   everywhere; errors and notices with a button stay until you dismiss them.
 - **Desktop: one word for where versions go, and config keys tucked away (#227).**

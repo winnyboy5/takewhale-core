@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { bannerAction } from '@/lib/errorActions'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, Ellipsis, GitBranch, Plus, Trash2 } from 'lucide-vue-next'
 import DropdownMenu, { type MenuItem } from '@/components/DropdownMenu.vue'
 import AlertDialog from '@/components/AlertDialog.vue'
@@ -81,8 +82,17 @@ async function create(thenSwitch: boolean) {
 
 // Switch -------------------------------------------------------------------
 // A switch that unsaved changes block can be forced; that throws those changes away.
+// #231: the banner offers the error's own action, else Retry of what failed.
+const bannerAct = computed(() => (branches.actionError ? bannerAction(branches.actionError.code, branches.retry) : undefined))
 const blocked = ref<string | null>(null)
 const forceOpen = ref(false)
+// #231: "Switch anyway…" belongs to the switch that failed; any new action clears it.
+watch(
+  () => branches.busy,
+  (b) => {
+    if (b) blocked.value = null
+  },
+)
 async function doSwitch(name: string) {
   blocked.value = (await branches.switchTo(name)) ? null : name
 }
@@ -200,6 +210,7 @@ function doDelete() {
     <div v-if="branches.actionError" class="banner" role="alert">
       <span>{{ branches.actionError.message }}</span>
       <Button v-if="blocked" size="sm" variant="danger" :disabled="branches.busy" @click="forceOpen = true">Switch anyway…</Button>
+      <Button v-else-if="bannerAct" size="sm" variant="secondary" :disabled="branches.busy" @click="bannerAct.run">{{ bannerAct.label }}</Button>
       <Button size="sm" variant="ghost" @click="branches.actionError = null; blocked = null">Dismiss</Button>
     </div>
 

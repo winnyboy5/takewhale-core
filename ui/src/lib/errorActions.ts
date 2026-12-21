@@ -30,6 +30,11 @@ async function changePort() {
 }
 
 /** `retry` is read when the button is pressed, because a failed op gets its retry after it fails. */
+/** #231: what an error banner offers: the error's own action, else Retry of what failed (if it can be repeated). */
+export function bannerAction(code: string, retry?: () => void): ErrorAction | undefined {
+  return errorAction(code, retry) ?? (retry ? { label: 'Retry', run: retry } : undefined)
+}
+
 export function errorAction(code: string, retry?: () => void): ErrorAction | undefined {
   switch (code) {
     case 'author_missing':

@@ -18,7 +18,7 @@ import Select from '@/components/Select.vue'
 import SkeletonRows from '@/components/SkeletonRows.vue'
 import TextField from '@/components/TextField.vue'
 import TransferStats from '@/components/TransferStats.vue'
-import { errorAction } from '@/lib/errorActions'
+import { bannerAction } from '@/lib/errorActions'
 import { refNameError } from '@/lib/inspect'
 import { lateError, missingHint } from '@/lib/lateError'
 import { baseName, timeAgo } from '@/lib/persist'
@@ -51,7 +51,7 @@ const verbs: { kind: TransferKind; label: string; hint: string; icon: typeof Dow
   { kind: 'push', label: 'Send', hint: 'Share your saved versions (push)', icon: Upload },
 ]
 const fetchVerb = verbs[0]!
-const errAction = computed(() => (sync.actionError ? errorAction(sync.actionError.code, () => sync.retry?.()) : undefined))
+const bannerAct = computed(() => (sync.actionError ? bannerAction(sync.actionError.code, sync.retry ? () => sync.retry?.() : undefined) : undefined))
 // Same words as the header button: a branch with no upstream is published, not just sent.
 const pushLabel = computed(() => (branch.value?.name && !branch.value.detached && !up.value ? 'Publish' : 'Send'))
 
@@ -211,7 +211,7 @@ function go(kind: TransferKind) {
 
     <div v-if="sync.actionError" class="banner" role="alert">
       <span>{{ sync.actionError.message }}</span>
-      <Button v-if="errAction" size="sm" variant="secondary" @click="errAction.run">{{ errAction.label }}</Button>
+      <Button v-if="bannerAct" size="sm" variant="secondary" @click="bannerAct.run">{{ bannerAct.label }}</Button>
       <Button size="sm" variant="ghost" @click="sync.actionError = null">Dismiss</Button>
     </div>
 

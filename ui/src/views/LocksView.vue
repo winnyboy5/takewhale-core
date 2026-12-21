@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { LockOpen } from 'lucide-vue-next'
-import { errorAction } from '@/lib/errorActions'
+import { bannerAction } from '@/lib/errorActions'
 import { useFocusRefresh } from '@/lib/focusRefresh'
 import AlertDialog from '@/components/AlertDialog.vue'
 import Button from '@/components/Button.vue'
@@ -35,7 +35,7 @@ const FILTERS = [
 ]
 const filter = ref<LockFilter>('all')
 const shown = computed(() => filterLocks(locks.locks, filter.value, locks.names))
-const errAction = computed(() => (locks.actionError ? errorAction(locks.actionError.code, () => locks.retry?.()) : undefined))
+const bannerAct = computed(() => (locks.actionError ? bannerAction(locks.actionError.code, locks.retry ? () => locks.retry?.() : undefined) : undefined))
 const firstLoad = computed(() => !locks.loaded && !locks.error)
 const isMine = (l: LockReport) => locks.isMine(l)
 
@@ -74,7 +74,7 @@ function askForce(l: LockReport) {
 
     <div v-if="locks.actionError" class="banner" role="alert">
       <span>{{ locks.actionError.message }}</span>
-      <Button v-if="errAction" size="sm" variant="secondary" @click="errAction.run">{{ errAction.label }}</Button>
+      <Button v-if="bannerAct" size="sm" variant="secondary" @click="bannerAct.run">{{ bannerAct.label }}</Button>
       <Button size="sm" variant="ghost" @click="locks.actionError = null">Dismiss</Button>
     </div>
 
