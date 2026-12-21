@@ -162,7 +162,8 @@ impl LockCmd {
         let remote = remote_opt.as_deref().unwrap_or("origin").to_string();
         let remote_url = config
             .resolve_remote_url(&remote)
-            .map_err(|e| anyhow::anyhow!("{}", e))?;
+            // #217: the same coded error and "Add it with" line as push and pull.
+            .map_err(crate::output::remote_missing)?;
         let (credentials, cred_source) =
             crate::repo::resolve_credentials_tiered(&repo_root, &config, &remote);
         let client = ProtocolClient::new(remote_url).with_credentials(credentials.clone());

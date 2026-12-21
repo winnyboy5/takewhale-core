@@ -251,6 +251,19 @@ impl AtRisk {
         crate::output::CodedError::new("would_overwrite", msg).into()
     }
 
+    /// Refuse unless clean, in branch-switch words (#217): "overwritten by
+    /// switching branches ... before you switch branches".
+    pub fn ensure_clean_switch(&self) -> Result<()> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        Err(self.bail_with(
+            "switching branches",
+            "commit your changes or stash them before you switch branches",
+            "move or remove them before you switch branches",
+        ))
+    }
+
     /// Refuse unless clean (bisect wording: committing is not an exit there).
     pub fn ensure_clean_bisect(&self, operation: &str) -> Result<()> {
         if self.is_empty() {

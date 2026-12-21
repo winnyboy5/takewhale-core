@@ -202,6 +202,17 @@ impl PushCmd {
         let storage = create_storage_backend(&repo_root).await?;
         let refdb = RefDatabase::new(&storage_path);
 
+        // Load config to get remote URL. #217: before any "Preparing" line,
+        // so a missing remote fails without announcing work.
+        let config = takewhale_config::Config::load(&repo_root).await?;
+        // `resolve_push_url`, not `resolve_remote_url`: a remote may have a
+        // distinct push URL. Resolving through the fetch side sent every push to
+        // `url` no matter what `set-url --push` had stored -- and said it had
+        // worked.
+        let remote_url = config
+            .resolve_push_url(remote)
+            .map_err(crate::output::remote_missing)?;
+
         if self.dry_run && !self.quiet() {
             println!("{} Running in dry-run mode", style("ℹ").blue());
         }
@@ -231,15 +242,6 @@ impl PushCmd {
             }
         }
 
-        // Load config to get remote URL
-        let config = takewhale_config::Config::load(&repo_root).await?;
-        // `resolve_push_url`, not `resolve_remote_url`: a remote may have a
-        // distinct push URL. Resolving through the fetch side sent every push to
-        // `url` no matter what `set-url --push` had stored -- and said it had
-        // worked.
-        let remote_url = config
-            .resolve_push_url(remote)
-            .map_err(crate::output::remote_missing)?;
         // #180: the remote name alone is not enough: `remote set-url` or a
         // separate push URL can point it at a server that lacks the large
         // files this partial clone never downloaded.

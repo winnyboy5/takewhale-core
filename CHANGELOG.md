@@ -56,6 +56,10 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **push and pull check the remote first (#217).** With no such remote they fail
+  before printing "Preparing to …", and `lock` gives the same "Add it with:
+  takewhale remote add" error (code `remote_missing` with `--machine`). A switch
+  blocked by unsaved changes now says "before you switch branches".
 - **Deleting a branch or tag says what it pointed to (#218).** `branch delete`
   prints `(was <id>)` and the `branch create` command that brings it back;
   `tag delete` prints `(was <id>)`. `tag create` now takes a short id or `HEAD~N`

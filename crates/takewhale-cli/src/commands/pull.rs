@@ -119,6 +119,13 @@ impl PullCmd {
         let storage = create_storage_backend(&repo_root).await?;
         let refdb = RefDatabase::new(&storage_path);
 
+        // Load config to get remote URL. #217: before any "Preparing" line,
+        // so a missing remote fails without announcing work.
+        let config = takewhale_config::Config::load(&repo_root).await?;
+        let remote_url = config
+            .resolve_remote_url(remote)
+            .map_err(crate::output::remote_missing)?;
+
         if self.dry_run && !self.quiet() {
             println!("{} Running in dry-run mode", style("ℹ").blue());
         }
@@ -145,12 +152,6 @@ impl PullCmd {
                 println!("  Strategy: merge");
             }
         }
-
-        // Load config to get remote URL
-        let config = takewhale_config::Config::load(&repo_root).await?;
-        let remote_url = config
-            .resolve_remote_url(remote)
-            .map_err(crate::output::remote_missing)?;
 
         if self.verbose() {
             println!("  Remote URL: {}", remote_url);

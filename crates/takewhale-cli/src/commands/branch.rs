@@ -748,7 +748,7 @@ impl BranchCmd {
             if !force && known.is_some() {
                 crate::worktree_guard::AtRisk::check(repo_root, &odb, current, None)
                     .await?
-                    .ensure_clean("branch switch")?;
+                    .ensure_clean_switch()?;
             }
             let fetch = super::fetch::FetchCmd {
                 remote: Some(remote.to_string()),
@@ -942,7 +942,7 @@ impl BranchCmd {
                 Some(&target_commit_oid),
             )
             .await?
-            .ensure_clean("branch switch")?;
+            .ensure_clean_switch()?;
         }
 
         if let Some(start_oid) = create_at {
