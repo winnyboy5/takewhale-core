@@ -158,7 +158,7 @@ takewhale log --oneline main...feature
 
 | Message | What to do |
 |---|---|
-| `Invalid revision: <word>` | `log` read your word as a revision. Check the name. For a file, put a revision first: `takewhale log HEAD <file>`. |
+| `Invalid revision: <word>` | `log` read your word as a revision. Check the name. For a file, put it after `--`: `takewhale log -- <file>`. |
 | `--since: could not parse "<text>" as a date` | Use `YYYY-MM-DD` or an RFC 3339 time. |
 | `No commits to show` | No version matched your filters. Check case in `--grep` and `--author`. |
 
