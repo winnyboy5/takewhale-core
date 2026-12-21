@@ -198,7 +198,7 @@ test.describe('Settings: every setting, from the CLI schema', () => {
       { repo: '/repos/hero-film', key: 'remotes.origin.token', value: 'tok-SECRET-9f2', secret: true },
     ])
     await expect(row.getByLabel('origin: Access token')).toHaveValue('')
-    await page.getByRole('button', { name: 'Activity' }).click()
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Activity' }).click()
     const seen = await page.evaluate(() => document.body.innerText + JSON.stringify({ ...localStorage }))
     expect(seen).not.toContain('SECRET-9f2')
   })

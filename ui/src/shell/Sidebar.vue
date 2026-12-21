@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { ChevronsUpDown, GitBranch } from 'lucide-vue-next'
+import { Activity, ChevronsUpDown, GitBranch } from 'lucide-vue-next'
 import BrandMark from '@/components/BrandMark.vue'
 import DropdownMenu, { type MenuItem } from '@/components/DropdownMenu.vue'
 import { useToast } from '@/components/useToast'
@@ -28,6 +28,7 @@ const sync = useSyncStore()
 const ops = useOpsStore()
 const shell = useShellStore()
 const failed = computed(() => ops.finished.filter((o) => o.status === 'failed').length)
+const runningCount = computed(() => ops.running.length)
 const isUnlocked = computed(() => !!repo.path && unlock.unlocked.has(repo.path))
 // A command found it locked and it has not been unlocked since.
 const isLocked = computed(() => !!repo.path && !isUnlocked.value && unlock.locked.has(repo.path))
@@ -116,10 +117,13 @@ const onHub = (h: Hub) => inHub(route.path, h)
         class="act"
         aria-haspopup="dialog"
         :aria-expanded="shell.activityOpen"
-        :aria-label="`Activity${failed ? `, ${failed} failed` : ''}${sync.last ? `. Synced ${timeAgo(sync.last)}` : ''}`"
+        :aria-label="`Activity${runningCount ? `, ${runningCount} running` : ''}${failed ? `, ${failed} failed` : ''}${sync.last ? `. Synced ${timeAgo(sync.last)}` : ''}`"
         @click="shell.activityOpen = !shell.activityOpen"
       >
-        <template v-if="failed">{{ failed }} failed, </template>{{ sync.last ? `Synced ${timeAgo(sync.last)}` : 'Activity' }}
+        <!-- #229: an icon and a running count, so it reads as a button and shows work in progress. -->
+        <Activity :size="16" aria-hidden="true" />
+        <span class="actl"><template v-if="failed">{{ failed }} failed, </template>{{ sync.last ? `Synced ${timeAgo(sync.last)}` : 'Activity' }}</span>
+        <span v-if="runningCount" class="badge" aria-hidden="true">{{ runningCount }}</span>
       </button>
     </div>
     <CloneDialog v-model:open="cloneOpen" />
@@ -264,6 +268,9 @@ const onHub = (h: Hub) => inHub(route.path, h)
   margin-top: auto;
 }
 .act {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   height: var(--control-h);
   padding: 0 var(--space-3);
   border: 0;
@@ -294,5 +301,23 @@ const onHub = (h: Hub) => inHub(route.path, h)
 .item:hover .key,
 .item:focus-visible .key {
   display: inline;
+}
+.actl {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badge {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
 }
 </style>

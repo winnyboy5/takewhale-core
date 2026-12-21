@@ -131,6 +131,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: the sidebar's Activity entry shows running jobs (#229).** It has an
+  icon and a count badge while jobs run, and screen readers hear "Activity, 2
+  running".
 - **Desktop: stopping a transfer is no longer red (#226).** Cancel clone, the Sync
   and Remote files Cancel buttons and Stop including use the plain style; red is
   kept for actions that throw work away.

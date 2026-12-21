@@ -27,7 +27,7 @@ const enc = (page: Page) => page.getByTestId('encryption')
 /** Nothing secret is on the page, in browser storage or in the activity list. */
 async function expectNoTrace(page: Page, ...secrets: string[]) {
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'Activity' }).click()
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Activity' }).click()
   const seen = await page.evaluate(() => document.body.innerText + JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }))
   for (const s of secrets) expect(seen).not.toContain(s)
 }

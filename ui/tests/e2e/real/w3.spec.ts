@@ -264,7 +264,7 @@ test('w. Security: unlock prompt, wrong then right passphrase, Lock, push with t
   await shot('24-unlocked-history')
 
   // The passphrase is never visible anywhere the page can show or keep it.
-  await page.getByRole('button', { name: 'Activity', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Activity/ }).click()
   await expect(page.getByTestId('activity-drawer')).toBeVisible()
   const dump = await page.evaluate(() => ({
     text: document.body.innerText,
