@@ -1,21 +1,21 @@
 <script setup lang="ts">
 import { ToastAction, ToastClose, ToastDescription, ToastProvider, ToastRoot, ToastTitle, ToastViewport } from 'reka-ui'
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-vue-next'
-import { useToast } from './useToast'
+import { TOAST_MS, toastDuration, useToast } from './useToast'
 
 const { items, dismiss } = useToast()
 const ICON = { success: CircleCheck, warning: TriangleAlert, error: CircleAlert, info: Info }
 </script>
 
 <template>
-  <ToastProvider :duration="6000" label="Notifications">
+  <ToastProvider :duration="TOAST_MS" label="Notifications">
     <ToastRoot
       v-for="t in items"
       :key="t.id"
       class="tw-toast"
       :class="`tw-${t.kind}`"
       type="background"
-      :duration="t.kind === 'error' ? 2 ** 31 - 1 : 5000"
+      :duration="toastDuration(t)"
       @update:open="(o: boolean) => !o && dismiss(t.id)"
     >
       <component :is="ICON[t.kind]" class="tw-ico" :size="20" aria-hidden="true" />

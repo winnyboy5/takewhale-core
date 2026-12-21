@@ -11,6 +11,13 @@ export interface ToastItem {
 }
 
 const MAX_VISIBLE = 3
+
+/** #231: how long a plain toast stays, for every toast and the provider. */
+export const TOAST_MS = 5000
+/** Never closes by itself (the largest timer a browser accepts). */
+export const STICKY = 2 ** 31 - 1
+/** Errors and toasts with an action wait for the person: they stay until dismissed. */
+export const toastDuration = (t: Pick<ToastItem, 'kind' | 'action'>) => (t.kind === 'error' || t.action ? STICKY : TOAST_MS)
 const items =shallowRef<ToastItem[]>([])
 let next = 1
 
