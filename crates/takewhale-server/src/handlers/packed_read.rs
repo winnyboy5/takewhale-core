@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (C) 2025-2026 Aswin Krishnamoorthy
+
 //! Reading chunks that live only inside cloud packs, for the server ODB (#112).
 //!
 //! A default push stores a large file's chunks inside cloud packs

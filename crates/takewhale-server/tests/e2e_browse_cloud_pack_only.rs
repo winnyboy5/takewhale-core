@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (C) 2025-2026 Aswin Krishnamoorthy
+
 //! #115: `GET /{repo}/files/{path}` must serve a file whose chunks live only
 //! in a cloud pack that the server knows through `pack_index` (registered by
 //! `POST /{repo}/packs/complete`), not as loose chunks or a pack its own

@@ -2425,6 +2425,33 @@ mod tests {
         assert!(!old.exists(), "stale leftover must be swept");
     }
 
+    /// A store with no staging dir of its own stages in the system temp dir,
+    /// which is shared: nothing there is ours to sweep.
+    #[tokio::test]
+    // Holds the env lock across awaits (see REPACK_CHUNKS_ENV_LOCK).
+    #[allow(clippy::await_holding_lock)]
+    async fn repack_does_not_sweep_the_system_temp_dir() {
+        let _env_lock = REPACK_CHUNKS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let other = std::env::temp_dir().join(format!("tw-repack-other-{}", std::process::id()));
+        std::fs::File::create(&other)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+            .unwrap();
+        let odb = ObjectDatabase::new(Arc::new(MockBackend::new()), 100);
+        odb.write(ObjectType::Blob, b"one loose object")
+            .await
+            .unwrap();
+
+        let stats = odb.repack(0, false).await.unwrap();
+
+        assert_eq!(stats.loose_objects_found, 1, "repack really staged a pack");
+        let survived = other.exists();
+        let _ = std::fs::remove_file(&other);
+        assert!(survived, "another program's temp file was removed");
+    }
+
     /// A failed cloud-pack store must not leak its temp file.
     #[tokio::test]
     // Holds the env lock across awaits (see REPACK_CHUNKS_ENV_LOCK).

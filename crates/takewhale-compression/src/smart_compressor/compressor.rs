@@ -418,7 +418,15 @@ fn read_capped(mut r: impl Read, max: usize) -> Result<Vec<u8>, Capped> {
     let mut out = Vec::new();
     let mut buf = [0u8; 65536];
     loop {
-        let n = r.read(&mut buf).map_err(|_| Capped::Decode)?;
+        // A zstd window past the limit is a refusal, not data that only looks
+        // compressed. zstd reports it as a read error; only the text tells.
+        let n = r.read(&mut buf).map_err(|e| {
+            if e.to_string().contains("Frame requires too much memory") {
+                Capped::Over
+            } else {
+                Capped::Decode
+            }
+        })?;
         if n == 0 {
             return Ok(out);
         }
@@ -2123,7 +2131,7 @@ mod bounded_tests {
             data,
             "unbounded path decodes it"
         );
-        assert_ne!(sc.decompress_bounded(&frame, CAP).unwrap(), data);
+        assert_too_large(sc.decompress_bounded(&frame, CAP));
         let mut out = Vec::new();
         assert!(
             sc.decompress_streaming_bounded(&frame[..], &mut out, CAP)

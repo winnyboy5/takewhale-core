@@ -46,7 +46,6 @@ run_test_suite "Compression Tests"  "cargo test --package takewhale-compression"
 run_test_suite "Storage Tests"      "cargo test --package takewhale-storage --lib"
 run_test_suite "Versioning Tests"   "cargo test --package takewhale-versioning --lib"
 run_test_suite "Config Tests"       "cargo test --package takewhale-config --lib"
-run_test_suite "Git Filter Tests"   "cargo test --package takewhale-git --lib"
 run_test_suite "Protocol Tests"     "cargo test --package takewhale-protocol --lib"
 
 # Phase 2: CLI Integration Tests

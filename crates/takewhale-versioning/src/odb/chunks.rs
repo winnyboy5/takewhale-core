@@ -3879,9 +3879,8 @@ impl ObjectDatabase {
             Oid::hash(&decompressed)
         };
         if computed != *chunk_id {
-            // The staged file is the evidence, but it is also corrupt: leaving
-            // it behind in the temp dir would let a later run stage over a
-            // half-written name. The caller removes it on the success path only.
+            // The staged file is the evidence, but it is also corrupt: do not
+            // leave it behind in the temp dir.
             let _ = tokio::fs::remove_file(path).await;
             anyhow::bail!(
                 "Chunk integrity check failed for staged chunk {}: expected {}, computed {} — refusing to store",

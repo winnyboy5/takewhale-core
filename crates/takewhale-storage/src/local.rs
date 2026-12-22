@@ -78,6 +78,15 @@ use tokio::io::AsyncWriteExt;
 /// Prevents temp-file collisions when multiple async tasks write the same key concurrently.
 static TEMP_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// The temp sibling for one write of `path`: `.tmp` then the process id and a
+/// fixed-width counter, so two processes never share a name. Digits only, which
+/// is how `list_objects` knows a temp.
+/// Limit: containers or hosts that share a volume can have the same pid.
+fn temp_path_for(path: &Path) -> PathBuf {
+    let id = TEMP_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("tmp{}{:010}", std::process::id(), id))
+}
+
 /// Returns true if this OS error code is a transient Windows error worth retrying.
 ///
 /// - `os error 2`  = `ERROR_FILE_NOT_FOUND` — directory not yet visible after creation
@@ -202,8 +211,7 @@ impl LocalBackend {
     /// Copy `src` next to `dest`, sync it, rename it onto `dest`, then drop
     /// `src`. A failure leaves `dest` as it was and no sibling temp.
     async fn copy_into_place(src: &Path, dest: &Path) -> anyhow::Result<()> {
-        let id = TEMP_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = dest.with_extension(format!("tmp{}", id));
+        let tmp = temp_path_for(dest);
         let result: std::io::Result<()> = async {
             fs::copy(src, &tmp).await?;
             fs::OpenOptions::new()
@@ -622,9 +630,10 @@ impl StorageBackend for LocalBackend {
         const MAX_RETRIES: u32 = 5;
         let mut last_error: Option<std::io::Error> = None;
 
-        // Unique ID per write prevents temp-file collisions when multiple async tasks
-        // concurrently write the same key (TOCTOU gap between exists() and put()).
-        let write_id = TEMP_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        // Unique temp path per write avoids collisions between concurrent writers
+        // of the same key, in this process or another (TOCTOU gap between
+        // exists() and put()).
+        let temp_path = temp_path_for(&path);
 
         for attempt in 0..=MAX_RETRIES {
             if attempt > 0 {
@@ -636,10 +645,6 @@ impl StorageBackend for LocalBackend {
             } else {
                 self.ensure_parent_dir(&path).await?;
             }
-
-            // Unique temp path per write avoids collisions between concurrent writers
-            // of the same key (e.g., two tasks storing the same deduplicated chunk).
-            let temp_path = path.with_extension(format!("tmp{}", write_id));
 
             // Remove any stale temp file from a previous (failed) attempt
             let _ = fs::remove_file(&temp_path).await;
@@ -1000,6 +1005,38 @@ mod tests {
 
         assert_eq!(fs::read(&dest).unwrap(), b"intact");
         assert_eq!(fs::read_dir(dest.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    /// The temp name is unique across processes: another process's in-flight
+    /// temp for the same key, numbered from its own counter, is left alone.
+    #[tokio::test]
+    async fn a_write_leaves_another_processs_temp_alone() {
+        let temp_dir = TempDir::new().unwrap();
+        let backend = LocalBackend::new(temp_dir.path()).await.unwrap();
+        let dest = backend.object_path_checked("packs/pack-dddd.pack").unwrap();
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        // Wide enough to cover ids that concurrent tests take meanwhile.
+        let next = TEMP_WRITE_COUNTER.load(Ordering::Relaxed);
+        let others: Vec<_> = (next..next + 500)
+            .map(|id| dest.with_extension(format!("tmp{id}")))
+            .collect();
+        for other in &others {
+            fs::write(other, b"other process").unwrap();
+        }
+
+        backend.put("packs/pack-dddd.pack", b"mine").await.unwrap();
+        let src = temp_dir.path().join("src.bin");
+        fs::write(&src, b"mine").unwrap();
+        LocalBackend::copy_into_place(&src, &dest).await.unwrap();
+
+        for other in &others {
+            assert_eq!(fs::read(other).unwrap(), b"other process", "{other:?}");
+        }
+        assert_eq!(fs::read(&dest).unwrap(), b"mine");
+        assert_eq!(
+            backend.list_objects("").await.unwrap(),
+            vec!["packs/pack-dddd.pack".to_string()]
+        );
     }
 
     /// Staging lives on the store root and listing never reports it.

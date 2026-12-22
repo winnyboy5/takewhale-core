@@ -1181,7 +1181,7 @@ pub async fn upload_chunk_delta(
             })?;
         let compressor = Arc::new(crate::handlers::repo_compressor(&state, &repo_path)?);
         // #114: a base that decodes past the chunk cap cannot be a real chunk.
-        let bytes = tokio::task::spawn_blocking(move || {
+        let decoded = tokio::task::spawn_blocking(move || {
             compressor.decompress_bounded(
                 &compressed,
                 takewhale_versioning::chunking::MAX_CHUNK_BYTES,
@@ -1191,11 +1191,16 @@ pub async fn upload_chunk_delta(
             .map_err(|e| {
                 tracing::error!(repo = %repo, base = %base_hex, error = %e, "Packed delta base decompress task failed");
                 StatusCode::INTERNAL_SERVER_ERROR
-            })?
-            .map_err(|e| {
-                tracing::error!(repo = %repo, base = %base_hex, error = %e, "Cannot decompress packed delta base");
-                StatusCode::INTERNAL_SERVER_ERROR
             })?;
+        // Over the cap is as surely not the base as a wrong hash.
+        let bytes = match decoded {
+            Ok(bytes) => Some(bytes),
+            Err(takewhale_compression::CompressionError::OutputTooLarge(_)) => None,
+            Err(e) => {
+                tracing::error!(repo = %repo, base = %base_hex, error = %e, "Cannot decompress packed delta base");
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+        };
         // Only the rebuilt target is hashed later, and a delta can be built to
         // rebuild the right target from wrong base bytes. Its stored meta would
         // then name a base it does not apply to, breaking every later read. So
@@ -1203,7 +1208,7 @@ pub async fn upload_chunk_delta(
         // verified yet. A mismatch is a corrupt pack entry: evict it so the
         // next push re-uploads the base, and answer 500 (not 424, which the
         // client would retry against the same bytes).
-        if Oid::hash(&bytes) != base_oid {
+        let Some(bytes) = bytes.filter(|b| Oid::hash(b) == base_oid) else {
             tracing::error!(
                 repo = %repo,
                 base = %base_hex,
@@ -1222,7 +1227,7 @@ pub async fn upload_chunk_delta(
                 tracing::warn!(repo = %repo, pack = %loc.pack_oid, ?status, "Failed to evict corrupt pack entry");
             }
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
-        }
+        };
         Some(bytes)
     };
     let written = match packed_base {
@@ -2823,6 +2828,7 @@ mod upload_chunk_delta_packed_base_tests {
         entry.extend_from_slice(&SmartCompressor::new().compress(&base).unwrap());
         drop(base);
         let pack_oid = "e".repeat(64);
+        let indexed_as = base_id.to_hex();
         storage
             .put(&format!("packs/{pack_oid}"), &entry)
             .await
@@ -2853,6 +2859,13 @@ mod upload_chunk_delta_packed_base_tests {
         )
         .await;
         assert_eq!(status, Err(StatusCode::INTERNAL_SERVER_ERROR));
+        let still_indexed = state
+            .pack_index
+            .read()
+            .await
+            .get(&repo)
+            .is_some_and(|m| m.contains_key(&indexed_as));
+        assert!(!still_indexed, "the oversized pack entry is evicted");
     }
 
     #[tokio::test]

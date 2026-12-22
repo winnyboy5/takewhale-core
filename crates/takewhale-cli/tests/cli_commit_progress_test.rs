@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (C) 2025-2026 Aswin Krishnamoorthy
+
 //! #220: `commit --include` stages files itself; for large inputs it now
 //! shows byte progress (a bar on a terminal, NDJSON with --machine), like add.
 

@@ -59,6 +59,12 @@ pub fn is_partial(repo_root: &Path) -> bool {
 /// Forget the partial-clone setting: used when a clone is resumed without
 /// `--partial`, so a marker from the interrupted attempt does not linger.
 pub fn remove(repo_root: &Path) -> anyhow::Result<()> {
+    let _lock = match lock_promised(repo_root) {
+        Ok(lock) => Some(lock),
+        // No `.takewhale`: nothing to remove.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
     for path in [file(repo_root), promised_file(repo_root)] {
         match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -108,12 +114,25 @@ pub fn load_promised(repo_root: &Path) -> std::collections::HashSet<crate::Oid> 
         .collect()
 }
 
-/// Serialises appends within this process (`fetch --all` fetches branches
-/// in parallel), so the torn-record repair below never cuts another's write.
-static APPEND: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Take `promised.lock`, waiting for its holder. Released when the file drops,
+/// or by the OS if the process dies.
+fn lock_promised(repo_root: &Path) -> std::io::Result<std::fs::File> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(repo_root.join(".takewhale").join("promised.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
 
 /// Add `oids` to the promised list, 32 raw bytes each. A torn last record
 /// left by a crash is cut off first, so later records stay aligned.
+///
+/// Appends hold `promised.lock`, so the cut never takes another writer's
+/// half-written record, in this process (`fetch --all` fetches branches in
+/// parallel) or another. A separate file because Windows locks are mandatory:
+/// locking `promised` itself would fail its readers.
 pub fn append_promised(repo_root: &Path, oids: &[crate::Oid]) -> anyhow::Result<()> {
     use std::io::Write;
     if oids.is_empty() {
@@ -123,7 +142,7 @@ pub fn append_promised(repo_root: &Path, oids: &[crate::Oid]) -> anyhow::Result<
     for oid in oids {
         buf.extend_from_slice(oid.as_bytes());
     }
-    let _one_at_a_time = APPEND.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = lock_promised(repo_root)?;
     let path = promised_file(repo_root);
     let mut f = std::fs::OpenOptions::new()
         .create(true)
@@ -140,6 +159,8 @@ pub fn append_promised(repo_root: &Path, oids: &[crate::Oid]) -> anyhow::Result<
             .set_len(len - len % 32)?;
     }
     f.write_all(&buf)?;
+    // A lost record later reads as a missing file.
+    f.sync_data()?;
     Ok(())
 }
 
@@ -268,6 +289,75 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".takewhale")).unwrap();
         std::fs::write(dir.path().join(".takewhale/partial"), "remote origin\n").unwrap();
         assert_eq!(load(dir.path()), None);
+    }
+
+    /// Another process mid-append holds `promised.lock`. Without the lock its
+    /// half-written record looks torn and would be cut off.
+    #[test]
+    fn an_append_waits_for_another_processs_append() {
+        use std::io::Write;
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".takewhale")).unwrap();
+        let (a, b) = (
+            crate::Oid::from_bytes([1; 32]),
+            crate::Oid::from_bytes([2; 32]),
+        );
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.path().join(".takewhale/promised.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let mut other = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(promised_file(dir.path()))
+            .unwrap();
+        other.write_all(&a.as_bytes()[..16]).unwrap();
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let root = dir.path().to_path_buf();
+        let ours = std::thread::spawn(move || {
+            append_promised(&root, &[b]).unwrap();
+            done.send(()).unwrap();
+        });
+        // Only a missing lock lets it finish while the lock is held.
+        let early = finished.recv_timeout(Duration::from_secs(2)).is_ok();
+        other.write_all(&a.as_bytes()[16..]).unwrap();
+        drop(lock);
+        ours.join().unwrap();
+
+        assert!(!early, "appended while another process held the lock");
+        assert_eq!(load_promised(dir.path()), [a, b].into_iter().collect());
+    }
+
+    /// Removing the list must not run under another process's append.
+    #[test]
+    fn remove_waits_for_another_processs_append() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".takewhale")).unwrap();
+        append_promised(dir.path(), &[crate::Oid::from_bytes([1; 32])]).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join(".takewhale/promised.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let root = dir.path().to_path_buf();
+        let ours = std::thread::spawn(move || {
+            remove(&root).unwrap();
+            done.send(()).unwrap();
+        });
+        let early = finished.recv_timeout(Duration::from_secs(2)).is_ok();
+        drop(lock);
+        ours.join().unwrap();
+
+        assert!(!early, "removed while another process held the lock");
+        assert!(load_promised(dir.path()).is_empty());
     }
 
     #[test]

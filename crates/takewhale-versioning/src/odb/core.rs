@@ -1223,12 +1223,12 @@ impl ObjectDatabase {
     /// The directory repack stages its temp packs in: the store's own
     /// volume when it has one, else the system temp dir. Leftovers of a
     /// crashed run (older than an hour: a run still in progress is younger)
-    /// are removed first.
+    /// are removed first from the store's own directory only: the system temp
+    /// dir is shared with other repositories and programs.
     async fn prepare_staging_dir(&self) -> anyhow::Result<std::path::PathBuf> {
-        let dir = self
-            .storage
-            .staging_dir()
-            .unwrap_or_else(std::env::temp_dir);
+        let Some(dir) = self.storage.staging_dir() else {
+            return Ok(std::env::temp_dir());
+        };
         tokio::fs::create_dir_all(&dir).await?;
         sweep_stale_staging(&dir, STALE_STAGING_AGE).await;
         Ok(dir)

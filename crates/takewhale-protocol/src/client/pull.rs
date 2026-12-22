@@ -285,6 +285,33 @@ async fn read_chunk_body_with_retry(
     }
 }
 
+/// Stream a chunk response body to a temp file, then verify and store it.
+///
+/// The name is this write's own (process id and a counter): with a name shared
+/// across processes, a second clone could truncate the file between its check
+/// and its store. The `TempPath` removes it on success, error and cancel.
+async fn stage_and_store_chunk(
+    client: &reqwest::Client,
+    url: &str,
+    chunk_id: &Oid,
+    first: reqwest::Response,
+    odb: &takewhale_versioning::ObjectDatabase,
+    max: u32,
+) -> anyhow::Result<u64> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp_path = tempfile::TempPath::try_from_path(std::env::temp_dir().join(format!(
+        "tw-chunk-{}.{}-{}",
+        chunk_id.to_hex(),
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )))?;
+    let written =
+        stream_chunk_body_to_file_with_retry(client, url, chunk_id, first, &temp_path, max).await?;
+    odb.put_compressed_chunk_from_file(chunk_id, &temp_path)
+        .await?;
+    Ok(written)
+}
+
 /// Stream a chunk response body to `temp_path`, re-issuing the GET on a
 /// mid-stream failure. See `read_chunk_body_with_retry` for why.
 ///
@@ -662,8 +689,12 @@ impl ProtocolClient {
             let left_out = takewhale_versioning::partial::absent_files(odb, &tips, &stop)
                 .await
                 .context("listing the large files this fetch left on the server")?;
-            takewhale_versioning::partial::append_promised(&root, &left_out)
-                .context("recording the large files this fetch left on the server")?;
+            // It waits on a file lock, so off the async workers.
+            tokio::task::spawn_blocking(move || {
+                takewhale_versioning::partial::append_promised(&root, &left_out)
+            })
+            .await?
+            .context("recording the large files this fetch left on the server")?;
         }
         Ok(chunked)
     }
@@ -1399,20 +1430,15 @@ impl ProtocolClient {
                                     // outside every one the client had, so a mid-stream abort
                                     // killed the whole clone along with every byte already
                                     // downloaded.
-                                    let temp_path =
-                                        std::env::temp_dir().join(format!("tw-chunk-{}", hex));
-                                    let written = stream_chunk_body_to_file_with_retry(
+                                    let written = stage_and_store_chunk(
                                         &client,
                                         &url,
                                         &chunk_id,
                                         response,
-                                        &temp_path,
+                                        &odb,
                                         chunk_get_send_max_retries(),
                                     )
                                     .await?;
-                                    odb.put_compressed_chunk_from_file(&chunk_id, &temp_path)
-                                        .await?;
-                                    let _ = tokio::fs::remove_file(&temp_path).await;
                                     Ok::<_, anyhow::Error>((chunk_id, written))
                                 } else {
                                     // R-HARD: likewise retried; see above.
@@ -2068,10 +2094,12 @@ mod tests {
 /// is fail-fast, so one mid-body abort discards the entire transfer.
 #[cfg(test)]
 mod r_hard_body_retry_tests {
-    use super::{read_chunk_body_with_retry, stream_chunk_body_to_file_with_retry};
+    use super::{
+        read_chunk_body_with_retry, stage_and_store_chunk, stream_chunk_body_to_file_with_retry,
+    };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use takewhale_versioning::Oid;
+    use takewhale_versioning::{ObjectDatabase, Oid};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -2187,6 +2215,103 @@ Content-Type: application/octet-stream
             PAYLOAD.len(),
             "byte count disagrees with the file"
         );
+    }
+
+    /// An empty store, and the chunk id of `body`.
+    async fn store_for(body: &[u8]) -> (tempfile::TempDir, ObjectDatabase, Oid) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = takewhale_storage::LocalBackend::new(dir.path())
+            .await
+            .unwrap();
+        let odb = ObjectDatabase::new(Arc::new(storage), 100);
+        (dir, odb, Oid::hash(body))
+    }
+
+    /// The temp files left for `id`, under any name.
+    fn staged(id: &Oid) -> Vec<std::path::PathBuf> {
+        let prefix = format!("tw-chunk-{}", id.to_hex());
+        std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|e| e.path())
+            .collect()
+    }
+
+    /// Another process cloning the same chunk has its own temp file: a shared
+    /// name let one truncate what the other had verified and was about to store.
+    #[tokio::test]
+    async fn staging_a_chunk_leaves_another_processs_temp_alone() {
+        let (url, _) = spawn(0).await;
+        let client = reqwest::Client::builder().build().unwrap();
+        let (_dir, odb, id) = store_for(PAYLOAD).await;
+        let other = std::env::temp_dir().join(format!("tw-chunk-{}", id.to_hex()));
+        std::fs::write(&other, b"other process, mid-download").unwrap();
+        let first = client.get(&url).send().await.unwrap();
+
+        let result = stage_and_store_chunk(&client, &url, &id, first, &odb, 0).await;
+
+        let other_now = std::fs::read(&other);
+        let _ = std::fs::remove_file(&other);
+        assert_eq!(result.unwrap() as usize, PAYLOAD.len());
+        assert_eq!(other_now.unwrap(), b"other process, mid-download");
+        assert!(odb.chunk_exists(&id).await.unwrap());
+        assert!(staged(&id).is_empty(), "temp left after success");
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_removes_its_temp_file() {
+        let (url, _) = spawn(usize::MAX).await;
+        let client = reqwest::Client::builder().build().unwrap();
+        let (_dir, odb, id) = store_for(b"a chunk that never arrives whole").await;
+        let first = client.get(&url).send().await.unwrap();
+
+        let result = stage_and_store_chunk(&client, &url, &id, first, &odb, 0).await;
+
+        assert!(result.is_err());
+        let left = staged(&id);
+        for p in &left {
+            let _ = std::fs::remove_file(p);
+        }
+        assert!(left.is_empty(), "temp left after an error: {left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_download_removes_its_temp_file() {
+        crate::ensure_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/chunk", listener.local_addr().unwrap());
+        // Sends part of the body, then holds the connection open.
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
+                .await;
+            std::future::pending::<()>().await;
+        });
+        let client = reqwest::Client::builder().build().unwrap();
+        let (_dir, odb, id) = store_for(b"a chunk whose download is dropped").await;
+        let first = client.get(&url).send().await.unwrap();
+
+        // Drop the download as soon as its temp file is there.
+        tokio::select! {
+            r = stage_and_store_chunk(&client, &url, &id, first, &odb, 0) => {
+                panic!("a stalled download finished: {r:?}")
+            }
+            _ = async {
+                while staged(&id).is_empty() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            } => {}
+        }
+
+        let left = staged(&id);
+        for p in &left {
+            let _ = std::fs::remove_file(p);
+        }
+        assert!(left.is_empty(), "temp left after a cancel: {left:?}");
     }
 
     #[tokio::test]
