@@ -584,13 +584,21 @@ pub struct S3Storage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_access_key: Option<String>,
 
-    /// S3 endpoint (for S3-compatible services)
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// S3 endpoint (for S3-compatible services). `""` is unset.
+    #[serde(
+        default,
+        deserialize_with = "empty_is_unset",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub endpoint: Option<String>,
 
     /// Object prefix
     #[serde(default)]
     pub prefix: String,
+}
+
+fn empty_is_unset<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|s| !s.is_empty()))
 }
 
 /// How to authenticate to Azure Blob Storage.
@@ -955,6 +963,19 @@ impl Default for FileSystemStorage {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// `endpoint = ""` means AWS S3, for the CLI and the server alike.
+    #[test]
+    fn an_empty_s3_endpoint_is_unset() {
+        let s3: S3Storage =
+            toml::from_str("bucket = \"b\"\nregion = \"us-east-1\"\nendpoint = \"\"").unwrap();
+        assert_eq!(s3.endpoint, None);
+        let s3: S3Storage = toml::from_str(
+            "bucket = \"b\"\nregion = \"us-east-1\"\nendpoint = \"http://localhost:9000\"",
+        )
+        .unwrap();
+        assert_eq!(s3.endpoint.as_deref(), Some("http://localhost:9000"));
+    }
 
     /// I3: every caller of `save` keeps the file owner-only, including a rewrite
     /// of a file that was widened to 0644 earlier.

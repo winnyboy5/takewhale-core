@@ -447,7 +447,7 @@ impl ProtocolClient {
     ) -> Result<(Vec<u8>, Vec<Oid>)> {
         // First, send want request
         let want_url = format!("{}/objects/want", self.base_url);
-        tracing::debug!("POST {}", want_url);
+        tracing::debug!("POST /objects/want");
 
         let want_req = WantRequest {
             want,
@@ -708,7 +708,7 @@ impl ProtocolClient {
     ) -> Result<Vec<Oid>> {
         // Send want request
         let want_url = format!("{}/objects/want", self.base_url);
-        tracing::debug!("POST {} (streaming)", want_url);
+        tracing::debug!("POST /objects/want (streaming)");
 
         // Retained for the post-transfer check below; both move into the
         // request.

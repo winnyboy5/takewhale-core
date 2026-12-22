@@ -146,6 +146,15 @@ impl MinIOConfig {
             return Err(anyhow::anyhow!("secret key cannot be empty"));
         }
         let Some(endpoint) = endpoint else {
+            // The region is part of the host that signed requests go to.
+            if !region
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            {
+                return Err(anyhow::anyhow!(
+                    "Invalid region: only lowercase letters, digits and '-' are allowed"
+                ));
+            }
             // A dotted bucket name does not fit AWS's `*.s3.<region>` TLS
             // certificate, so it is addressed path-style instead.
             return Ok(MinIOConfig {
@@ -1920,6 +1929,28 @@ mod tests {
             MinIOConfig::for_s3(Some("http://localhost:9000"), "media", "ak", "sk", "", " ")
                 .unwrap();
         assert_eq!(blank.region, "us-east-1");
+    }
+
+    /// Without an endpoint the region is part of the host that signed requests
+    /// go to.
+    #[test]
+    fn for_s3_refuses_a_region_that_would_change_the_aws_host() {
+        for bad in ["x.evil.example/", "a@b", "eu west"] {
+            assert!(
+                MinIOConfig::for_s3(None, "media", "ak", "sk", "", bad).is_err(),
+                "{bad}"
+            );
+        }
+        // S3-compatible services name regions as they like.
+        let c = MinIOConfig::for_s3(
+            Some("http://localhost:9000"),
+            "media",
+            "ak",
+            "sk",
+            "",
+            "My_R",
+        );
+        assert!(c.is_ok());
     }
 
     #[test]

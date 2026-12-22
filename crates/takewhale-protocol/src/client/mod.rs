@@ -1198,7 +1198,7 @@ impl ProtocolClient {
     /// Get all refs from the remote repository
     pub async fn get_refs(&self) -> Result<RefsResponse> {
         let url = format!("{}/info/refs", self.base_url);
-        tracing::debug!("GET {}", url);
+        tracing::debug!("GET /info/refs");
 
         let response =
             send_short_control_request("GET /info/refs", || self.client.get(&url).send())
@@ -1221,7 +1221,7 @@ impl ProtocolClient {
     /// and will be auto-created. Clone/fetch/pull must keep erroring on 404.
     pub async fn get_refs_or_empty(&self) -> Result<RefsResponse> {
         let url = format!("{}/info/refs", self.base_url);
-        tracing::debug!("GET {}", url);
+        tracing::debug!("GET /info/refs");
 
         let response =
             send_short_control_request("GET /info/refs", || self.client.get(&url).send())
@@ -1247,7 +1247,7 @@ impl ProtocolClient {
     /// Update remote refs
     pub async fn update_refs(&self, request: RefUpdateRequest) -> Result<RefUpdateResponse> {
         let url = format!("{}/refs/update", self.base_url);
-        tracing::debug!("POST {}", url);
+        tracing::debug!("POST /refs/update");
 
         // not retried: CAS: a repeat reports a false conflict and adds a second reflog entry.
         let response = send_control("POST /refs/update", Retry::Never, || {

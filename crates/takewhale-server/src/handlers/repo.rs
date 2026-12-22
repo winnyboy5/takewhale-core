@@ -2637,6 +2637,13 @@ pub async fn complete_pack(
     )?;
 
     crate::security::validate_repo_name(&repo).map_err(|_| StatusCode::BAD_REQUEST)?;
+    // Both ids become file names and storage keys.
+    if !super::is_hex_str(&req.pack_oid)
+        || !req.manifest.iter().all(|e| super::is_hex_str(&e.chunk_oid))
+    {
+        tracing::warn!(repo = %repo, "Rejecting complete_pack: an id is not hex");
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let repo_path = state.repos_dir.join(&repo);
     if !repo_path.exists() {
         return Err(StatusCode::NOT_FOUND);
@@ -3519,6 +3526,44 @@ mod complete_pack_content_verification_tests {
         assert!(
             repo_idx.contains_key("older_chunk"),
             "packs already on disk must stay visible after a cold complete_pack"
+        );
+    }
+
+    /// Both ids become file names and storage keys.
+    #[tokio::test]
+    async fn complete_pack_refuses_ids_that_are_not_hex() {
+        let repo = "test-repo".to_string();
+        let (_tmp, state, repo_path) = setup(&repo).await;
+        let storage = get_or_init_storage(&state, &repo_path)
+            .await
+            .expect("storage");
+        let fixture = build_valid_pack();
+        storage
+            .put("packs/aabbccddee", &fixture.pack_bytes)
+            .await
+            .expect("put pack");
+        let post = |pack_oid: &str, manifest| {
+            complete_pack(
+                Path(repo.clone()),
+                State(Arc::clone(&state)),
+                None,
+                Json(CompletePackRequest {
+                    pack_oid: pack_oid.to_string(),
+                    manifest,
+                }),
+            )
+        };
+        assert_eq!(
+            post("../x", build_valid_pack().manifest).await,
+            Err(StatusCode::BAD_REQUEST),
+            "pack_oid"
+        );
+        let mut manifest = fixture.manifest;
+        manifest[0].chunk_oid = "../x".to_string();
+        assert_eq!(
+            post("aabbccddee", manifest).await,
+            Err(StatusCode::BAD_REQUEST),
+            "chunk_oid"
         );
     }
 

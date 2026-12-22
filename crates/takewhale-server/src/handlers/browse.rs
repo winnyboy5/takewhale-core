@@ -156,7 +156,11 @@ pub async fn download_file_by_path(
         });
 
         let stream = ReaderStream::new(reader);
-        let body = axum::body::Body::from_stream(stream);
+        let body = crate::overload::guard_stream(
+            axum::body::Body::from_stream(stream),
+            (),
+            state.load.idle_limit(),
+        );
         Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -171,24 +175,32 @@ pub async fn download_file_by_path(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
     } else {
         // Non-chunked blob: read whole (#184). Its size is only known once
-        // read, so every such read takes a turn first. A small one gives it
-        // back at once; a big one keeps it until its body has been sent.
-        let Some(turn) = whole_read_turn(&WHOLE_READS, TURN_WAIT).await else {
-            return Response::builder()
+        // read, so every such read takes a turn first. Its memory is counted
+        // once the size is known, and the turn goes back to the next read. The
+        // turn is kept while waiting for memory, so bytes not yet counted are
+        // bounded by the number of turns.
+        let busy = || {
+            Response::builder()
                 .status(StatusCode::SERVICE_UNAVAILABLE)
                 .header(header::RETRY_AFTER, "5")
                 .body(axum::body::Body::from(
                     "the server is busy sending other large files; try again shortly",
                 ))
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        };
+        let Some(turn) = whole_read_turn(state.load.whole_reads(), TURN_WAIT).await else {
+            return busy();
         };
         let data = odb
             .read(&blob_oid)
             .await
             .map_err(|_| StatusCode::NOT_FOUND)?;
         let size = data.len();
-        let keep = (size as u64 > u64::from(MAX_PACK_ENTRY_BYTES)).then_some(turn);
-        let body = guarded_body(Bytes::from(data), keep, SEND_LIMIT);
+        let Some(share) = state.load.browse_share(size as u64).await else {
+            return busy();
+        };
+        drop(turn);
+        let body = guarded_body(Bytes::from(data), share, state.load.idle_limit());
         Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -204,17 +216,8 @@ pub async fn download_file_by_path(
     }
 }
 
-/// #184: how many whole-file reads may run at once. Each holds its file in
-/// memory, so this bounds their total.
-const WHOLE_READ_TURNS: usize = 8;
 /// How long a read waits for a turn before the client is told to retry.
 const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-/// How long a big file's body may keep its turn, so a client that stops
-/// reading cannot hold one forever.
-const SEND_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
-
-static WHOLE_READS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
-    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(WHOLE_READ_TURNS)));
 
 /// A turn for a whole-file read, or `None` when none comes free within `wait`.
 pub(crate) async fn whole_read_turn(
@@ -225,44 +228,14 @@ pub(crate) async fn whole_read_turn(
     Some(got.ok()?.expect("the whole-read semaphore is never closed"))
 }
 
-/// Gives the turn back when the body is dropped (sent or abandoned).
-struct TurnGuard(Arc<std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>);
-
-impl Drop for TurnGuard {
-    fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
-    }
-}
-
-/// A response body that hands out `data` in 1 MiB slices without copying.
-/// The slices share one buffer, which is freed when the body is done with.
-/// `turn` is given back then, or after `limit` if the client stops reading.
+/// A response body for `data`. `share`, the memory it is counted against, is
+/// given back once it has been sent or dropped.
 fn guarded_body(
     data: Bytes,
-    turn: Option<tokio::sync::OwnedSemaphorePermit>,
-    limit: std::time::Duration,
+    share: tokio::sync::OwnedSemaphorePermit,
+    idle_limit: std::time::Duration,
 ) -> axum::body::Body {
-    let Some(turn) = turn else {
-        return axum::body::Body::from(data);
-    };
-    let held = Arc::new(std::sync::Mutex::new(Some(turn)));
-    let timer = Arc::downgrade(&held);
-    tokio::spawn(async move {
-        tokio::time::sleep(limit).await;
-        if let Some(held) = timer.upgrade() {
-            held.lock().unwrap_or_else(|e| e.into_inner()).take();
-        }
-    });
-    const SLICE: usize = 1024 * 1024;
-    let state = (data, TurnGuard(held));
-    let stream = futures::stream::unfold(state, |(mut rest, guard)| async move {
-        if rest.is_empty() {
-            return None;
-        }
-        let piece = rest.split_to(rest.len().min(SLICE));
-        Some((Ok::<_, std::convert::Infallible>(piece), (rest, guard)))
-    });
-    axum::body::Body::from_stream(stream)
+    crate::overload::guard_stream(axum::body::Body::from(data), share, idle_limit)
 }
 
 /// GET /{repo}/tree/{*path}?ref=HEAD — List directory contents at path
@@ -290,50 +263,204 @@ pub async fn list_tree_root(
 #[cfg(test)]
 mod whole_read_tests {
     use super::*;
+    use crate::overload::WHOLE_READ_TURNS;
     use std::time::Duration;
 
-    const MS: Duration = Duration::from_millis(100);
+    /// A repo `r` whose `main` holds `f.bin`.
+    async fn repo_with_file(data: &[u8], chunked: bool) -> (tempfile::TempDir, Arc<AppState>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("r");
+        tokio::fs::create_dir_all(repo_path.join(".takewhale/refs/heads"))
+            .await
+            .unwrap();
+        let mut state = AppState::new(tmp.path().to_path_buf());
+        state.load = Arc::new(crate::overload::LoadLimits::new(
+            1,
+            128,
+            Duration::from_secs(1),
+        ));
+        let state = Arc::new(state);
+        let odb = get_or_init_odb(&state, &repo_path).await.unwrap();
+        let blob = if chunked {
+            // One loose chunk holding the whole file, and the manifest for it.
+            let blob = Oid::hash(data);
+            get_or_init_storage(&state, &repo_path)
+                .await
+                .unwrap()
+                .put(
+                    &format!("chunks/{}", blob.to_hex()),
+                    &takewhale_compression::Compressor::compress(
+                        &takewhale_compression::SmartCompressor::new(),
+                        data,
+                    )
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            let manifest = takewhale_versioning::ChunkManifest {
+                chunks: vec![takewhale_versioning::chunking::ChunkRef {
+                    id: blob,
+                    offset: 0,
+                    size: data.len(),
+                    chunk_type: takewhale_versioning::chunking::ChunkType::Generic,
+                    codec_hint: Default::default(),
+                }],
+                total_size: data.len() as u64,
+                filename: None,
+            };
+            odb.put_manifest(&blob, &manifest).await.unwrap();
+            blob
+        } else {
+            odb.write(ObjectType::Blob, data).await.unwrap()
+        };
+        let mut tree = takewhale_versioning::Tree::new();
+        tree.add_entry(takewhale_versioning::TreeEntry::new(
+            "f.bin".to_string(),
+            takewhale_versioning::FileMode::Regular,
+            blob,
+        ));
+        let tree = tree.write(&odb).await.unwrap();
+        let who = takewhale_versioning::Signature::now("t".to_string(), "t@e".to_string());
+        let commit = takewhale_versioning::Commit::new(tree, who.clone(), who, "m".to_string());
+        let commit = commit.write(&odb).await.unwrap();
+        RefDatabase::new(repo_path.join(".takewhale"))
+            .write(&takewhale_versioning::Ref::new_direct(
+                "refs/heads/main".to_string(),
+                commit,
+            ))
+            .await
+            .unwrap();
+        (tmp, state)
+    }
 
-    /// #184: whole-file reads take turns; a big file keeps its turn until its
-    /// body has been sent, then gives it back.
-    #[tokio::test]
-    async fn a_big_file_keeps_its_turn_until_its_body_is_sent() {
-        let turns = Arc::new(tokio::sync::Semaphore::new(2));
-        let first = whole_read_turn(&turns, MS).await.expect("first turn");
-        let _second = whole_read_turn(&turns, MS).await.expect("second turn");
+    async fn download(state: &Arc<AppState>) -> axum::response::Response {
+        download_file_by_path(
+            Path(("r".to_string(), "f.bin".to_string())),
+            State(Arc::clone(state)),
+            None,
+            axum::extract::Query(RefQueryParams {
+                ref_name: "main".to_string(),
+            }),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A client that stops reading a chunked download is cut off, so it cannot
+    /// hold a task and a chunk for good.
+    #[tokio::test(start_paused = true)]
+    async fn an_unread_chunked_download_ends_in_an_error() {
+        let (_tmp, state) = repo_with_file(&vec![3u8; 3 * 1024 * 1024], true).await;
+        let resp = download(&state).await;
+        assert_eq!(resp.headers()["X-Takewhale-Chunked"], "true");
+        tokio::time::sleep(Duration::from_secs(90)).await;
         assert!(
-            whole_read_turn(&turns, MS).await.is_none(),
-            "a third read must wait"
-        );
-        let body = guarded_body(
-            Bytes::from(vec![7u8; 3 * 1024 * 1024 + 5]),
-            Some(first),
-            Duration::from_secs(60),
-        );
-        assert!(
-            whole_read_turn(&turns, MS).await.is_none(),
-            "the turn stays taken while the body is unsent"
-        );
-        let sent = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-        assert_eq!(sent.len(), 3 * 1024 * 1024 + 5);
-        assert!(sent.iter().all(|b| *b == 7));
-        assert!(
-            whole_read_turn(&turns, MS).await.is_some(),
-            "sending the body gives its turn back"
+            axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .is_err()
         );
     }
 
-    /// #184: a client that never reads the body cannot keep the turn forever.
+    /// A big file that is still being sent holds no read turn, only memory, so
+    /// slow downloads cannot keep small files from being read. A file the
+    /// memory budget has no room for is answered busy.
     #[tokio::test]
-    async fn an_unread_body_gives_its_turn_back_after_the_limit() {
-        let turns = Arc::new(tokio::sync::Semaphore::new(1));
-        let only = whole_read_turn(&turns, MS).await.expect("turn");
-        let _unread = guarded_body(Bytes::from(vec![1u8; 10]), Some(only), MS);
-        assert!(
-            whole_read_turn(&turns, Duration::from_secs(2))
-                .await
-                .is_some(),
-            "the turn must come back after the send limit"
+    async fn an_unsent_big_file_holds_no_read_turn() {
+        let big = vec![0u8; MAX_PACK_ENTRY_BYTES as usize + 1];
+        let (_tmp, state) = repo_with_file(&big, false).await;
+        let budget = state.load.free_browse_mib();
+        let unread = download(&state).await;
+        assert_eq!(
+            state.load.whole_reads().available_permits(),
+            WHOLE_READ_TURNS
         );
+        assert_eq!(state.load.free_browse_mib(), budget - 65);
+
+        let all = state.load.browse_share(u64::MAX).await;
+        assert!(all.is_none(), "part of the budget is taken");
+        let _rest = state
+            .load
+            .browse_share((budget as u64 - 65) << 20)
+            .await
+            .unwrap();
+        let busy = download(&state).await;
+        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            state.load.whole_reads().available_permits(),
+            WHOLE_READ_TURNS
+        );
+        drop(unread);
+    }
+
+    /// A download waits a moment for memory that is about to come free.
+    #[tokio::test(start_paused = true)]
+    async fn a_share_given_back_within_the_wait_serves_the_download() {
+        let (_tmp, state) = repo_with_file(b"small", false).await;
+        let all = state.load.browse_share(u64::MAX).await.unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            drop(all);
+        });
+        assert_eq!(download(&state).await.status(), StatusCode::OK);
+    }
+
+    fn share_of(budget: &Arc<tokio::sync::Semaphore>, mib: u32) -> OwnedShare {
+        Arc::clone(budget).try_acquire_many_owned(mib).unwrap()
+    }
+
+    type OwnedShare = tokio::sync::OwnedSemaphorePermit;
+
+    /// The body keeps its memory share until it has been sent, and its pieces
+    /// do not keep the file alive.
+    #[tokio::test]
+    async fn a_body_keeps_its_share_until_it_is_sent() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(4));
+        let body = guarded_body(
+            Bytes::from(vec![7u8; 3 * 1024 * 1024 + 5]),
+            share_of(&budget, 4),
+            Duration::from_secs(60),
+        );
+        assert_eq!(budget.available_permits(), 0);
+        let sent = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        assert_eq!(sent.len(), 3 * 1024 * 1024 + 5);
+        assert!(sent.iter().all(|b| *b == 7));
+        assert_eq!(budget.available_permits(), 4);
+
+        struct Freed(Arc<std::sync::atomic::AtomicBool>);
+        impl AsRef<[u8]> for Freed {
+            fn as_ref(&self) -> &[u8] {
+                &[5; 100 * 1024]
+            }
+        }
+        impl Drop for Freed {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let freed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let data = Bytes::from_owner(Freed(Arc::clone(&freed)));
+        let body = guarded_body(data, share_of(&budget, 1), Duration::from_secs(60));
+        let mut pieces = body.into_data_stream();
+        let _piece = futures::StreamExt::next(&mut pieces)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(pieces);
+        tokio::task::yield_now().await;
+        assert!(freed.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// A client that never reads the body cannot keep the share forever.
+    #[tokio::test(start_paused = true)]
+    async fn an_unread_body_gives_its_share_back_after_the_limit() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(1));
+        let unread = guarded_body(
+            Bytes::from(vec![1u8; 10]),
+            share_of(&budget, 1),
+            Duration::from_secs(60),
+        );
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        assert_eq!(budget.available_permits(), 1);
+        assert!(axum::body::to_bytes(unread, 64).await.is_err());
     }
 }

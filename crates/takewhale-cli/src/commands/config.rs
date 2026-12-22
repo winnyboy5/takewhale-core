@@ -421,7 +421,7 @@ impl ConfigCmd {
                 }
                 for e in &entries {
                     let shown = e.value.as_deref().unwrap_or("(unset)");
-                    println!("{:<44} {}", e.key, shown);
+                    println!("{:<44} {}", e.key, printed_value(&e.key, shown));
                 }
                 Ok(())
             }
@@ -472,7 +472,7 @@ impl ConfigCmd {
                     "{} {} = {}",
                     style("✓").green().bold(),
                     opts.key,
-                    shown.unwrap_or_default()
+                    printed_value(&opts.key, &shown.unwrap_or_default())
                 );
                 Ok(())
             }
@@ -739,6 +739,17 @@ fn shown_value(spec: &KeySpec, value: Option<String>) -> Option<String> {
         value.map(|_| "set".to_string())
     } else {
         value
+    }
+}
+
+/// The text form of a value: a URL loses its credentials.
+fn printed_value(key: &str, value: &str) -> String {
+    let remote_url =
+        key.starts_with("remotes.") && [".url", ".fetch", ".push"].iter().any(|s| key.ends_with(s));
+    if remote_url || key == "storage.endpoint" {
+        output::bare_url(value)
+    } else {
+        value.to_string()
     }
 }
 

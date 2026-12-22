@@ -258,7 +258,7 @@ impl PushCmd {
         }
 
         if self.verbose() {
-            println!("  Remote URL: {}", remote_url);
+            println!("  Remote URL: {}", output::bare_url(&remote_url));
         }
 
         // Initialize protocol client. Honour [performance] upload_concurrency
@@ -1198,15 +1198,17 @@ impl PushCmd {
     }
 }
 
-/// A remote URL as a server identity (#180): no user name or password (a
-/// rotated token is the same server, and must never be printed), scheme and
-/// host lowercased, default port and trailing slash dropped. A string that is
+/// A remote URL as a server identity (#180): no user name, password, query or
+/// fragment (a rotated token is the same server, and must never be printed),
+/// scheme and host lowercased, default port and trailing slash dropped. A string that is
 /// not a URL (a local path) is compared as written.
 fn server_key(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(mut u) => {
             let _ = u.set_username("");
             let _ = u.set_password(None);
+            u.set_query(None);
+            u.set_fragment(None);
             u.as_str().trim_end_matches('/').to_string()
         }
         Err(_) => url.trim_end_matches('/').to_string(),
@@ -1224,6 +1226,10 @@ mod server_key_tests {
             server_key("https://new:t2@host.example/team/repo")
         );
         assert!(!server_key("https://u:secret@host/repo").contains("secret"));
+        assert_eq!(
+            server_key("https://host/repo?token=old#a"),
+            server_key("https://host/repo/?token=new")
+        );
     }
 
     #[test]

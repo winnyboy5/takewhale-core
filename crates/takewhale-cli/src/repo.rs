@@ -823,7 +823,7 @@ async fn create_inner_storage_backend(
             // An `endpoint` means an S3-compatible service (MinIO, B2, Spaces,
             // R2); none means AWS. Both are signed for the configured region.
             let config = takewhale_storage::minio::MinIOConfig::for_s3(
-                s3_config.endpoint.as_deref().filter(|e| !e.is_empty()),
+                s3_config.endpoint.as_deref(),
                 &s3_config.bucket,
                 s3_config.access_key_id.as_deref().unwrap_or(""),
                 s3_config.secret_access_key.as_deref().unwrap_or(""),

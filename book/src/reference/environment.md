@@ -155,7 +155,7 @@ A pack bundles many chunks into one stored file.
 | `TAKEWHALE_AUTH_PERSIST` | `0` keeps accounts in memory only | `1` (on) |
 | `TAKEWHALE_LOCKS_ENFORCE` | Refuse a push that changes a file someone else locked. `0` turns it off. | `1` (on) |
 | `TAKEWHALE_MAX_PACK_JOBS` | Pack downloads and uploads run at once. More get `503` with `Retry-After`. | CPU count, at least 4 |
-| `TAKEWHALE_UPLOAD_MEMORY_MB` | MiB of upload bodies held at once. More get `503` with `Retry-After`. | 2048, or a quarter of memory if less |
+| `TAKEWHALE_UPLOAD_MEMORY_MB` | MiB of upload bodies held at once. Whole-file browse downloads have a second budget of the same size. More get `503` with `Retry-After`. | 2048, or a quarter of memory if less |
 | `TAKEWHALE_PACK_WORKERS` | Writes at once while the server unpacks a push | `8` |
 | `TAKEWHALE_S3_ACCESS_KEY_ID`, `TAKEWHALE_S3_SECRET_ACCESS_KEY` | S3 keys for served repositories. They win over the config file. | not set |
 | `TAKEWHALE_METRICS_ADDR` | `host:port` for the metrics endpoint | not set (no metrics) |

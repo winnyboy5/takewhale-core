@@ -38,7 +38,7 @@ impl ProtocolClient {
     /// Ask the remote for this repository's escrowed key.
     pub async fn get_encryption_key(&self) -> Result<EscrowedKey> {
         let url = format!("{}/encryption-key", self.base_url);
-        tracing::debug!("GET {}", url);
+        tracing::debug!("GET /encryption-key");
 
         // Bounded like the other short control GETs: bodyless request, tiny
         // response, so it matches send_short_control_request's own stated
@@ -104,7 +104,7 @@ impl ProtocolClient {
     /// replacing it would orphan the whole repository silently.
     pub async fn put_encryption_key(&self, key: &[u8]) -> Result<()> {
         let url = format!("{}/encryption-key", self.base_url);
-        tracing::debug!("PUT {}", url);
+        tracing::debug!("PUT /encryption-key");
 
         // idempotent: the same key returns 204 again; a different key gets 409 and changes nothing (server handlers/escrow.rs:76).
         let response =

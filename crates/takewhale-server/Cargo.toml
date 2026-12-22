@@ -90,6 +90,8 @@ takewhale-observability = { path = "../takewhale-observability" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# The paused clock in the idle-limit tests.
+tokio = { workspace = true, features = ["test-util"] }
 reqwest = { workspace = true }
 futures = "0.3"
 serde_json = { workspace = true }

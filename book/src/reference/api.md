@@ -67,6 +67,7 @@ A request over the limit gets `413 Payload Too Large`.
 | `refs/update`, `locks`, every `/auth/*` and `/admin/*` route | 1 MiB |
 | `chunks/{chunk_id}` and `chunk-deltas/{chunk_id}` uploads | 64 MiB plus 64 KiB and 5 bytes (one pack entry) |
 | `manifests/{oid}` uploads | 256 MiB |
+| `packs/{pack_id}` uploads | The upload memory budget, or about 1.1 GiB (the largest pack a client can build), whichever is larger |
 | Every other route | 2 GiB |
 
 `POST /{repo}/packs/complete` also returns `413` when a pack entry is longer than one chunk can be.
@@ -74,12 +75,18 @@ The message names the entry and the limit.
 
 ### Busy answers (503)
 
-Two limits protect the server from too much work at once.
+Three limits protect the server from too much work at once.
 
 | Limit | Routes | Set with | Default |
 |-------|--------|----------|---------|
 | Pack jobs | `GET` and `POST /{repo}/objects/pack` | `TAKEWHALE_MAX_PACK_JOBS` | CPU count, at least 4 |
 | Upload memory | `PUT` of a chunk, chunk delta, manifest or proxied pack | `TAKEWHALE_UPLOAD_MEMORY_MB` | 2048 MiB, or a quarter of memory if that is less |
+| Browse memory | `GET /{repo}/files/{path}` for a file not stored in chunks | `TAKEWHALE_UPLOAD_MEMORY_MB` (a budget of its own, of the same size) | as above |
+
+A streamed download (packs, batches, files and chunks stored on their own) is
+ended with an error when the client reads nothing for 60 seconds.
+Time the server spends fetching the data does not count.
+A chunk served from a pack, a chunk delta and a manifest have no idle limit.
 
 The upload limit counts each body by its `Content-Length` header.
 A request that cannot get its share within about one second gets `503` with `Retry-After: 1`.

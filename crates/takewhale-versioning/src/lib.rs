@@ -124,8 +124,9 @@ pub use odb::promised::set_process_fetcher;
 pub use odb::{CHUNKED_ZP_MAX_DEPTH, ChunkSource, ObjectDatabase, ObjectFetcher, RepackStats};
 pub use oid::{Oid, StorageKey};
 pub use pack::{
-    DEFAULT_PACK_BYTES, DEFAULT_PACK_CHUNKS, PackHeader, PackIndex, PackKind, PackMetadata,
-    PackObjectEntry, PackReader, PackWriter, pack_bytes_cap, pack_chunks_cap,
+    DEFAULT_PACK_BYTES, DEFAULT_PACK_CHUNKS, MAX_PACK_BYTES, MAX_PACK_CHUNKS, PackHeader,
+    PackIndex, PackKind, PackMetadata, PackObjectEntry, PackReader, PackWriter, pack_bytes_cap,
+    pack_chunks_cap,
 };
 pub use reachability::{next_newer_versions, walk_reachable};
 pub use reflog::{Reflog, ReflogEntry};

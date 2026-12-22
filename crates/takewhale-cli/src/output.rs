@@ -489,9 +489,86 @@ pub fn scrub(text: &str) -> String {
         .collect()
 }
 
+/// A stored remote URL as it may be printed. Unlike [`scrub`], the whole value
+/// is known to be one URL, so no character in it ends it. Userinfo, query and
+/// fragment are dropped; a URL without them is printed as stored.
+pub fn bare_url(url: &str) -> String {
+    let shown = match url::Url::parse(url) {
+        Ok(mut u) if u.has_host() => {
+            if u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+            {
+                url.to_string()
+            } else {
+                // Neither can fail for a URL with a host.
+                let _ = u.set_username("");
+                let _ = u.set_password(None);
+                u.set_query(None);
+                u.set_fragment(None);
+                u.to_string()
+            }
+        }
+        // A local path, `user@host:path` or a broken URL.
+        _ => match url.split_once("://") {
+            // Where a broken URL's secret ends cannot be told: show none of it.
+            Some((scheme, rest)) if rest.contains(['@', '?', '#']) => format!("{scheme}://..."),
+            Some(_) => url.to_string(),
+            None => match url.rsplit_once('@') {
+                // `user:password@host`. `C:\...` is a drive, not a user.
+                Some((userinfo, host))
+                    if userinfo.split_once(':').is_some_and(|(user, rest)| {
+                        !(user.contains(['/', '\\'])
+                            || user.len() == 1 && rest.starts_with(['/', '\\']))
+                    }) =>
+                {
+                    host.to_string()
+                }
+                _ => url.to_string(),
+            },
+        },
+    };
+    shown.chars().filter(|c| !c.is_control()).collect()
+}
+
 #[cfg(test)]
 mod scrub_tests {
-    use super::scrub;
+    use super::{bare_url, scrub};
+
+    #[test]
+    fn bare_url_hides_secrets_that_end_a_url_in_free_text() {
+        for (stored, shown) in [
+            ("https://u:pa)ss@h/r", "https://h/r"),
+            ("https://u:pa'ss@h/r", "https://h/r"),
+            ("https://h/r?token=a)b", "https://h/r"),
+            ("https://u:pa<ss>@h:9/r#frag", "https://h:9/r"),
+            // Not a URL: no part of the password may show.
+            ("https://u:pa/ss@h/r", "https://..."),
+            ("https://u:pa#ss@h/r", "https://..."),
+            ("https://h:x/r?token=a@b", "https://..."),
+            ("u:pa)ss@h:r", "h:r"),
+        ] {
+            assert_eq!(bare_url(stored), shown, "{stored}");
+        }
+    }
+
+    #[test]
+    fn bare_url_keeps_a_clean_value_as_stored() {
+        for stored in [
+            "http://Example.com:80",
+            "https://h/a@b",
+            "file:///srv/repos/a",
+            "git@host:team/repo",
+            "../repos/a@b",
+            r"C:\repos\a#1",
+            r"D:\a@b",
+            r"C:\repo@2",
+            "D:/a@b",
+        ] {
+            assert_eq!(bare_url(stored), stored);
+        }
+    }
 
     #[test]
     fn drops_credentials() {

@@ -427,7 +427,7 @@ impl ProtocolClient {
     /// this function taking its own copy of it.
     pub(crate) async fn upload_pack(&self, pack_data: Vec<u8>) -> Result<()> {
         let url = format!("{}/objects/pack", self.base_url);
-        tracing::debug!("POST {} ({} bytes)", url, pack_data.len());
+        tracing::debug!("POST /objects/pack ({} bytes)", pack_data.len());
 
         // Bytes so the retry closure below clones a refcount bump, not the
         // buffer, matching the B5 pattern in pack_builder.rs.
@@ -459,7 +459,7 @@ impl ProtocolClient {
     /// retries safe here.
     pub(crate) async fn upload_pack_file(&self, pack_path: &Path, byte_len: u64) -> Result<()> {
         let url = format!("{}/objects/pack", self.base_url);
-        tracing::debug!("POST {} ({} bytes, streamed)", url, byte_len);
+        tracing::debug!("POST /objects/pack ({} bytes, streamed)", byte_len);
 
         // idempotent: server writes through odb write-once; the closure re-opens the file per attempt.
         let response = crate::client::send_control(

@@ -154,7 +154,7 @@ impl PullCmd {
         }
 
         if self.verbose() {
-            println!("  Remote URL: {}", remote_url);
+            println!("  Remote URL: {}", output::bare_url(&remote_url));
         }
 
         // Initialize protocol client. Honour [performance] upload_concurrency

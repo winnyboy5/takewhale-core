@@ -552,3 +552,151 @@ fn test_remote_ls_tree_unknown_remote_hints_add() {
             "Add it with: takewhale remote add <name> <url>",
         ));
 }
+
+// ============================================================================
+// Printed URLs carry no credential
+// ============================================================================
+
+// The `)` ends a URL in free text, so only `bare_url` hides this password.
+const SECRET_URL: &str = "http://ci:made-up-pa)ss@127.0.0.1:9/repo?token=made-up-token";
+
+/// Runs `args` and checks that the URL is named without its credentials.
+fn assert_url_scrubbed(dir: &Path, args: &[&str]) {
+    let out = takewhale().args(args).current_dir(dir).output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("127.0.0.1:9/repo"), "{args:?}: {text}");
+    assert!(!text.contains("made-up"), "{args:?}: {text}");
+}
+
+fn repo_with_secret_remote() -> TempDir {
+    let temp_dir = TempDir::new().unwrap();
+    init_repo(temp_dir.path());
+    add_and_commit(temp_dir.path(), "a.txt", "a", "a");
+    takewhale()
+        .args(["remote", "add", "origin", SECRET_URL])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+    temp_dir
+}
+
+#[test]
+fn test_remote_add_hides_url_credentials() {
+    let temp_dir = TempDir::new().unwrap();
+    init_repo(temp_dir.path());
+    assert_url_scrubbed(temp_dir.path(), &["remote", "add", "origin", SECRET_URL]);
+}
+
+#[test]
+fn test_remote_list_hides_url_credentials() {
+    let repo = repo_with_secret_remote();
+    assert_url_scrubbed(repo.path(), &["remote", "list", "-v"]);
+}
+
+#[test]
+fn test_remote_show_hides_url_credentials() {
+    let repo = repo_with_secret_remote();
+    assert_url_scrubbed(repo.path(), &["remote", "show", "origin"]);
+}
+
+#[test]
+fn test_remote_show_hides_url_credentials_in_the_error() {
+    let repo = repo_with_secret_remote();
+    let out = takewhale()
+        .args(["--machine", "remote", "show", "origin"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    // The report's URLs stay raw (the desktop app needs them); its error must not.
+    let error = stdout
+        .split("\"error\":\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or_else(|| panic!("no error in: {stdout}"));
+    assert!(error.contains("127.0.0.1:9/repo"), "{error}");
+    assert!(!error.contains("made-up"), "{error}");
+
+    // Text names the whole chain, scrubbed.
+    takewhale()
+        .args(["remote", "show", "origin"])
+        .current_dir(repo.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("url (http://127.0.0.1:9/repo)"));
+}
+
+#[test]
+fn test_config_list_hides_url_credentials() {
+    let repo = repo_with_secret_remote();
+    takewhale()
+        .args(["remote", "set-url", "--push", "origin", SECRET_URL])
+        .current_dir(repo.path())
+        .assert()
+        .success();
+    assert_url_scrubbed(repo.path(), &["config", "list"]);
+    // Scripts and the desktop app read the stored value.
+    for args in [
+        &["config", "get", "remotes.origin.url"][..],
+        &["--machine", "config", "list"][..],
+    ] {
+        takewhale()
+            .args(args)
+            .current_dir(repo.path())
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(SECRET_URL));
+    }
+}
+
+#[test]
+fn test_config_set_and_endpoint_hide_url_credentials() {
+    let repo = repo_with_secret_remote();
+    // `storage.endpoint` exists only for S3, and `config set` cannot switch backend.
+    let path = repo.path().join(".takewhale/config.toml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    let (head, storage) = config.split_once("[storage]").unwrap();
+    let tail = storage.find("\n[").map_or("", |i| &storage[i..]);
+    let s3 = "[storage]\nbackend = \"s3\"\nbucket = \"made-bucket\"\nregion = \"us-east-1\"\n";
+    std::fs::write(&path, format!("{head}{s3}{tail}")).unwrap();
+    for key in [
+        "remotes.origin.url",
+        "remotes.origin.fetch",
+        "storage.endpoint",
+    ] {
+        assert_url_scrubbed(repo.path(), &["config", "set", key, SECRET_URL]);
+    }
+    assert_url_scrubbed(repo.path(), &["config", "list"]);
+}
+
+#[test]
+fn test_remote_set_url_hides_url_credentials() {
+    let repo = repo_with_secret_remote();
+    assert_url_scrubbed(repo.path(), &["remote", "set-url", "origin", SECRET_URL]);
+    assert_url_scrubbed(
+        repo.path(),
+        &["remote", "set-url", "--push", "origin", SECRET_URL],
+    );
+}
+
+#[test]
+fn test_fetch_verbose_hides_url_credentials() {
+    let repo = repo_with_secret_remote();
+    assert_url_scrubbed(repo.path(), &["fetch", "-v", "origin"]);
+}
+
+#[test]
+fn test_pull_verbose_hides_url_credentials() {
+    let repo = repo_with_secret_remote();
+    assert_url_scrubbed(repo.path(), &["pull", "-v", "origin"]);
+}
+
+#[test]
+fn test_push_verbose_hides_url_credentials() {
+    let repo = repo_with_secret_remote();
+    assert_url_scrubbed(repo.path(), &["push", "-v", "origin"]);
+}

@@ -44,11 +44,11 @@ const MIN_PACK_BYTES: u64 = 1024 * 1024;
 /// Each in-flight pack is held in RAM for upload and multiplied by
 /// `TAKEWHALE_PACK_UPLOAD_CONCURRENCY`, so a single pack above this size makes
 /// even a concurrency of 1 hostile to a typical container memory limit.
-const MAX_PACK_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_PACK_BYTES: u64 = 1024 * 1024 * 1024;
 
 const MIN_PACK_CHUNKS: u32 = 1;
 /// Keeps the pack's embedded chunk index (40 bytes/entry) bounded.
-const MAX_PACK_CHUNKS: u32 = 1_048_576;
+pub const MAX_PACK_CHUNKS: u32 = 1_048_576;
 
 /// ST-4: parse an operator-supplied cap, clamping it into a workable range.
 ///

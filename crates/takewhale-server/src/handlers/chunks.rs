@@ -26,6 +26,11 @@ pub async fn check_chunks_exist(
         &repo,
     )?;
 
+    if !chunk_ids.iter().all(|id| is_hex_str(id)) {
+        tracing::warn!(repo = %repo, "Rejecting check_chunks_exist: a chunk_id is not hex");
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
     tracing::debug!(repo = %repo, chunk_count = chunk_ids.len(), "Checking chunk existence");
 
     // Resolve repository path
@@ -718,6 +723,17 @@ async fn serve_chunk_from_pack(
     let data_offset = loc.offset + 5;
     let data_len = (loc.length as u64) - 5;
     match storage.get_range(&pack_key, data_offset, data_len).await {
+        // Some cloud SDKs return fewer bytes than asked without an error.
+        Ok(data) if data.len() as u64 != data_len => {
+            tracing::warn!(
+                chunk = %chunk_id,
+                pack = %loc.pack_oid,
+                got = data.len(),
+                expected = data_len,
+                "Short read of chunk from pack; trying the loose copy"
+            );
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
         Ok(data) => {
             // D1 (never-speculative reads): `complete_pack` registers
             // a pack before its background content verification has
@@ -879,7 +895,12 @@ pub async fn download_chunk(
             Ok((
                 StatusCode::OK,
                 [("Content-Type", "application/octet-stream")],
-                axum::body::Body::from_stream(logged),
+                // A client that stops reading is cut off.
+                crate::overload::guard_stream(
+                    axum::body::Body::from_stream(logged),
+                    (),
+                    state.load.idle_limit(),
+                ),
             )
                 .into_response())
         }
@@ -969,6 +990,11 @@ pub async fn check_chunk_deltas_exist(
         &repo,
     )?;
 
+    if !chunk_ids.iter().all(|id| is_hex_str(id)) {
+        tracing::warn!(repo = %repo, "Rejecting check_chunk_deltas_exist: a chunk_id is not hex");
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
     tracing::debug!(repo = %repo, chunk_count = chunk_ids.len(), "Checking chunk-delta availability");
 
     let repo_path = state.repos_dir.join(&repo);
@@ -1034,6 +1060,10 @@ pub async fn download_chunk_delta(
         &state.grants,
         &repo,
     )?;
+
+    if !is_hex_str(&chunk_id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
 
     tracing::debug!(repo = %repo, chunk_id = %chunk_id, "Downloading chunk-delta");
 
@@ -1179,6 +1209,18 @@ pub async fn upload_chunk_delta(
                 tracing::error!(repo = %repo, base = %base_hex, error = %e, "Cannot read packed delta base");
                 StatusCode::INTERNAL_SERVER_ERROR
             })?;
+        // Some cloud SDKs return fewer bytes than asked without an error. That
+        // says nothing about what the pack holds, so never evict on it.
+        if compressed.len() as u64 != (loc.length as u64) - 5 {
+            tracing::error!(
+                repo = %repo,
+                base = %base_hex,
+                got = compressed.len(),
+                expected = loc.length - 5,
+                "Short read of packed delta base"
+            );
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
         let compressor = Arc::new(crate::handlers::repo_compressor(&state, &repo_path)?);
         // #114: a base that decodes past the chunk cap cannot be a real chunk.
         let decoded = tokio::task::spawn_blocking(move || {
@@ -1275,6 +1317,10 @@ pub async fn download_manifest(
         &state.grants,
         &repo,
     )?;
+
+    if !is_hex_str(&oid) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
 
     tracing::debug!(repo = %repo, oid = %oid, "Downloading manifest");
 
@@ -1633,7 +1679,13 @@ pub async fn batch_get_pack_chunks(
     });
 
     let stream = ReaderStream::new(reader);
-    let body = axum::body::Body::from_stream(stream);
+    // A client that stops reading is cut off, which drops `reader`; the task
+    // above then fails its next write and gives back its permit and buffers.
+    let body = crate::overload::guard_stream(
+        axum::body::Body::from_stream(stream),
+        (),
+        state.load.idle_limit(),
+    );
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "application/octet-stream")
@@ -1976,6 +2028,42 @@ mod batch_get_tests {
             c.pack_whole_gets.load(std::sync::atomic::Ordering::SeqCst),
             1,
             "a request for the whole pack still reads it in one go"
+        );
+    }
+
+    /// A client that stops reading a batch-get is cut off, so it cannot hold
+    /// the pack bytes and the batch-get permit for good.
+    #[tokio::test(start_paused = true)]
+    async fn an_unread_batch_get_ends_in_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = "test-repo".to_string();
+        let repo_path = tmp.path().join(&repo);
+        tokio::fs::create_dir_all(&repo_path).await.unwrap();
+        let state = Arc::new(AppState::new(tmp.path().to_path_buf()));
+        let storage = get_or_init_storage(&state, &repo_path)
+            .await
+            .expect("storage");
+        let pack_oid = "a".repeat(64);
+        let (chunk_oid, length) =
+            write_pack_entry(&state, &storage, &repo, &pack_oid, 0, b"hello world").await;
+        let entries = vec![BatchGetEntry {
+            chunk_oid,
+            offset: 0,
+            length,
+        }];
+
+        let resp = batch_get_pack_chunks(
+            Path(repo),
+            State(state),
+            None,
+            Json(BatchGetRequest { pack_oid, entries }),
+        )
+        .await
+        .expect("handler ok");
+        tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+        assert!(
+            axum::body::to_bytes(resp.into_body(), 4096).await.is_err(),
+            "the cut must be an error, not a clean end"
         );
     }
 
@@ -2447,6 +2535,25 @@ mod download_chunk_unverified_pack_tests {
             .insert(pack_oid.to_string());
     }
 
+    /// Some cloud SDKs return fewer bytes than asked without an error. From a
+    /// verified pack that must not go out as a complete chunk.
+    #[tokio::test]
+    async fn refuses_a_short_read_from_a_verified_pack() {
+        let repo = "test-repo".to_string();
+        let (_tmp, state, repo_path, storage) = setup(&repo).await;
+        let pack_oid = "d".repeat(64);
+        let chunk_id =
+            write_pack_entry(&state, &storage, &repo, &pack_oid, b"packed bytes", false).await;
+        state.storage_backends.write().await.insert(
+            repo_path,
+            Arc::new(super::upload_chunk_delta_packed_base_tests::ShortRanges(
+                storage,
+            )),
+        );
+        let resp = download_chunk(Path((repo, chunk_id)), State(state), None).await;
+        assert!(resp.is_err(), "a truncated chunk must not be served");
+    }
+
     /// #114: inline verification of an unverified pack refuses an entry that
     /// decodes past the chunk cap, even though it hashes to its id.
     #[tokio::test]
@@ -2662,6 +2769,84 @@ mod download_chunk_streaming_tests {
         );
     }
 
+    /// A client that stops reading a loose chunk is cut off.
+    #[tokio::test(start_paused = true)]
+    async fn an_unread_loose_chunk_ends_in_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = "test-repo".to_string();
+        let repo_path = tmp.path().join(&repo);
+        tokio::fs::create_dir_all(&repo_path).await.unwrap();
+        let state = Arc::new(AppState::new(tmp.path().to_path_buf()));
+        let storage = get_or_init_storage(&state, &repo_path)
+            .await
+            .expect("storage");
+        let chunk_id = "a".repeat(64);
+        storage
+            .put(&format!("chunks/{chunk_id}"), b"loose chunk")
+            .await
+            .expect("put chunk");
+
+        let resp = download_chunk(Path((repo, chunk_id)), State(state), None)
+            .await
+            .expect("download must start");
+        tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+        assert!(axum::body::to_bytes(resp.into_body(), 4096).await.is_err());
+    }
+
+    /// Ids become storage keys.
+    #[tokio::test]
+    async fn read_routes_refuse_ids_that_are_not_hex() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = "test-repo".to_string();
+        tokio::fs::create_dir_all(tmp.path().join(&repo))
+            .await
+            .unwrap();
+        let state = Arc::new(AppState::new(tmp.path().to_path_buf()));
+        let bad = "../x".to_string();
+        let check = check_chunks_exist(
+            Path(repo.clone()),
+            State(Arc::clone(&state)),
+            None,
+            Json(vec![bad.clone()]),
+        )
+        .await
+        .err();
+        let delta_check = check_chunk_deltas_exist(
+            Path(repo.clone()),
+            State(Arc::clone(&state)),
+            None,
+            Json(vec![bad.clone()]),
+        )
+        .await
+        .err();
+        let delta = download_chunk_delta(
+            Path((repo.clone(), bad.clone())),
+            State(Arc::clone(&state)),
+            None,
+        )
+        .await
+        .err();
+        let manifest = download_manifest(Path((repo, bad)), State(state), None)
+            .await
+            .err();
+
+        let refused = Some(StatusCode::BAD_REQUEST);
+        assert_eq!(
+            [
+                ("chunks/check", check),
+                ("chunk-deltas/check", delta_check),
+                ("chunk-deltas", delta),
+                ("manifests", manifest),
+            ],
+            [
+                ("chunks/check", refused),
+                ("chunk-deltas/check", refused),
+                ("chunk-deltas", refused),
+                ("manifests", refused),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn download_chunk_uses_get_streaming_not_get() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2742,10 +2927,57 @@ mod upload_chunk_delta_packed_base_tests {
         status: Result<StatusCode, StatusCode>,
     }
 
+    /// Returns one byte less than asked without an error, as some cloud SDKs allow.
+    #[derive(Debug)]
+    pub(super) struct ShortRanges(pub(super) Arc<dyn StorageBackend>);
+
+    #[async_trait::async_trait]
+    impl StorageBackend for ShortRanges {
+        async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+            self.0.get(key).await
+        }
+        async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+            let mut bytes = self.0.get_range(key, offset, len).await?;
+            bytes.pop();
+            Ok(bytes)
+        }
+        async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+            self.0.put(key, data).await
+        }
+        async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+            self.0.exists(key).await
+        }
+        async fn delete(&self, key: &str) -> anyhow::Result<()> {
+            self.0.delete(key).await
+        }
+        async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+            self.0.list_objects(prefix).await
+        }
+        async fn head(&self, key: &str) -> anyhow::Result<Option<u64>> {
+            self.0.head(key).await
+        }
+    }
+
+    /// A short read says nothing about the bytes in the pack: the upload fails,
+    /// and the healthy entry stays.
+    #[tokio::test]
+    async fn a_short_read_of_a_packed_base_never_evicts_it() {
+        let c = upload_over_packed(true, true).await;
+        assert_eq!(c.status, Err(StatusCode::INTERNAL_SERVER_ERROR));
+        let still_indexed = c
+            .state
+            .pack_index
+            .read()
+            .await
+            .get(&c.repo)
+            .is_some_and(|m| m.contains_key(&c.base_id.to_hex()));
+        assert!(still_indexed, "a short read is not corruption");
+    }
+
     /// The pack entry is filed under the real base's id. It holds the base
     /// itself, or (`packed_is_base == false`) other bytes; the delta is built
     /// against whatever the entry holds.
-    async fn upload_over_packed(packed_is_base: bool) -> Case {
+    async fn upload_over_packed(packed_is_base: bool, short_reads: bool) -> Case {
         let repo = "test-repo".to_string();
         let tmp = tempfile::tempdir().unwrap();
         let repo_path = tmp.path().join(&repo);
@@ -2753,7 +2985,10 @@ mod upload_chunk_delta_packed_base_tests {
         let state = Arc::new(AppState::new(tmp.path().to_path_buf()));
         let storage = get_or_init_storage(&state, &repo_path).await.unwrap();
 
-        let base = b"base chunk bytes, long enough to delta against. ".repeat(64);
+        // Incompressible, so it is stored as it is and a short read still
+        // decodes (to the wrong bytes).
+        let mut base = vec![0u8; 3072];
+        blake3::Hasher::new().finalize_xof().fill(&mut base);
         let wrong = b"other bytes that are NOT the base the id names!! ".repeat(64);
         let target = [base.as_slice(), b" version two tail".as_slice()].concat();
         let (base_id, target_id) = (Oid::hash(&base), Oid::hash(&target));
@@ -2792,6 +3027,13 @@ mod upload_chunk_delta_packed_base_tests {
         .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(DELTA_BASE_HEADER, base_id.to_hex().parse().unwrap());
+        if short_reads {
+            state
+                .storage_backends
+                .write()
+                .await
+                .insert(repo_path.clone(), Arc::new(ShortRanges(storage)));
+        }
 
         let status = upload_chunk_delta(
             Path((repo.clone(), target_id.to_hex())),
@@ -2870,7 +3112,7 @@ mod upload_chunk_delta_packed_base_tests {
 
     #[tokio::test]
     async fn a_delta_whose_base_is_in_a_cloud_pack_is_stored() {
-        let c = upload_over_packed(true).await;
+        let c = upload_over_packed(true, false).await;
         assert_eq!(
             c.status,
             Ok(StatusCode::CREATED),
@@ -2885,7 +3127,7 @@ mod upload_chunk_delta_packed_base_tests {
 
     #[tokio::test]
     async fn a_packed_base_that_does_not_match_its_id_is_refused_and_evicted() {
-        let c = upload_over_packed(false).await;
+        let c = upload_over_packed(false, false).await;
         assert_eq!(
             c.status,
             Err(StatusCode::INTERNAL_SERVER_ERROR),

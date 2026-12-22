@@ -148,6 +148,14 @@ pub const MAX_CHUNK_BODY: usize = handlers::MAX_PACK_ENTRY_BYTES as usize;
 /// #184: a manifest lists a file's chunks (about 100 bytes each); 256 MiB
 /// covers files of several terabytes.
 pub const MAX_MANIFEST_BODY: usize = 256 * 1024 * 1024;
+/// The largest pack a client can build: its writer seals a pack once the byte
+/// cap is reached, so the entries are at most the highest cap
+/// (`TAKEWHALE_PACK_BYTES`) plus one more entry, followed by 44 index bytes per
+/// chunk and 57 bytes of header, count and trailer.
+const LARGEST_PACK_BYTES: u64 = takewhale_versioning::MAX_PACK_BYTES
+    + handlers::MAX_PACK_ENTRY_BYTES as u64
+    + 44 * takewhale_versioning::MAX_PACK_CHUNKS as u64
+    + 57;
 
 /// I3: 1 MiB request body cap for endpoints that only ever carry small JSON
 /// payloads (ref updates, lock records) — as opposed to the 2 GiB default
@@ -433,6 +441,10 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
     // #183: route layers that answer 503 + Retry-After past the load limits.
     let pack_gate = || middleware::from_fn_with_state(Arc::clone(&state), overload::pack_gate);
     let upload_gate = || middleware::from_fn_with_state(Arc::clone(&state), overload::upload_gate);
+    // A pack over the upload budget still gets in (it runs alone), so a small
+    // host accepts every pack a client can build, and nothing larger.
+    let pack_body = state.load.upload_budget_bytes().max(LARGEST_PACK_BYTES);
+    let pack_body = usize::try_from(pack_body).unwrap_or(usize::MAX);
     // Create Git protocol routes
     let mut git_router = Router::new()
         .route("/{repo}/info/refs", get(handlers::get_refs))
@@ -523,7 +535,9 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
         )
         .route(
             "/{repo}/packs/{pack_id}",
-            put(handlers::upload_pack_proxy).layer(upload_gate()),
+            put(handlers::upload_pack_proxy)
+                .layer(DefaultBodyLimit::max(pack_body))
+                .layer(upload_gate()),
         )
         .route("/{repo}/chunks/locate", post(handlers::locate_chunks))
         // DC-7/D4 key escrow. Both 404 when `[encryption]` is off, so a server
@@ -799,5 +813,50 @@ mod routed_counter_tests {
             read_before,
             "a silent connection must NOT count as read-from"
         );
+    }
+}
+
+#[cfg(test)]
+mod pack_body_limit_tests {
+    use super::*;
+    use axum::body::{Body, Bytes};
+    use axum::http::{Request as HttpRequest, StatusCode};
+    use tower::ServiceExt;
+
+    static MEBIBYTE: [u8; 1 << 20] = [0; 1 << 20];
+
+    async fn put_pack(mib: usize) -> StatusCode {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("r")).unwrap();
+        let mut state = AppState::new(tmp.path().to_path_buf());
+        state.load = std::sync::Arc::new(overload::LoadLimits::new(
+            1,
+            8,
+            std::time::Duration::from_millis(50),
+        ));
+        // The same bytes over and over: nothing this large is ever allocated
+        // for a body that is refused.
+        let pieces = std::iter::repeat_n(Bytes::from_static(&MEBIBYTE), mib);
+        let body = Body::from_stream(futures::stream::iter(pieces.map(Ok::<_, std::io::Error>)));
+        build_router(std::sync::Arc::new(state), None)
+            .oneshot(
+                HttpRequest::builder()
+                    .method("PUT")
+                    .uri(format!("/r/packs/{}", "a".repeat(64)))
+                    .body(body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    /// A pack over the memory budget still gets in (a small host must accept
+    /// every legitimate pack), and one larger than any pack a client can build
+    /// does not.
+    #[tokio::test]
+    async fn pack_uploads_are_capped_at_the_largest_pack_a_client_builds() {
+        assert_eq!(put_pack(16).await, StatusCode::OK);
+        assert_eq!(put_pack(1200).await, StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

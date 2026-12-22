@@ -128,6 +128,7 @@ Any other `tls_min_version` value fails to load. Client certificates (mTLS) are 
 | `/auth/*`, ref updates, locks | 1 MiB |
 | Upload of one chunk or chunk delta | 64 MiB plus 64 KiB and a 5-byte header |
 | Upload of one manifest | 256 MiB |
+| Upload of one pack through the server | The upload memory budget, or about 1.1 GiB (the largest pack a client can build), whichever is larger |
 
 ### Busy limits
 
@@ -136,9 +137,13 @@ Some work costs a lot of memory or CPU. The server limits how much runs at once.
 | Setting | What it limits | Default |
 |---------|----------------|---------|
 | `TAKEWHALE_MAX_PACK_JOBS` | Pack downloads and uploads that walk history, at the same time | Number of CPUs, at least 4 |
-| `TAKEWHALE_UPLOAD_MEMORY_MB` | Memory for upload bodies in flight | 2048, or a quarter of the machine's memory if less |
+| `TAKEWHALE_UPLOAD_MEMORY_MB` | Memory for upload bodies in flight. Whole-file browse downloads have a second budget of the same size. | 2048, or a quarter of the machine's memory if less |
 
-When a request cannot get its share after a short wait, the server answers `503` with `Retry-After: 1`. The client waits and tries again, within `TAKEWHALE_RETRY_BUDGET_SECS`. A streamed download keeps its share for at most 10 minutes.
+When a request cannot get its share after a short wait, the server answers `503` with `Retry-After: 1`. The client waits and tries again, within `TAKEWHALE_RETRY_BUDGET_SECS`. A streamed download keeps its share until it has been sent.
+
+When a client reads nothing for 60 seconds, the server ends the download with an error and frees what it held. Time the server spends fetching the data does not count. This covers the streamed downloads (packs, batches and files) and chunks that are stored on their own. A chunk served from a pack, a chunk delta and a manifest are sent as one fixed body, with no idle limit.
+
+A browse download (`/files/`) of a file that is not stored in chunks reads the whole file into memory. The server reads at most 8 such files at once and counts each against the browse budget until it is sent. A file larger than the budget takes all of it.
 
 ### Rate limits
 

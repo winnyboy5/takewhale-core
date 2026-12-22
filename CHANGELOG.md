@@ -221,6 +221,30 @@ server bugs with cloud packs and adds size and load limits on the server.
 - **Flaky test (#118).** The pack-verify test waits on a 10-second wall clock.
 - Repack, gc and ODB fixes for packed old versions, stale staging leftovers and
   chunk-delta files written in the wrong order.
+- **Credentials in remote URLs stay off screen.** The text output of `remote`,
+  `config list` and `config set` no longer shows the user name, password or
+  query string of a URL. `config get` and `--machine` output still give the stored value.
+- **A short cloud read no longer drops a healthy pack entry.** The server
+  answers with an error and keeps the entry.
+- **A changed `?token=` in a remote URL is not a different server** for the
+  partial clone push check.
+- **Stalled downloads are cut off.** When a client reads nothing for 60 seconds,
+  the server ends the transfer with an error and frees what it held. Time the
+  server spends fetching the data does not count. Before, a pack download kept
+  its slot for 10 minutes and went on using resources after that.
+- **Whole-file browse downloads count their memory.** They have their own budget,
+  the same size as `TAKEWHALE_UPLOAD_MEMORY_MB`, and answer 503 when no room
+  comes free within about a second.
+  Slow downloads of big files no longer use up all the read turns.
+- **A short cloud read is no longer served as a whole chunk**, and ids that are
+  not hex are refused on the chunk, chunk-delta and manifest routes.
+- **Proxied pack uploads have their own size limit:** the upload memory budget,
+  or about 1.1 GiB (the largest pack a client can build), whichever is larger.
+  Before, it was 2 GiB.
+- **Pack registration refuses ids that are not hex.**
+- **A bad AWS region is refused.** Without an `endpoint`, the region may hold only
+  lowercase letters, digits and `-`, because it becomes part of the host name.
+- **`endpoint = ""` means AWS S3** for the server too, as it did for the CLI.
 
 ## [v0.8.0-rc.1] - 2026-12-01
 

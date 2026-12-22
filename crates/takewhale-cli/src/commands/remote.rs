@@ -642,7 +642,7 @@ impl RemoteCmd {
                 "{} Added remote '{}' → {}",
                 style("✓").green(),
                 style(name).yellow(),
-                style(url).cyan()
+                style(output::bare_url(url)).cyan()
             );
         }
 
@@ -726,16 +726,22 @@ impl RemoteCmd {
 
                     // Show fetch URL
                     if let Some(fetch_url) = &remote.fetch {
-                        println!("  Fetch URL: {}", style(fetch_url).cyan());
+                        println!("  Fetch URL: {}", style(output::bare_url(fetch_url)).cyan());
                     } else {
-                        println!("  Fetch URL: {}", style(&remote.url).cyan());
+                        println!(
+                            "  Fetch URL: {}",
+                            style(output::bare_url(&remote.url)).cyan()
+                        );
                     }
 
                     // Show push URL
                     if let Some(push_url) = &remote.push {
-                        println!("  Push URL:  {}", style(push_url).cyan());
+                        println!("  Push URL:  {}", style(output::bare_url(push_url)).cyan());
                     } else {
-                        println!("  Push URL:  {}", style(&remote.url).cyan());
+                        println!(
+                            "  Push URL:  {}",
+                            style(output::bare_url(&remote.url)).cyan()
+                        );
                     }
                 } else {
                     println!("{}", name);
@@ -823,7 +829,7 @@ impl RemoteCmd {
                         .collect();
                 }
                 Err(e) => {
-                    report.error = Some(format!("{e:#}"));
+                    report.error = Some(takewhale_cli::friendly::scrubbed_chain(&e));
                     let dir = repo_root.join(".takewhale/refs/remotes").join(name);
                     // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- local CLI arg (remote name)
                     if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -842,10 +848,10 @@ impl RemoteCmd {
         println!("{}", style(format!("* remote {}", name)).yellow().bold());
 
         let fetch_url = remote.fetch.as_ref().unwrap_or(&remote.url);
-        println!("  Fetch URL: {}", style(fetch_url).cyan());
+        println!("  Fetch URL: {}", style(output::bare_url(fetch_url)).cyan());
 
         let push_url = remote.push.as_ref().unwrap_or(&remote.url);
-        println!("  Push URL:  {}", style(push_url).cyan());
+        println!("  Push URL:  {}", style(output::bare_url(push_url)).cyan());
 
         // Try to fetch remote refs to show HEAD and branches
         let remote_url = remote.url.clone();
@@ -879,7 +885,7 @@ impl RemoteCmd {
                 println!(
                     "    {} {}",
                     style("(could not fetch:").dim(),
-                    style(e.to_string()).dim()
+                    style(takewhale_cli::friendly::scrubbed_chain(&e)).dim()
                 );
 
                 // Try to show locally cached remote tracking branches
@@ -1049,7 +1055,7 @@ impl RemoteCmd {
                     "{} Changed push URL for '{}' → {}",
                     style("✓").green(),
                     style(name).yellow(),
-                    style(url).cyan()
+                    style(output::bare_url(url)).cyan()
                 );
             }
         } else {
@@ -1065,7 +1071,7 @@ impl RemoteCmd {
                     "{} Changed fetch URL for '{}' → {}",
                     style("✓").green(),
                     style(name).yellow(),
-                    style(url).cyan()
+                    style(output::bare_url(url)).cyan()
                 );
             }
         }

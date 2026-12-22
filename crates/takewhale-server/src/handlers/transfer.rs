@@ -368,8 +368,9 @@ pub struct CompleteUploadResponse {
 ///
 /// Returns `Ok(bytes_read)` when the chunk is present and valid. Returns
 /// `Err(pack_loc)` when the chunk is missing everywhere or its content does
-/// not match its id — `pack_loc` is `Some` only when the chunk was found (but
-/// invalid) inside a pack, which callers need to evict the right manifest.
+/// not match its id — `pack_loc` is `Some` only when its pack entry is bad (the
+/// bytes arrived in full and do not match, or the pack is gone), which callers
+/// need to evict it from the right manifest.
 async fn read_and_verify_chunk(
     storage: &Arc<dyn StorageBackend>,
     state: &Arc<AppState>,
@@ -393,8 +394,18 @@ async fn read_and_verify_chunk(
                     let data_offset = l.offset + 5;
                     let data_len = (l.length as u64) - 5;
                     match storage.get_range(&pack_key, data_offset, data_len).await {
-                        Ok(data) => (Some(data), loc),
-                        Err(_) => (None, loc),
+                        Ok(data) if data.len() as u64 == data_len => (Some(data), loc),
+                        // A read error or a short read may pass, and says
+                        // nothing about the pack's bytes. Only a pack that is
+                        // gone, or ends before the entry does, is evicted, so
+                        // `push --repair` can upload the chunk again.
+                        _ => match storage.head(&pack_key).await {
+                            // S3 and GCS also say "gone" for a missing bucket
+                            // (any 404).
+                            Ok(None) => (None, loc),
+                            Ok(Some(n)) if n < l.offset + u64::from(l.length) => (None, loc),
+                            _ => (None, None),
+                        },
                     }
                 }
                 _ => (None, loc),
@@ -1940,6 +1951,199 @@ mod tests {
         let idx = state.pack_index.read().await;
         let repo_idx = idx.get(&repo).unwrap();
         assert!(chunks.iter().all(|c| repo_idx.contains_key(c)));
+    }
+
+    /// Every ranged read fails, as in a passing cloud outage.
+    #[derive(Debug)]
+    struct FailingRanges(Arc<dyn StorageBackend>);
+
+    #[async_trait::async_trait]
+    impl StorageBackend for FailingRanges {
+        async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+            self.0.get(key).await
+        }
+        async fn get_range(&self, _key: &str, _off: u64, _len: u64) -> anyhow::Result<Vec<u8>> {
+            anyhow::bail!("503 slow down")
+        }
+        async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+            self.0.put(key, data).await
+        }
+        async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+            self.0.exists(key).await
+        }
+        async fn delete(&self, key: &str) -> anyhow::Result<()> {
+            self.0.delete(key).await
+        }
+        async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+            self.0.list_objects(prefix).await
+        }
+        async fn head(&self, key: &str) -> anyhow::Result<Option<u64>> {
+            self.0.head(key).await
+        }
+    }
+
+    /// A read error on a pack that is there must not evict; a pack that is gone
+    /// is evicted, so `push --repair` can upload its chunks again.
+    #[tokio::test]
+    async fn verify_chunks_evicts_only_a_missing_pack_on_a_read_error() {
+        let _guard = EVICT_ENV_LOCK.lock().await;
+        takewhale_test_utils::remove_var("TAKEWHALE_REPAIR_EVICT_PACK_ENTRIES");
+        let (_tmp, repo, repo_path, storage, state) = cloud_pack_repo().await;
+        let (_blob, chunks) = write_cloud_packed_blob(
+            &state,
+            storage.as_ref(),
+            &repo,
+            &repo_path,
+            "ab12cd34ef",
+            None,
+        )
+        .await;
+        let verify = || async {
+            let Json(resp) = verify_chunk_integrity(
+                Path(repo.clone()),
+                State(Arc::clone(&state)),
+                None,
+                Json(VerifyIntegrityRequest {
+                    chunk_ids: chunks.clone(),
+                    evict_invalid: true,
+                }),
+            )
+            .await
+            .unwrap();
+            resp
+        };
+
+        state.storage_backends.write().await.insert(
+            repo_path.clone(),
+            Arc::new(FailingRanges(Arc::clone(&storage))),
+        );
+        let resp = verify().await;
+        assert_eq!(resp.invalid.len(), chunks.len());
+        assert!(
+            resp.evicted.is_empty(),
+            "a read error is not corruption: {:?}",
+            resp.evicted
+        );
+
+        storage.delete("packs/ab12cd34ef").await.unwrap();
+        assert_eq!(verify().await.evicted.len(), chunks.len());
+    }
+
+    /// The per-chunk verify route evicts too, so a short read must not count
+    /// there either.
+    #[tokio::test]
+    async fn verify_chunks_never_evicts_on_a_short_read() {
+        let _guard = EVICT_ENV_LOCK.lock().await;
+        takewhale_test_utils::remove_var("TAKEWHALE_REPAIR_EVICT_PACK_ENTRIES");
+        let (_tmp, repo, repo_path, storage, state) = cloud_pack_repo().await;
+        let (_blob, chunks) = write_cloud_packed_blob(
+            &state,
+            storage.as_ref(),
+            &repo,
+            &repo_path,
+            "ab12cd34ef",
+            None,
+        )
+        .await;
+        state
+            .storage_backends
+            .write()
+            .await
+            .insert(repo_path.clone(), Arc::new(ShortRanges(storage)));
+
+        let Json(resp) = verify_chunk_integrity(
+            Path(repo.clone()),
+            State(Arc::clone(&state)),
+            None,
+            Json(VerifyIntegrityRequest {
+                chunk_ids: chunks.clone(),
+                evict_invalid: true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.invalid.len(), chunks.len());
+        assert!(
+            resp.evicted.is_empty(),
+            "a short read is not corruption: {:?}",
+            resp.evicted
+        );
+    }
+
+    /// A ranged read past the end returns what there is, as cloud stores do.
+    #[derive(Debug)]
+    struct ClampedRanges(Arc<dyn StorageBackend>);
+
+    #[async_trait::async_trait]
+    impl StorageBackend for ClampedRanges {
+        async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+            self.0.get(key).await
+        }
+        async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+            let bytes = self.0.get(key).await?;
+            let start = (offset as usize).min(bytes.len());
+            let end = (start + len as usize).min(bytes.len());
+            Ok(bytes[start..end].to_vec())
+        }
+        async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+            self.0.put(key, data).await
+        }
+        async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+            self.0.exists(key).await
+        }
+        async fn delete(&self, key: &str) -> anyhow::Result<()> {
+            self.0.delete(key).await
+        }
+        async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+            self.0.list_objects(prefix).await
+        }
+        async fn head(&self, key: &str) -> anyhow::Result<Option<u64>> {
+            self.0.head(key).await
+        }
+    }
+
+    /// A pack that really ends before the entry does is bad, whether the
+    /// backend answers the read with an error or with fewer bytes.
+    #[tokio::test]
+    async fn verify_chunks_evicts_an_entry_past_the_end_of_its_pack() {
+        let _guard = EVICT_ENV_LOCK.lock().await;
+        takewhale_test_utils::remove_var("TAKEWHALE_REPAIR_EVICT_PACK_ENTRIES");
+        for clamped in [false, true] {
+            let (_tmp, repo, repo_path, storage, state) = cloud_pack_repo().await;
+            let (_blob, chunks) = write_cloud_packed_blob(
+                &state,
+                storage.as_ref(),
+                &repo,
+                &repo_path,
+                "ab12cd34ef",
+                None,
+            )
+            .await;
+            let mut pack = storage.get("packs/ab12cd34ef").await.unwrap();
+            pack.pop();
+            storage.delete("packs/ab12cd34ef").await.unwrap();
+            storage.put("packs/ab12cd34ef", &pack).await.unwrap();
+            if clamped {
+                state
+                    .storage_backends
+                    .write()
+                    .await
+                    .insert(repo_path.clone(), Arc::new(ClampedRanges(storage)));
+            }
+
+            let Json(resp) = verify_chunk_integrity(
+                Path(repo.clone()),
+                State(Arc::clone(&state)),
+                None,
+                Json(VerifyIntegrityRequest {
+                    chunk_ids: chunks.clone(),
+                    evict_invalid: true,
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.evicted, vec![chunks[1].clone()], "clamped={clamped}");
+        }
     }
 
     /// #112 review: eviction names the pack it found corrupt. If the chunk has
