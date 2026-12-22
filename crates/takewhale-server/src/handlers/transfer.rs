@@ -470,13 +470,7 @@ pub async fn complete_chunk_uploads(
     let storage = get_or_init_storage(&state, &repo_path).await?;
 
     // Lazy-load pack index from JSONL if not yet warm (mirrors locate_chunks).
-    {
-        let idx = state.pack_index.read().await;
-        if !idx.contains_key(&repo) {
-            drop(idx);
-            load_jsonl_index(&state, &repo, &repo_path).await?;
-        }
-    }
+    ensure_pack_index(&state, &repo, &repo_path).await?;
 
     let in_pack_set: std::collections::HashSet<String> = {
         let idx = state.pack_index.read().await;
@@ -605,13 +599,7 @@ pub async fn verify_chunk_integrity(
     // Lazy-load pack index from JSONL if not yet warm (mirrors locate_chunks).
     // Without this, a verify on a freshly restarted server sees an empty index,
     // misses packed chunks, and never evicts poisoned entries (CHK20).
-    {
-        let idx = state.pack_index.read().await;
-        if !idx.contains_key(&repo) {
-            drop(idx);
-            crate::handlers::load_jsonl_index(&state, &repo, &repo_path).await?;
-        }
-    }
+    ensure_pack_index(&state, &repo, &repo_path).await?;
 
     // Each result is (chunk_id, pack_loc) where pack_loc is Some(..) when the
     // chunk was (attempted to be) served from a cloud pack rather than a loose
@@ -1324,9 +1312,7 @@ pub async fn verify_object_integrity(
     // #112: a default push leaves a large file's chunks only inside cloud
     // packs, which the ODB cannot see. The pack index is lazy, so load it once
     // before any blob asks for a packed chunk.
-    if !state.pack_index.read().await.contains_key(&repo) {
-        crate::handlers::load_jsonl_index(&state, &repo, &repo_path).await?;
-    }
+    ensure_pack_index(&state, &repo, &repo_path).await?;
     let storage = get_or_init_storage(&state, &repo_path).await?;
     let compressor = std::sync::Arc::new(crate::handlers::repo_compressor(&state, &repo_path)?);
 

@@ -13,7 +13,7 @@
 takewhale pull [OPTIONS] [REMOTE] [BRANCH]
 ```
 
-- `REMOTE` is the remote name. The default is `origin`.
+- `REMOTE` is the remote name or URL. The default is `origin`.
 - `BRANCH` is the branch to pull. The default is the branch you are on.
 
 ## How a pull works

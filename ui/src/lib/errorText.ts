@@ -40,7 +40,7 @@ const TABLE: Record<string, Entry> = {
   input_required: { text: 'This step needs an answer the app cannot ask for. Run it from the command line instead.', retry: false },
   wrong_passphrase: { text: 'That passphrase did not unlock the repository. Check it and try again.', retry: false, own: true },
   would_conflict: { text: 'This copy clashes with changes already on that branch, so nothing was changed. Switch to that branch and copy there to choose what to keep.', retry: false },
-  author_missing: { text: 'Add your name and email before saving. Every version records who saved it, and that cannot be changed later.', retry: false },
+  author_missing: { text: 'Add your name and email first. Versions, tags and locks record who made them. A saved version or tag keeps that name for good.', retry: false },
   remote_missing: { text: 'This repository has no remote to send to yet. Add a remote first.', retry: false },
   gc_running: { text: 'A clean-up is already running on this repository. Wait for it to finish, then try again.', retry: true },
   no_upstream: { text: 'This branch is not on the remote yet. Publish it to share it.', retry: false, own: true },

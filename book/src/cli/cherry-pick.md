@@ -61,7 +61,7 @@ takewhale cherry-pick a1b2c3d
 ```text
 → Starting cherry-pick on branch at <id>
 → Applying commit <id>
-✓ Created commit <id>
+✅ Created commit <id>
 ✓ Successfully cherry-picked 1 commit(s)
 ```
 

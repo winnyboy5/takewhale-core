@@ -279,6 +279,10 @@ fn emit_remotes(config: &Config) -> Result<()> {
 pub struct RemoteCmd {
     #[command(subcommand)]
     pub command: RemoteSubcommand,
+
+    /// The global `--quiet`.
+    #[arg(from_global)]
+    quiet: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -712,7 +716,9 @@ impl RemoteCmd {
 
         if config.remotes.is_empty() {
             // #215: shown with or without -v, with the next step.
-            output::info("No remotes. Add one: takewhale remote add <name> <url>");
+            if !self.quiet {
+                output::info("No remotes. Add one: takewhale remote add <name> <url>");
+            }
             return Ok(());
         }
 

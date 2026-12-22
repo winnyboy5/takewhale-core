@@ -39,6 +39,23 @@ The first four areas show two buttons at the top:
 - **Get latest** brings in your team's new versions. It runs `pull`.
 - **Send** shares your saved versions. It runs `push`. On a branch that is not on the server yet, it reads **Publish branch**.
 
+With no remote yet, the top bar shows **No remote** and **Publish…**.
+
+### Keyboard shortcuts
+
+| Keys | What it does |
+|---|---|
+| Ctrl + 1, 2, 3, 4 | Open Files, History, Branches or Team |
+| Ctrl + , | Open Settings |
+| Alt + 1 to 9 | Open a section of the current page |
+| Ctrl + Enter | Save a version, from the Changes message box |
+| Ctrl + F | Find a file, on All files |
+| Ctrl + O | Open a repository, on the Welcome screen |
+
+Ctrl + 1 to 4, Ctrl + , and Alt + 1 to 9 work only while a repository is open.
+Point at a sidebar link, or move to it with Tab, to see its shortcut.
+**Settings**, **General** lists them all under **Keyboard shortcuts**.
+
 ## Open or create a repository
 
 The **Welcome** screen opens first. It has:
@@ -77,6 +94,11 @@ The **Save a version** box shows how many changes are included, a message box, a
 **Save version** stays off until at least one change is included and the message is not empty.
 
 > **Tip:** Nothing is lost when a change is not included. It just stays out of this version.
+
+The message that confirms a save has an **Undo** button. It removes that version, and its changes are included again.
+There is no **Undo** for the first version, or when the version was sent straight away.
+It goes away when you save again, switch branch, send or open another repository.
+If the repository has changed since, or the version may already have been sent, **Undo** changes nothing and tells you so.
 
 More ways to work with changes:
 
@@ -132,7 +154,10 @@ Deleting a tag removes only the name.
 
 **Branches** lists your branches and how far each is ahead of or behind the server.
 You can make a **New branch**, **Switch to** it, **Rename** it, **Protect branch**, or **Delete branch**.
-**Get branches from server** shows branches that are only on the server.
+**Get branches from remote** shows branches that are only on the server.
+
+After you switch branch, the success message has an **Undo** button that switches back.
+There is none after a forced switch, or when you were not on a branch or were on a branch with no versions.
 
 ### Merge
 
@@ -252,7 +277,7 @@ Managing people and repositories needs the admin role on that server.
 
 | Section | What it holds |
 |---|---|
-| **General** | Theme, row density, **Your name on saved versions**, **Command line**, **Local servers**, **Keep only some files on disk**, and **All settings** |
+| **General** | Theme, row density, **Keyboard shortcuts**, **Your name on saved versions**, **Command line**, **Local servers**, **Keep only some files on disk**, and **All settings** |
 | **Storage** | How much space your versions use, and how much is saved |
 | **Maintenance** | **Clean up storage**, **Check integrity** and **Verify repository** |
 | **Security** | Sign in to a server, and encryption for this repository |
@@ -261,6 +286,8 @@ Managing people and repositories needs the admin role on that server.
 Notes on each section:
 
 - **General**: the name and email you save here are for this repository. A user-wide name, from `~/.takewhaleconfig`, is shown below them. The repository's own name wins.
+- **General**: **Row density** is **Comfortable** unless you change it. Comfortable uses 15 px body text and 14 px small text. **Compact** uses 14 px and 13 px.
+- **General**: under **All settings**, tick **Show config keys** to see the key and environment variable behind each setting.
 - **General**: **Add takewhale to PATH**, under **Command line**, lets terminals find `takewhale`.
 - **Storage**: sizes use decimal units (GB, MB). The command line shows GiB and MiB.
 - **Maintenance**: **Clean up now…** removes data no version needs, and asks first. Removed data cannot be recovered.
@@ -286,6 +313,8 @@ The passphrase goes to `takewhale` on standard input only. It is never on a comm
 ## Watch long actions
 
 Clone, fetch, pull, push, including files and switching branches show in the **Activity** drawer. You can keep working meanwhile.
+To open the drawer, choose **Activity** at the bottom of the sidebar. A number on it shows how many jobs are running.
+After a sync, the label shows when you last synced. A failed job in the drawer may have a **Retry** button.
 The top bar shows bytes, speed and time left for push, pull and fetch.
 
 - **Cancel** works for clone, fetch, pull, push and single-file downloads. Run the action again to continue.
@@ -301,7 +330,9 @@ A failed action shows a message that says what to do. Some messages have a butto
 |---|---|---|
 | **Set name and email** | Your name and email are not set | Saves them user-wide and tries again |
 | **Publish branch** | The branch is not on the server yet | Sends the branch and links it to the server |
-| **Add remote** | The repository has no server yet | Opens Sync |
+| **Add remote** | The repository has no remote yet | Opens Sync |
+| **Change port…** | The server's port is already in use | Asks for another port |
+| **Retry** | The action can be run again | Runs it again |
 
 If the app cannot find its bundled `takewhale` program, it says so on the first action (`cli_not_found`).
 To see full output, run the same step in a terminal. The app also writes a log file.

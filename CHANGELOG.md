@@ -260,6 +260,14 @@ server bugs with cloud packs and adds size and load limits on the server.
   object.
 - **`fetch` and `pull` update the list of branches that are not downloaded once,
   under a lock.** `fetch --prune` removes a pruned branch from it.
+- **`reset --hard` says when its undo command cannot bring back the edits** it
+  discarded.
+- **A missing author identity on `lock` and `tag`** no longer talks about commit
+  authorship.
+- **`--quiet` hides the empty-list hint** of `remote list`, `lock list`,
+  `tag list`, `stash list` and `reflog show --all`.
+- **`status`, `diff`, `stash show`, `tag show` and `branch show` print short
+  commit ids** (the full id with `-v`).
 
 ## [v0.8.0-rc.1] - 2026-12-01
 

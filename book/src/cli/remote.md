@@ -53,7 +53,7 @@ url = "http://localhost:3000/my-project"
 |---|---|
 | `add` | Save a new remote name and address. |
 | `remove` | Delete a remote from the config. |
-| `list` | List remote names. With `-v`, also the fetch and push URLs. With none, it says how to add one. |
+| `list` | List remote names. With `-v`, also the fetch and push URLs. With none, it says how to add one; with `--quiet` it prints nothing. |
 | `rename` | Give a remote a new name. |
 | `set-url` | Change a remote's address. |
 | `show` | Show a remote's URLs, its default branch, its branches and the branches you track. |
@@ -151,6 +151,8 @@ takewhale remote add upstream http://localhost:3000/upstream --fetch
 ```bash
 takewhale remote list -v
 ```
+
+The text output does not show a password or token inside an address. `--machine` output and the desktop app show the address as saved.
 
 ### Change the address
 

@@ -625,6 +625,27 @@ fn the_printed_undo_command_brings_head_back() {
     assert_eq!(fs::read_to_string(t.path().join("a.txt")).unwrap(), "two\n");
 }
 
+/// The undo line brings the commit back, not the edits `--hard` threw away.
+#[test]
+fn reset_hard_says_so_only_when_the_undo_cannot_bring_edits_back() {
+    const NOTE: &str = "unsaved edits are not brought back";
+    for dirty in [true, false] {
+        let t = TempDir::new().unwrap();
+        two_commits(t.path());
+        if dirty {
+            fs::write(t.path().join("a.txt"), "my edit\n").unwrap();
+        }
+        let out = takewhale()
+            .args(["reset", "--hard", "--yes", "HEAD~1"])
+            .current_dir(t.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("undo: "), "{text}");
+        assert_eq!(text.contains(NOTE), dirty, "{text}");
+    }
+}
+
 #[test]
 fn quiet_reset_and_a_reset_to_head_print_no_undo_line() {
     let t = TempDir::new().unwrap();

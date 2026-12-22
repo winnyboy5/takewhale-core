@@ -193,13 +193,13 @@ export const useBisectStore = defineStore('bisect', () => {
   const active = computed(() => !!report.value && ['waiting_for_good', 'testing', 'complete'].includes(report.value.status))
   const summary = (r: BisectReport) => BISECT_SUMMARY[r.status] ?? r.status
 
-  async function exec(label: string, fn: Parameters<typeof run<BisectReport>>[1]) {
-    const r = await run(label, fn, summary)
+  async function exec(label: string, fn: Parameters<typeof run<BisectReport>>[1], noRetry = false) {
+    const r = await run(label, fn, summary, undefined, noRetry)
     if (r) report.value = r.value
     return !!r
   }
 
-  const start = (bad: string, good: string | null, restart = false) => exec('Start bisect', (root, p) => api.bisectStart(root, bad, good, p, restart))
+  const start = (bad: string, good: string | null, restart = false) => exec('Start bisect', (root, p) => api.bisectStart(root, bad, good, p, restart), restart)
   /** `commit` marks that version instead of the one being tested. */
   const mark = (verdict: 'good' | 'bad' | 'skip', commit: string | null = null) => exec(`Mark ${verdict}`, (root, p) => api.bisectMark(root, verdict, commit, p))
   /** `commit` moves the branch there instead of back to where the bisect began. */
@@ -272,9 +272,9 @@ export const useReflogStore = defineStore('reflog', () => {
   // Cleaning up undo history cannot itself be undone: the view asks first.
   const action = useAction(refresh)
   /** Forget where `ref` has been. */
-  const forget = (ref: string) => action.run(`Clear undo history of ${ref}`, (root) => api.reflogDelete(root, ref), () => 'Undo history cleared')
+  const forget = (ref: string) => action.run(`Clear undo history of ${ref}`, (root) => api.reflogDelete(root, ref), () => 'Undo history cleared', undefined, true)
   /** Keep the newest `keep` entries of `ref` (null = every ref). */
   const trim = (ref: string | null, keep: number) =>
-    action.run(`Trim undo history${ref ? ` of ${ref}` : ''}`, (root) => api.reflogExpire(root, ref, keep), (r) => `Removed ${r.expired} ${r.expired === 1 ? 'entry' : 'entries'}`)
+    action.run(`Trim undo history${ref ? ` of ${ref}` : ''}`, (root) => api.reflogExpire(root, ref, keep), (r) => `Removed ${r.expired} ${r.expired === 1 ? 'entry' : 'entries'}`, undefined, true)
   return { reference, entries, groups, loaded, loading, error, refresh, forget, trim, busy: action.busy, actionError: action.error }
 })

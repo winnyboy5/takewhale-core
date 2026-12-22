@@ -10,6 +10,7 @@ import { includeAction, mergeChanges, ProgressJoin, tickOf } from '@/lib/staging
 import { useHistoryStore } from './history'
 import { useOpsStore } from './ops'
 import { useRepoStore } from './repo'
+import { sameRepo } from '@/lib/sameRepo'
 
 export type Group = 'staged' | 'unstaged'
 export type ViewMode = 'tree' | 'flat'
@@ -191,7 +192,7 @@ export const useChangesStore = defineStore('changes', () => {
     let id = ''
     try {
       await ops.track(
-        { kind: 'add', label, bannered: true, retry: () => void stagePaths(paths, label), cancel: () => api.cancelOp(id) },
+        { kind: 'add', label, bannered: true, retry: sameRepo(root, () => void stagePaths(paths, label)), cancel: () => api.cancelOp(id) },
         async (report, opId) => {
           id = opId
           const join = new ProgressJoin()
@@ -271,7 +272,7 @@ export const useChangesStore = defineStore('changes', () => {
     const undo = undoCommit(root, label)
     try {
       await ops.track(
-        { kind: 'commit', bannered: true, label, retry: () => void commit(), action: undo.action },
+        { kind: 'commit', bannered: true, label, retry: sameRepo(root, () => void commit()), action: undo.action },
         async () => {
           // No Undo for the first version, or for one that is about to be published.
           const before = repo.status?.branch.has_commits && !isPendingPublish(root) ? await headOid(root) : undefined
@@ -358,7 +359,7 @@ export const useChangesStore = defineStore('changes', () => {
     error.value = null
     preview.value = null
     try {
-      await ops.track({ kind: 'other', label, bannered: true, retry: () => void unstagePaths(paths, label) }, () => api.unstage(root, paths), () => label.replace(/^Excluding/, 'Excluded'))
+      await ops.track({ kind: 'other', label, bannered: true, retry: sameRepo(root, () => void unstagePaths(paths, label)) }, () => api.unstage(root, paths), () => label.replace(/^Excluding/, 'Excluded'))
       clearSelection()
     } catch (e) {
       error.value = toApiError(e)

@@ -23,6 +23,7 @@
 use crate::ignore_rules::IgnoreMatcher;
 use anyhow::Result;
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use takewhale_versioning::{
     CheckoutManager, Commit, FileMode, Index, ObjectDatabase, Oid, Signature, Tree, TreeEntry,
@@ -227,10 +228,11 @@ impl AtRisk {
     ) -> anyhow::Error {
         let mut msg = String::new();
         if !self.modified.is_empty() {
-            msg.push_str(&format!(
+            let _ = write!(
+                msg,
                 "Your local changes to the following files would be overwritten by {operation}:\n{}\nPlease {fix_modified}.",
                 indent(&self.modified)
-            ));
+            );
         }
         let mut collisions: Vec<PathBuf> = self
             .untracked_collisions
@@ -243,10 +245,11 @@ impl AtRisk {
             if !msg.is_empty() {
                 msg.push_str("\n\n");
             }
-            msg.push_str(&format!(
+            let _ = write!(
+                msg,
                 "These files are not committed (new or staged) and would be overwritten by {operation}:\n{}\nPlease {fix_untracked}.",
                 indent(&collisions)
-            ));
+            );
         }
         crate::output::CodedError::new("would_overwrite", msg).into()
     }

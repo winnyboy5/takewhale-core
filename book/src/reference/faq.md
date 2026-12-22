@@ -128,6 +128,7 @@ takewhale restore --source <commit> path/to/file.psd
 
 > **Warning:** `reset --hard` and `restore` overwrite files on disk.
 > Unsaved changes in those files are lost.
+> Both ask first when something would be lost. In a script, add `--yes`.
 
 ## Can several people work on one repository?
 

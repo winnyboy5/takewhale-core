@@ -335,8 +335,7 @@ impl CommitCmd {
         // fabricated address that *looks* real, which is worse in a history
         // than an honest refusal. Identity must be stated, not guessed.
         let (author_name, author_email) =
-            super::super::author::resolve_author(&repo_root, self.author.as_deref(), "commit")
-                .await?;
+            crate::author::resolve_author(&repo_root, self.author.as_deref(), "commit").await?;
 
         // Apply --signoff if requested (append after author identity is resolved)
         let message = if self.signoff {

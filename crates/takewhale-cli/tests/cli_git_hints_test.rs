@@ -15,7 +15,7 @@ fn tip(args: &[&str], want: &str) {
     takewhale()
         .args(args)
         .assert()
-        .failure()
+        .code(2)
         .stderr(predicate::str::contains(want));
 }
 
@@ -70,7 +70,7 @@ fn machine_mode_puts_the_tip_in_the_error_message() {
     takewhale()
         .args(["--machine", "branch", "-d", "x"])
         .assert()
-        .failure()
+        .code(2)
         .stdout(predicate::str::contains("invalid_args"))
         .stdout(predicate::str::contains("takewhale branch delete <name>"));
 }
@@ -80,7 +80,7 @@ fn other_usage_errors_get_no_git_tip() {
     takewhale()
         .args(["branch", "--nope"])
         .assert()
-        .failure()
+        .code(2)
         .stderr(predicate::str::contains("tip: to delete").not())
         .stderr(predicate::str::contains("takewhale has no").not());
 }

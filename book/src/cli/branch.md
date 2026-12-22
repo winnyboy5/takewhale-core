@@ -78,7 +78,7 @@ One name renames the current branch. Two names rename the first to the second.
 
 ### show
 
-Shows details of a branch. It uses the current branch when you give none. `-v` shows more.
+Shows details of a branch. It uses the current branch when you give none. `-v` shows more, and the version id in full instead of 7 characters.
 
 ### protect
 

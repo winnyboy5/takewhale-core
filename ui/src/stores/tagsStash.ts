@@ -14,6 +14,7 @@ import {
 import { useAction } from './action'
 import { useHistoryStore } from './history'
 import { useRepoStore } from './repo'
+import { sameRepo } from '@/lib/sameRepo'
 
 /** What the tag detail dialog shows: the tag's own data and, once asked, its signature check. */
 export interface TagDetail {
@@ -84,15 +85,17 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
   /** Repeats the failed tag, for the button that fixes the error (such as the missing author). */
   const retry = ref<(() => void) | undefined>()
   const createTag = (name: string, options: TagOptions = {}) => {
-    retry.value = () => void createTag(name, options)
+    retry.value = options.force ? undefined : sameRepo(repo.path ?? '', () => void createTag(name, options))
     return run(
       `Create tag ${name}`,
       (root) => api.tagCreate(root, name, { ...options, message: options.message?.trim() || null }),
       () => (options.force ? `Replaced tag ${name}` : options.commit ? `Tagged ${name}` : `Tagged the latest version ${name}`),
+      undefined,
+      options.force,
     )
   }
   const deleteTag = (name: string) =>
-    run(`Delete tag ${name}`, (root) => api.tagDelete(root, name), (r) => (r.missing.length ? 'Tag was already gone' : `Deleted tag ${name}`))
+    run(`Delete tag ${name}`, (root) => api.tagDelete(root, name), (r) => (r.missing.length ? 'Tag was already gone' : `Deleted tag ${name}`), undefined, true)
 
   async function showTag(name: string) {
     const root = repo.path
@@ -133,8 +136,8 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
     run(`Apply stash ${i}`, (root, report) => api.stashApply(root, i, opts, report), (r) => `Applied to ${r.files_updated ?? 0} files`)
   const pop = (i: number, opts: StashRestore = {}) =>
     run(`Pop stash ${i}`, (root, report) => api.stashPop(root, i, opts, report), (r) => `Applied to ${r.files_updated ?? 0} files and removed`)
-  const drop = (i: number) => run(`Drop stash ${i}`, (root) => api.stashDrop(root, i), () => 'Stash removed')
-  const clear = () => run('Clear all stashes', (root) => api.stashClear(root), () => 'All stashes removed')
+  const drop = (i: number) => run(`Drop stash ${i}`, (root) => api.stashDrop(root, i), () => 'Stash removed', undefined, true)
+  const clear = () => run('Clear all stashes', (root) => api.stashClear(root), () => 'All stashes removed', undefined, true)
 
   /** One entry's own details (`stash show`). */
   async function showStash(i: number): Promise<StashEntryReport | null> {

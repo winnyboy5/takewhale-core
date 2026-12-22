@@ -48,7 +48,7 @@ Give `PATH` or `--id`.
 | `--json` | Print the locks as JSON. | off |
 | `--remote <REMOTE>` | Server to talk to. | `origin` |
 
-With no locks, `lock list` prints `No locks. Lock a file: takewhale lock create <path>`.
+With no locks, `lock list` prints `No locks. Lock a file: takewhale lock create <path>`. With `--quiet`, it prints nothing.
 
 The [global options](./README.md#options-every-command-takes) work too.
 

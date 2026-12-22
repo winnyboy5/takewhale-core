@@ -58,6 +58,10 @@ pub struct UnlockReport {
 pub struct LockCmd {
     #[command(subcommand)]
     pub subcommand: LockSubcommand,
+
+    /// The global `--quiet`.
+    #[arg(from_global)]
+    quiet: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -197,13 +201,13 @@ impl LockCmd {
     /// uses the string or the credential's principal cannot be told from here,
     /// so an identity is required either way.)
     async fn resolve_owner(&self, explicit: Option<String>) -> Result<String> {
-        if let Some(owner) = super::super::author::non_blank(explicit) {
+        if let Some(owner) = crate::author::non_blank(explicit) {
             return Ok(owner);
         }
         let repo_root = find_repo_root()?;
-        match super::super::author::configured_author(&repo_root).await?.0 {
+        match crate::author::configured_author(&repo_root).await?.0 {
             Some(name) => Ok(name),
-            None => Err(super::super::author::author_missing("lock").into()),
+            None => Err(crate::author::author_missing("lock").into()),
         }
     }
 
@@ -363,7 +367,9 @@ impl LockCmd {
         }
 
         if locks.is_empty() {
-            output::info("No locks. Lock a file: takewhale lock create <path>");
+            if !self.quiet {
+                output::info("No locks. Lock a file: takewhale lock create <path>");
+            }
             return Ok(());
         }
         for l in &locks {
@@ -387,6 +393,7 @@ mod tests {
                 json: false,
                 remote: None,
             }),
+            quiet: false,
         };
         let owner = cmd.resolve_owner(Some("alice".to_string())).await.unwrap();
         assert_eq!(owner, "alice");
@@ -399,6 +406,7 @@ mod tests {
                 json: false,
                 remote: None,
             }),
+            quiet: false,
         };
         let opts = UnlockOpts {
             path: None,

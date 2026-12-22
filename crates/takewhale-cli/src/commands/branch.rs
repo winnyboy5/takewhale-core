@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use std::time::Instant;
-use takewhale_versioning::{LcaFinder, ObjectDatabase, Oid, Ref, RefDatabase, Reflog, ReflogEntry};
+use takewhale_versioning::{LcaFinder, ObjectDatabase, Oid, Ref, RefDatabase, Reflog};
 
 /// `--machine` data for `branch list`.
 #[derive(Debug, Clone, Serialize)]
@@ -1048,8 +1048,8 @@ impl BranchCmd {
             branch_name
         );
         // #186: the configured identity, not a placeholder.
-        let (rl_name, rl_email) = crate::author::reflog_identity(&repo_root).await;
-        let entry = ReflogEntry::now(old_oid, target_commit_oid, &rl_name, &rl_email, &reflog_msg);
+        let entry =
+            crate::author::reflog_entry(&repo_root, old_oid, target_commit_oid, &reflog_msg).await;
         let _ = reflog.append("HEAD", &entry).await;
 
         // Clear the index (staging area) when switching branches
@@ -1580,7 +1580,7 @@ impl BranchCmd {
         output::header(&format!("Branch: {}", branch_name));
 
         if let Some(oid) = branch_ref.oid {
-            output::detail("Commit", &oid.to_string());
+            output::detail("Commit", output::short_id(&oid.to_hex(), false));
         } else {
             output::info("No commits yet");
         }

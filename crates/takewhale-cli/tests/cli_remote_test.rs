@@ -536,6 +536,12 @@ fn an_empty_remote_list_says_how_to_add_one() {
         .stdout(predicate::str::contains(
             "No remotes. Add one: takewhale remote add <name> <url>",
         ));
+    takewhale()
+        .args(["remote", "list", "-q"])
+        .current_dir(t.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::is_empty());
 }
 
 // #217 follow-up: `remote ls-tree` on an unknown remote carries the add-remote hint.

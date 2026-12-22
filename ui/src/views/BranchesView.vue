@@ -98,7 +98,8 @@ async function doSwitch(name: string) {
 }
 const forceSwitch = async () => {
   const name = blocked.value
-  if (name && (await branches.switchTo(name, { force: true, confirmed: true }))) blocked.value = null
+  // A failed forced switch stays blocked: the banner offers the dialog again, never a bare Retry.
+  if (name) blocked.value = (await branches.switchTo(name, { force: true, confirmed: true })) ? null : name
 }
 
 // Remote-tracking branches ---------------------------------------------------

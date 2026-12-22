@@ -12,8 +12,8 @@ use tokio::fs;
 
 use super::super::repo::create_storage_backend;
 use takewhale_versioning::{
-    CheckoutManager, Commit, Index, IndexEntry, ObjectDatabase, Oid, RefDatabase, Reflog,
-    ReflogEntry, Tree, resolve_revision,
+    CheckoutManager, Commit, Index, IndexEntry, ObjectDatabase, Oid, RefDatabase, Reflog, Tree,
+    resolve_revision,
 };
 
 use super::super::output;
@@ -200,6 +200,7 @@ impl ResetCmd {
         // staged work it is *meant* to discard are asked about first (or need
         // --yes). Checked before anything is announced or moved, so a refusal
         // leaves nothing half done.
+        let mut lost_edits = false;
         if mode == ResetMode::Hard {
             let mut at_risk = crate::worktree_guard::AtRisk::check_exact(
                 repo_root,
@@ -218,6 +219,7 @@ impl ResetCmd {
             discarded.sort();
             discarded.dedup();
             output::confirm_discard(self.yes, &discarded, "reset --hard")?;
+            lost_edits = !discarded.is_empty();
         }
 
         if !self.quiet() {
@@ -246,14 +248,13 @@ impl ResetCmd {
 
         // Record to reflog
         // #186: the configured identity, not a placeholder.
-        let (rl_name, rl_email) = crate::author::reflog_identity(repo_root).await;
-        let reflog_entry = ReflogEntry::now(
+        let reflog_entry = crate::author::reflog_entry(
+            repo_root,
             old_oid,
             target_oid,
-            &rl_name,
-            &rl_email,
             &format!("reset: moving to {}", &target_oid.to_hex()[..7]),
-        );
+        )
+        .await;
         reflog.append("HEAD", &reflog_entry).await?;
         if let Some(ref branch) = current_branch {
             reflog
@@ -347,6 +348,10 @@ impl ResetCmd {
                     "  was {was}; undo: {}",
                     style(format!("takewhale reset --{} {hex}", mode.name())).cyan()
                 );
+                // Its own line, so the command above stays runnable as printed.
+                if lost_edits {
+                    println!("  (unsaved edits are not brought back)");
+                }
             }
         }
 

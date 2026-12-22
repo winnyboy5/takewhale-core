@@ -180,6 +180,13 @@ fn test_reflog_show_empty() {
         .assert()
         .success()
         .stdout(predicate::str::contains("No reflog entries"));
+
+    takewhale()
+        .args(["reflog", "-q", "show", "--all"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success()
+        .stdout("");
 }
 
 // ============================================================================

@@ -358,6 +358,13 @@ fn test_stash_clear_yes_clears_without_prompt() {
         .assert()
         .success()
         .stdout(predicate::str::contains("stash@{0}").not());
+
+    takewhale()
+        .args(["stash", "list", "-q"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success()
+        .stdout("");
 }
 
 #[test]

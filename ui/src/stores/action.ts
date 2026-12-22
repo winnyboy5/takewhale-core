@@ -3,6 +3,7 @@ import { toApiError, type ApiError, type Progress } from '@/api'
 import { useToast } from '@/components/useToast'
 import { useOpsStore } from './ops'
 import { useRepoStore } from './repo'
+import { sameRepo } from '@/lib/sameRepo'
 
 /**
  * One write at a time for a view's store: a busy flag, the last failure, and the running
@@ -23,8 +24,8 @@ export function useAction(after: () => Promise<unknown>) {
     fn: (root: string, report: (p: Progress) => void) => Promise<T>,
     summarize: (r: T) => string | undefined,
     warn?: (r: T) => boolean,
-    /** The call carries a secret: no Retry closure may keep it alive in the activity store. */
-    secret = false,
+    /** No Retry: the call carries a secret (no closure may keep it alive) or throws work away (ask again first). */
+    noRetry = false,
     /** The view shows the result itself: no toast. */
     quiet = false,
   ): Promise<{ value: T } | null> {
@@ -39,7 +40,7 @@ export function useAction(after: () => Promise<unknown>) {
     error.value = null
     try {
       const value = await ops.track(
-        { kind: 'other', label, retry: secret ? undefined : () => void run(label, fn, summarize, warn, false, quiet), noRetry: secret, quiet, bannered: true },
+        { kind: 'other', label, retry: noRetry ? undefined : sameRepo(root, () => void run(label, fn, summarize, warn, false, quiet)), noRetry, quiet, bannered: true },
         (report, id) => {
           opId.value = id
           return fn(root, report)

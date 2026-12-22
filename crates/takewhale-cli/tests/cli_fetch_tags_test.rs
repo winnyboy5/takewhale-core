@@ -167,6 +167,15 @@ async fn fetch_brings_new_tags_into_existing_clone() {
         .success()
         .stdout(predicate::str::contains("v1.0").not());
 
+    // Move main too, so fetch has a branch line to print.
+    add_and_commit(source_dir.path(), "g.txt", "more\n", "second");
+    takewhale()
+        .arg("push")
+        .arg("origin")
+        .current_dir(source_dir.path())
+        .assert()
+        .success();
+
     // ---- Source: create lightweight + annotated tags on the SAME commit,
     // then push them. (No --tags flag on fetch — the design under test.) ----
     takewhale()
@@ -209,7 +218,12 @@ async fn fetch_brings_new_tags_into_existing_clone() {
         .arg("origin")
         .current_dir(&clone_dir)
         .assert()
-        .success();
+        .success()
+        // #216: the branch line names the commit by its short id.
+        .stdout(predicate::str::contains(format!(
+            "main -> {}\n",
+            &source_head[..7]
+        )));
 
     let clone_takewhale = clone_dir.join(".takewhale");
     assert_eq!(

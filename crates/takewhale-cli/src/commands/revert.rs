@@ -13,7 +13,7 @@ use tokio::fs;
 
 use takewhale_versioning::{
     CheckoutManager, Commit, Index, MergeEngine, MergeStrategy, ObjectDatabase, Oid, RefDatabase,
-    Reflog, ReflogEntry, Signature, Tree,
+    Reflog, Signature, Tree,
 };
 
 use super::super::output;
@@ -77,7 +77,7 @@ pub struct RevertReport {
 
 /// Who a revert commit is by: the shared resolver, `author_missing` when unset.
 async fn revert_signature(repo_root: &Path) -> Result<Signature> {
-    let (name, email) = super::super::author::resolve_author(repo_root, None, "revert").await?;
+    let (name, email) = crate::author::resolve_author(repo_root, None, "revert").await?;
     Ok(Signature::now(name, email))
 }
 
@@ -486,14 +486,13 @@ impl RevertCmd {
             // Reflog
             let reflog = Reflog::new(storage_path);
             // #186: the configured identity, not a placeholder.
-            let (rl_name, rl_email) = crate::author::reflog_identity(repo_root).await;
-            let entry = ReflogEntry::now(
+            let entry = crate::author::reflog_entry(
+                repo_root,
                 head_oid,
                 new_commit_oid,
-                &rl_name,
-                &rl_email,
                 &format!("revert: {}", &commit_oid.to_hex()[..7]),
-            );
+            )
+            .await;
             reflog.append("HEAD", &entry).await?;
             if let Some(ref branch) = current_branch {
                 reflog

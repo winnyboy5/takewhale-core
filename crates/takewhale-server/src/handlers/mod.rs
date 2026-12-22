@@ -1749,6 +1749,18 @@ struct PackIndexLine {
     compressed_hash: Option<String>,
 }
 
+/// Load a repo's pack index from disk if it is not in memory yet.
+async fn ensure_pack_index(
+    state: &AppState,
+    repo: &str,
+    repo_path: &std::path::Path,
+) -> Result<(), StatusCode> {
+    if !state.pack_index.read().await.contains_key(repo) {
+        load_jsonl_index(state, repo, repo_path).await?;
+    }
+    Ok(())
+}
+
 /// Scan local JSONL manifest files for a repo and merge them into pack_index.
 ///
 /// Entries already in memory win over the scanned ones (#113): they were

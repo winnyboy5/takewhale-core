@@ -95,13 +95,7 @@ pub async fn download_file_by_path(
         // a chunk (or its delta chain's base) is neither loose nor in a local
         // pack, and checks its bytes like any other. Browse is read-only, so a
         // corrupt entry fails the download and nothing is evicted.
-        {
-            let idx = state.pack_index.read().await;
-            if !idx.contains_key(&repo) {
-                drop(idx);
-                load_jsonl_index(&state, &repo, &repo_path).await?;
-            }
-        }
+        ensure_pack_index(&state, &repo, &repo_path).await?;
         let source = crate::handlers::packed_read::CloudPackChunkSource::new(
             Arc::clone(&state),
             repo.clone(),

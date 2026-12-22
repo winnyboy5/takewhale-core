@@ -84,7 +84,7 @@ function save() {
     <div class="act">
       <span v-if="dirty" class="unsaved" role="status"><span class="dot" aria-hidden="true"></span>Not saved</span>
       <Button type="submit" size="sm" variant="primary" :disabled="!canSave">Save</Button>
-      <Button size="sm" variant="ghost" :disabled="busy || !isSet" :aria-label="`Reset ${fullKey}`" @click="emit('reset', fullKey)">Reset</Button>
+      <Button size="sm" variant="ghost" :disabled="busy || !isSet" :aria-label="`Reset ${label}`" @click="emit('reset', fullKey)">Reset</Button>
     </div>
   </form>
 </template>

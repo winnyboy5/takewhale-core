@@ -12,6 +12,7 @@
 use crate::output::CodedError;
 use anyhow::Result;
 use std::path::Path;
+use takewhale_versioning::{Oid, ReflogEntry};
 
 /// A value that is empty or only spaces counts as unset, from any source.
 pub(crate) fn non_blank(v: Option<String>) -> Option<String> {
@@ -41,12 +42,17 @@ pub fn author_missing(action: &str) -> CodedError {
     } else {
         ""
     };
+    // What the name is written on.
+    let why = match action {
+        "lock" => "A lock is held in its owner's name",
+        "tag" => "A tag's author cannot be changed afterwards",
+        _ => "Commit authorship cannot be changed afterwards",
+    };
     CodedError::new(
         "author_missing",
         format!(
             "cannot {action}: author identity is not configured.\n\n\
-             Commit authorship cannot be changed afterwards, so Takewhale \
-             will not guess it.\n\n\
+             {why}, so Takewhale will not guess it.\n\n\
              Set it once for every repository:\n\n\
              \x20\x20takewhale config set --global author.name \"Your Name\"\n\
              \x20\x20takewhale config set --global author.email you@example.com\n\n\
@@ -81,13 +87,14 @@ pub async fn committer_now(
     Ok(takewhale_versioning::Signature::now(name, email))
 }
 
-/// Who a reflog entry is by (#186): the configured identity, or
+/// A reflog entry dated now, by (#186) the configured identity, or
 /// `unknown`/`unknown` when none is set. A reflog line records a ref move, so
 /// it never blocks the command the way a missing author blocks a commit.
-pub async fn reflog_identity(repo_root: &Path) -> (String, String) {
-    resolve_author(repo_root, None, "record")
+pub async fn reflog_entry(repo_root: &Path, old: Oid, new: Oid, message: &str) -> ReflogEntry {
+    let (name, email) = resolve_author(repo_root, None, "record")
         .await
-        .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()))
+        .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()));
+    ReflogEntry::now(old, new, &name, &email, message)
 }
 
 /// Resolve `(name, email)`. `flag` is the `--author "Name <email>"` value.
@@ -114,5 +121,23 @@ pub async fn resolve_author(
     match configured_author(repo_root).await? {
         (Some(n), Some(e)) => Ok((n, e)),
         _ => Err(author_missing(action).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_commit_like_actions_talk_about_commit_authorship() {
+        for action in ["lock", "tag"] {
+            let msg = author_missing(action).message;
+            assert!(!msg.contains("Commit authorship"), "{action}: {msg}");
+        }
+        assert!(
+            author_missing("commit")
+                .message
+                .contains("Commit authorship")
+        );
     }
 }

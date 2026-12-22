@@ -109,6 +109,11 @@ async fn owner_unlocks_without_force_on_no_auth_server() {
         empty.contains("No locks. Lock a file: takewhale lock create <path>"),
         "{empty}"
     );
+    takewhale(p, "alice")
+        .args(["-q", "lock", "list"])
+        .assert()
+        .success()
+        .stdout("");
 }
 
 /// #129: a no-auth server records the client-sent owner, so the owner is never

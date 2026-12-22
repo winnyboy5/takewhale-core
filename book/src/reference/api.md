@@ -190,7 +190,7 @@ A pack bundles many chunks into one stored file.
 | Method | Path | Permission | Busy check | What it does |
 |--------|------|------------|------------|--------------|
 | POST | `/{repo}/packs/upload-urls` | `repo:write` | No | Gives signed URLs to upload packs |
-| PUT | `/{repo}/packs/{pack_id}` | `repo:write` | Yes | Uploads a pack through the server, for storage without signed URLs |
+| PUT | `/{repo}/packs/{pack_id}` | `repo:write` | Yes | Uploads a pack through the server, for storage without signed URLs. The body must be the pack with that id, else `400` |
 | POST | `/{repo}/packs/complete` | `repo:write` | No | Registers an uploaded pack |
 | POST | `/{repo}/packs/mpu/start` | `repo:write` | No | Starts a multipart pack upload |
 | POST | `/{repo}/packs/mpu/complete` | `repo:write` | No | Finishes a multipart pack upload |

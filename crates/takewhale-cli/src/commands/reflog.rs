@@ -275,7 +275,9 @@ impl ReflogCmd {
         }
 
         if refs.is_empty() {
-            println!("{} No reflogs found", style("ℹ").cyan());
+            if !self.quiet {
+                println!("{} No reflogs found", style("ℹ").cyan());
+            }
             return Ok(());
         }
 

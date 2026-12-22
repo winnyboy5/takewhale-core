@@ -11,6 +11,7 @@ import { useMergeStore } from './merge'
 import { useOpsStore, type OpKind } from './ops'
 import { useRepoStore } from './repo'
 import { useServerStore } from './server'
+import { sameRepo } from '@/lib/sameRepo'
 
 const KEY = 'tw.lastsync'
 /** The Sync page shows a failed transfer in its own banner, with the same action button. */
@@ -86,8 +87,9 @@ export const useSyncStore = defineStore('sync', () => {
     const root = repo.path
     editing.value = true
     actionError.value = null
+    const again = sameRepo(root, () => void edit(label, run))
     try {
-      const r = await ops.track({ kind: 'other', label, bannered: true }, () => run(root))
+      const r = await ops.track({ kind: 'other', label, bannered: true, retry: again }, () => run(root))
       token++ // a refresh still in flight must not put back an older list
       remotes.value = r.remotes
       loaded.value = true
@@ -96,7 +98,7 @@ export const useSyncStore = defineStore('sync', () => {
     } catch (e) {
       actionError.value = toApiError(e)
       // #231: the banner's Retry redoes this edit, never an older transfer.
-      retry.value = () => void edit(label, run)
+      retry.value = again
       // A failure can still change the list: `remote add --fetch` keeps the
       // remote when only the fetch fails.
       void refresh()
@@ -108,14 +110,27 @@ export const useSyncStore = defineStore('sync', () => {
 
   /** `create`: the picker chose "A new repository…"; it is made on the server after the add (nothing to fetch yet). */
   const addRemote = (name: string, url: string, opts: { fetch?: boolean; token?: string; create?: boolean } = {}) =>
-    edit(`Add remote ${name}`, (root) =>
-      server.withNewRepo(
+  {
+    const fetch = !opts.create && !!opts.fetch
+    let tried = false
+    return edit(`Add remote ${name}`, async (root) => {
+      // `remote add --fetch` keeps the remote when only the fetch fails, and adding it again is refused.
+      if (tried && fetch) {
+        const now = await api.remoteList(root)
+        if (now.remotes.some((r) => r.name === name && r.url === url)) {
+          await api.fetch(root, name, crypto.randomUUID(), () => {})
+          return now
+        }
+      }
+      tried = true
+      return server.withNewRepo(
         url,
         !!opts.create,
-        () => api.remoteAdd(root, name, url, { token: opts.token, fetch: !opts.create && opts.fetch }),
+        () => api.remoteAdd(root, name, url, { token: opts.token, fetch }),
         () => api.remoteRemove(root, name),
-      ),
-    )
+      )
+    })
+  }
   const removeRemote = (name: string) => edit(`Remove remote ${name}`, (root) => api.remoteRemove(root, name))
 
   /** Rename / change address: the CLI returns no remote set, so read it again. */
@@ -165,13 +180,16 @@ export const useSyncStore = defineStore('sync', () => {
 
   async function run(kind: TransferKind, confirmed = false, publish?: string) {
     if (!repo.path || working.value || server.gating) return false
-    retry.value = () => void run(kind, confirmed, publish)
     // #231: a version that may have been sent must not be undone.
     if (kind === 'push') expireUndo()
     const root = repo.path
     const target = remote.value
     // Frozen now: the form may change while the transfer runs, and a retry repeats what was asked.
     const opts = publish ? { refspecs: [publish], setUpstream: true } : transferOpts(kind as 'push', form, confirmed)
+    // Sending over what the server has was confirmed once: trying again has to ask again.
+    const noRetry = 'confirmed' in opts
+    const again = noRetry ? undefined : sameRepo(root, () => void run(kind, confirmed, publish))
+    retry.value = again
     actionError.value = null
     stopped.value = null
     // A stopped local server is started first (after asking); a server that does not answer stops the transfer here.
@@ -189,7 +207,7 @@ export const useSyncStore = defineStore('sync', () => {
     const cancel = () => api.cancelOp(id)
     try {
       const done = await ops.track<FetchReport | PullReport | PushReport | MergeReport>(
-        { kind, bannered: onSyncPage(), label: publish ? `Publish branch ${publish}` : `${LABEL[kind]}${target ? ` ${target}` : ''}`, cancel, retry: () => void run(kind, confirmed, publish) },
+        { kind, bannered: onSyncPage(), label: publish ? `Publish branch ${publish}` : `${LABEL[kind]}${target ? ` ${target}` : ''}`, cancel, retry: again, noRetry },
         (report, opId) => {
           id = opId
           return kind === 'fetch'

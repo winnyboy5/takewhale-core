@@ -56,7 +56,7 @@ async function save() {
 </script>
 
 <template>
-  <Dialog v-model:open="open" title="Set your name and email" description="Every version records who saved it. This cannot be changed later.">
+  <Dialog v-model:open="open" title="Set your name and email" description="Versions, tags and locks record who made them. A saved version or tag keeps that name for good.">
     <form id="identity-form" class="form" @submit.prevent="save">
       <TextField v-model="name" label="Name" placeholder="Your Name" />
       <TextField v-model="email" label="Email" placeholder="you@example.com" :error="emailError" />

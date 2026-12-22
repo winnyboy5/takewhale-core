@@ -54,10 +54,10 @@ export const useMaintenanceStore = defineStore('maintenance', () => {
     save(KEY, last.value)
   }
 
-  async function exec<T>(t: Task, label: string, fn: Parameters<typeof run<T>>[1], summarize: (r: T) => string, warn: (r: T) => boolean) {
+  async function exec<T>(t: Task, label: string, fn: Parameters<typeof run<T>>[1], summarize: (r: T) => string, warn: (r: T) => boolean, noRetry = false) {
     if (busy.value) return null
     task.value = t
-    const r = await run(label, fn, summarize, warn, false, true)
+    const r = await run(label, fn, summarize, warn, noRetry, true)
     task.value = null
     if (r) stamp(t)
     return r
@@ -71,6 +71,7 @@ export const useMaintenanceStore = defineStore('maintenance', () => {
       (root, report) => unlock.withUnlock((p) => api.gc(root, dryRun, confirmed, options, p, report)),
       (g) => (g.errors.length ? `Finished with ${g.errors.length} errors` : `${g.objects_deleted} objects ${dryRun ? 'could go' : 'removed'}`),
       (g) => g.errors.length > 0,
+      !dryRun,
     )
     if (r) gc.value = { report: r.value, at: Date.now(), preview: dryRun }
     return !!r
@@ -85,6 +86,7 @@ export const useMaintenanceStore = defineStore('maintenance', () => {
       (root, report) => unlock.withUnlock((p) => api.fsck(root, options, p, report)),
       (x) => (x.healthy ? `${x.objects_checked} objects checked, no problems` : 'Problems found'),
       (x) => !x.healthy,
+      !!options.repair && !options.dryRun,
     )
     // A result that lands after the person switched repository belongs to the old one: drop it.
     if (r && root === repo.path) {
@@ -122,6 +124,7 @@ export const useMaintenanceStore = defineStore('maintenance', () => {
       (root, report) => unlock.withUnlock((p) => api.purgeQuarantine(root, p, report)),
       (x) => `${x.deleted_count} quarantined copies deleted`,
       (x) => x.unrestorable_files.length > 0,
+      true,
     )
     if (r && fsck.value) {
       purged.value = r.value

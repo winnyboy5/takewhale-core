@@ -871,11 +871,20 @@ fn test_merge_continue_message_and_author() {
         .current_dir(dir)
         .assert()
         .success();
-    takewhale()
+    let out = takewhale()
         .args(["merge", "--continue"])
         .current_dir(dir)
-        .assert()
-        .success();
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    // #216: the new commit is named by its short id.
+    let out = String::from_utf8_lossy(&out.stdout);
+    let id = out
+        .lines()
+        .find_map(|l| l.split_once("Created merge commit: "))
+        .unwrap_or_else(|| panic!("no merge commit line: {out}"))
+        .1;
+    assert_eq!(id.len(), 7, "{out}");
     let log = log_text(dir);
     assert!(log.contains("Merge branch 'side' into main"), "{log}");
     assert!(!log.contains("Takewhale User"), "{log}");

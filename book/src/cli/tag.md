@@ -131,13 +131,15 @@ takewhale tag create approved-2026-11 3f9a2c1
 takewhale tag list 'v*' --sort version --reverse
 ```
 
-With no tags, `tag` prints `No tags. Create one: takewhale tag create <name>`. With a pattern that matches nothing, it prints `No tags match <pattern>`.
+With no tags, `tag` prints `No tags. Create one: takewhale tag create <name>`. With a pattern that matches nothing, it prints `No tags match <pattern>`. With `--quiet`, an empty list prints nothing.
 
 ### See a tag's details
 
 ```bash
 takewhale tag show v2.0
 ```
+
+The version id is shown as 7 characters. Add `-v` to see it in full.
 
 ### Delete two tags
 

@@ -44,7 +44,7 @@ New files are always stashed. The list of stashes is kept in `.takewhale/STASH_L
 | `push` | Set aside your changes. With `PATHS`, only those files or folders. |
 | `save` | Same as `push`. It also takes the message as a plain word: `stash save "WIP"`. |
 | `list` | List stashes as `stash@{n}: <message>`. `-v` adds branch, id and date. |
-| `show` | Show one stash: message, branch, id and date. |
+| `show` | Show one stash: message, branch, id and date. The id is 7 characters; `-v` shows it in full. |
 | `apply` | Bring one stash back. The stash stays in the list. |
 | `pop` | Bring one stash back and remove it from the list. |
 | `drop` | Remove one stash without bringing it back. |
@@ -109,7 +109,7 @@ Stashes have a fixed internal author, so `stash` works even before you set your 
 | Message | What to do |
 |---|---|
 | `No changes to stash` | There is nothing to set aside. |
-| `No stashes found` | The stash list is empty. |
+| `No stashes found` | The stash list is empty. With `--quiet`, `list` prints nothing. |
 | `Stash entry <n> not found` | Check the number with `takewhale stash list`. |
 | `stash show --patch is not supported yet` | Leave out `-p`. Use `takewhale diff` after `stash apply`. |
 | `not a terminal. Use 'takewhale stash clear --yes'` | Add `--yes` in scripts. |

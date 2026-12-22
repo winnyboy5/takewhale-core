@@ -45,7 +45,7 @@ test.describe('Settings: states', () => {
   test('empty: nothing changed from the defaults', async ({ page }) => {
     await boot(page, { config_list: fixture('config_empty') })
     await expect(card(page, 'config').getByLabel('Files sent at once')).toHaveValue('')
-    await expect(card(page, 'config').getByRole('button', { name: 'Reset performance.upload_concurrency' })).toBeDisabled()
+    await expect(card(page, 'config').getByRole('button', { name: 'Reset Files sent at once' })).toBeDisabled()
     await expect(card(page, 'identity').getByLabel('Name')).toHaveValue('')
     await expect(card(page, 'identity').getByRole('button', { name: 'Save' })).toBeDisabled()
     await expectNoAxeViolations(page)
@@ -128,7 +128,7 @@ test.describe('Settings: identity and config', () => {
 
   test('Reset puts one setting back to its default', async ({ page }) => {
     await boot(page)
-    await card(page, 'config').getByRole('button', { name: 'Reset performance.upload_concurrency' }).click()
+    await card(page, 'config').getByRole('button', { name: 'Reset Files sent at once' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'config_unset')).map((c) => c.args)).toEqual([
       { repo: '/repos/hero-film', key: 'performance.upload_concurrency' },
     ])
@@ -209,9 +209,9 @@ test.describe('Settings: every setting, from the CLI schema', () => {
 
   test('Reset on a set secret clears it; an unset key has nothing to reset', async ({ page }) => {
     await boot(page, { config_list: list })
-    await cfg(page).getByRole('button', { name: 'Reset storage.secret_access_key' }).click()
+    await cfg(page).getByRole('button', { name: 'Reset S3 secret key' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'config_unset')).map((c) => c.args.key)).toEqual(['storage.secret_access_key'])
-    await expect(cfg(page).getByRole('button', { name: 'Reset remotes.origin.token' })).toBeDisabled()
+    await expect(cfg(page).getByRole('button', { name: 'Reset Access token' })).toBeDisabled()
   })
 
   test('a refused value shows the CLI reason and keeps the field', async ({ page }) => {

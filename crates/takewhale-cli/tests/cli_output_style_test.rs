@@ -151,6 +151,45 @@ fn gc_prints_one_line_by_default_and_the_table_with_v() {
     assert!(v.contains("=== GC Statistics ==="), "{v}");
 }
 
+/// The lines that only name a commit use the short id too.
+#[test]
+fn show_compare_and_status_lines_use_a_short_id() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    tw(d, &["init", "-q", "."]);
+    fs::write(d.join("a.txt"), "a").unwrap();
+    tw(d, &["add", "a.txt"]);
+    let one = id_after(&tw(d, &["commit", "-m", "one", "-v"]), "Created commit ");
+    fs::write(d.join("a.txt"), "b").unwrap();
+    tw(d, &["add", "a.txt"]);
+    let two = id_after(&tw(d, &["commit", "-m", "two", "-v"]), "Created commit ");
+    tw(d, &["tag", "create", "v1"]);
+    fs::write(d.join("a.txt"), "c").unwrap();
+    tw(d, &["stash", "push"]);
+
+    let check = |args: &[&str], full: &str| {
+        let out = tw(d, args);
+        assert!(out.contains(&full[..7]), "{args:?}: {out}");
+        assert!(!out.contains(&full[..8]), "{args:?}: {out}");
+    };
+    check(&["tag", "show", "v1"], &two);
+    check(&["branch", "show", "main"], &two);
+    check(&["diff", &one, &two], &one);
+    check(&["diff", &one, &two], &two);
+    // A stash is a commit of its own, so only the length of its id is known.
+    let shown = tw(d, &["stash", "show"]);
+    assert_eq!(id_after(&shown, "Commit: ").len(), 7, "{shown}");
+
+    // HEAD holding an id directly is a detached HEAD.
+    fs::copy(
+        d.join(".takewhale/refs/heads/main"),
+        d.join(".takewhale/HEAD"),
+    )
+    .unwrap();
+    check(&["status"], &two);
+    check(&["status", "-sb"], &two);
+}
+
 /// A listing and the other id lines follow `-v` too.
 #[test]
 fn branch_list_and_revert_show_the_full_id_with_v() {

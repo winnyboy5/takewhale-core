@@ -29,12 +29,12 @@ async function changePort() {
   st.askPort(st.startFailedId ?? matchServer(useSyncStore().sendUrl, st.servers, []).local?.id ?? null)
 }
 
-/** `retry` is read when the button is pressed, because a failed op gets its retry after it fails. */
 /** #231: what an error banner offers: the error's own action, else Retry of what failed (if it can be repeated). */
 export function bannerAction(code: string, retry?: () => void): ErrorAction | undefined {
   return errorAction(code, retry) ?? (retry ? { label: 'Retry', run: retry } : undefined)
 }
 
+/** `retry` is read when the button is pressed, because a failed op gets its retry after it fails. */
 export function errorAction(code: string, retry?: () => void): ErrorAction | undefined {
   switch (code) {
     case 'author_missing':

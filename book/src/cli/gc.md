@@ -55,6 +55,8 @@ The steps of a run:
 
 Only one `gc` runs on a repository at a time. It holds `.takewhale/gc.lock`. A second `gc` waits about 10 seconds, then fails with the error code `gc_running`. `gc --auto` skips at once and tries again next time.
 
+Other commands that store data, such as `add` and `fetch`, wait while `gc` deletes. They print `waiting for gc to finish` once, on standard error. With `--quiet` or `--machine` they wait silently.
+
 ### The grace period
 
 Unused is not always garbage. Another person may have uploaded data that their next version will point to. Deleting it would lose their work.

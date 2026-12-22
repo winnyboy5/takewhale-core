@@ -161,6 +161,10 @@ pub struct ListOpts {
     /// Reverse sort order
     #[arg(long)]
     pub reverse: bool,
+
+    /// The global `--quiet`.
+    #[arg(from_global)]
+    quiet: bool,
 }
 
 /// Delete a tag
@@ -381,11 +385,11 @@ impl TagCmd {
         repo_path: &std::path::Path,
         opts: &CreateOpts,
     ) -> Result<(String, String)> {
-        let (name, email) = super::super::author::configured_author(repo_path).await?;
-        let flag = |v: &Option<String>| super::super::author::non_blank(v.clone());
+        let (name, email) = crate::author::configured_author(repo_path).await?;
+        let flag = |v: &Option<String>| crate::author::non_blank(v.clone());
         match (flag(&opts.tagger).or(name), flag(&opts.email).or(email)) {
             (Some(n), Some(e)) => Ok((n, e)),
-            _ => Err(super::super::author::author_missing("tag").into()),
+            _ => Err(crate::author::author_missing("tag").into()),
         }
     }
 
@@ -411,6 +415,7 @@ impl TagCmd {
         // #215: say so, and what to do next, instead of printing nothing.
         if tags.is_empty() {
             match &opts.pattern {
+                _ if opts.quiet => {}
                 Some(p) => crate::output::info(&format!("No tags match {p}")),
                 None => crate::output::info("No tags. Create one: takewhale tag create <name>"),
             }
@@ -660,7 +665,10 @@ impl TagCmd {
 
         match self.read_tag_object(&odb, &oid).await {
             Some(tag) => {
-                println!("Commit:  {}", tag.target.to_hex());
+                println!(
+                    "Commit:  {}",
+                    crate::output::short_id(&tag.target.to_hex(), false)
+                );
                 println!("Type:    annotated");
                 println!("\nMessage:\n{}", tag.message);
                 println!("\nTagger:  {} <{}>", tag.tagger.name, tag.tagger.email);
@@ -671,7 +679,7 @@ impl TagCmd {
                 }
             }
             None => {
-                println!("Commit:  {}", oid.to_hex());
+                println!("Commit:  {}", crate::output::short_id(&oid.to_hex(), false));
                 println!("Type:    lightweight");
             }
         }
@@ -1005,6 +1013,7 @@ mod tests {
                 show_info: false,
                 sort: "refname".to_string(),
                 reverse: false,
+                quiet: false,
             }),
         };
 
@@ -1032,6 +1041,7 @@ mod tests {
                 show_info: false,
                 sort: "refname".to_string(),
                 reverse: false,
+                quiet: false,
             }),
         };
 
@@ -1138,6 +1148,7 @@ mod tests {
                 show_info: false,
                 sort: "version".to_string(),
                 reverse: false,
+                quiet: false,
             }),
         };
 

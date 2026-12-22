@@ -62,7 +62,7 @@ export interface OpSpec {
   cancel?: Op['cancel']
   /** Store-level action Retry runs (keeps its busy guard and refresh); defaults to re-running `fn`. */
   retry?: () => void
-  /** The call carries a secret: keep no closure that could re-run it (and so hold the secret). */
+  /** The call carries a secret, or throws work away: keep no closure that could re-run it. */
   noRetry?: boolean
   /** The view shows the result itself: no toast on finish. */
   quiet?: boolean

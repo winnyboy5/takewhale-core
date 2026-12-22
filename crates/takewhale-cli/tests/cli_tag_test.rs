@@ -675,6 +675,12 @@ fn an_empty_tag_list_says_how_to_create_one() {
         .output()
         .unwrap();
     assert!(!String::from_utf8_lossy(&out.stdout).contains("No tags"));
+    takewhale()
+        .args(["tag", "list", "-q"])
+        .current_dir(t.path())
+        .assert()
+        .success()
+        .stdout("");
 }
 
 /// #218: deleting a tag prints the id it pointed to, so it can be made again.

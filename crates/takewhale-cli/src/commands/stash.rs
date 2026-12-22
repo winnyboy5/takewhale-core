@@ -184,6 +184,10 @@ pub struct ListOpts {
     /// Show verbose output
     #[arg(short, long)]
     pub verbose: bool,
+
+    /// Quiet mode
+    #[arg(short, long)]
+    pub quiet: bool,
 }
 
 #[derive(Parser, Debug)]
@@ -740,7 +744,9 @@ impl StashCmd {
         }
 
         if stash_list.is_empty() {
-            println!("No stashes found");
+            if !opts.quiet {
+                println!("No stashes found");
+            }
             return Ok(());
         }
 
@@ -797,7 +803,10 @@ impl StashCmd {
             "Branch:   {}",
             stash_entry.branch.as_deref().unwrap_or("unknown")
         );
-        println!("Commit:   {}", stash_entry.commit_oid);
+        println!(
+            "Commit:   {}",
+            output::short_id(&stash_entry.commit_oid, false)
+        );
         println!("Date:     {}", stash_entry.timestamp);
 
         Ok(())

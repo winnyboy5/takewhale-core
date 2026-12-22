@@ -40,7 +40,7 @@ For `reflog` and `reflog show`:
 | Flag | What it does | Default |
 |---|---|---|
 | `-n`, `--count <COUNT>` | Show only the newest COUNT entries. | All |
-| `--all` | Show the reflog of every ref. Only on `reflog show`. | Off |
+| `--all` | Show the reflog of every ref. Only on `reflog show`. With `--quiet` and no entries at all, it prints nothing. | Off |
 | `-q`, `--quiet` | Print only the version ids. | Off |
 
 For `reflog expire`:
@@ -92,6 +92,8 @@ takewhale reflog main
 takewhale reflog -n 5
 takewhale reset --hard 3f9a2c1
 ```
+
+If you have unsaved changes, `reset --hard` asks before it discards them. Add `--yes` in scripts.
 
 Use the id from the reflog line. Takewhale does not accept `HEAD@{1}` as a version name, so copy the id instead.
 

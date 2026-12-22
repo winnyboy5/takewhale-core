@@ -6,6 +6,7 @@ import { expireUndo, headBranch, undoOffer } from '@/lib/undoOffer'
 import { useHistoryStore } from './history'
 import { useOpsStore } from './ops'
 import { useRepoStore } from './repo'
+import { sameRepo } from '@/lib/sameRepo'
 
 /** Branches view state: list plus create / switch / rename / delete. */
 export const useBranchesStore = defineStore('branches', () => {
@@ -59,22 +60,24 @@ export const useBranchesStore = defineStore('branches', () => {
     isSwitch = false,
     /** `action`: the success toast's Undo. `again`: this is the Undo itself, and this repeats it. */
     undo: { action?: () => ToastItem['action']; again?: () => void } = {},
+    /** Throws work away: no Retry, the person has to ask (and be asked) again. */
+    noRetry = false,
   ) {
     if (!repo.path || busy.value) return false
     const root = repo.path
     busy.value = true
     actionError.value = null
+    const again = noRetry ? undefined : (undo.again ?? sameRepo(root, () => void act(label, run, done, isSwitch, undo)))
     try {
       // A failed Undo gets the error toast too: the person may not be on this page.
-      const repeat = undo.again ?? (() => void act(label, run, done, isSwitch, undo))
-      await ops.track({ kind: 'other', label, bannered: !undo.again, retry: repeat, action: undo.action }, (report, id) => {
+      await ops.track({ kind: 'other', label, bannered: !undo.again, retry: again, noRetry, action: undo.action }, (report, id) => {
         if (isSwitch) switchOpId.value = id
         return run(root, report)
       }, () => done)
       return true
     } catch (e) {
       actionError.value = toApiError(e)
-      retry.value = undo.again ?? (() => void act(label, run, done, isSwitch, undo))
+      retry.value = again
       return false
     } finally {
       busy.value = false
@@ -91,7 +94,7 @@ export const useBranchesStore = defineStore('branches', () => {
     const run = (r: string, report: (p: Progress) => void) => api.branchSwitch(r, name, report, opts)
     if (!root || busy.value) return Promise.resolve(false)
     expireUndo()
-    if (opts?.force) return act(label, run, `Switched to ${name}`, true)
+    if (opts?.force) return act(label, run, `Switched to ${name}`, true, {}, true)
 
     /** The checked-out branch with its newest version, or undefined (detached, no versions, unreadable). */
     const at = () =>
@@ -125,11 +128,11 @@ export const useBranchesStore = defineStore('branches', () => {
   /** Make a local branch that follows a remote-tracking one (`origin/feature`) and switch to it. */
   const checkoutRemote = (remoteName: string) => switchTo(remoteName, { create: true, track: true })
   const remove = (name: string, opts?: BranchDeleteOpts) =>
-    act(`Delete branch ${name}`, (root) => api.branchDelete(root, name, opts), `Deleted branch ${name}`)
+    act(`Delete branch ${name}`, (root) => api.branchDelete(root, name, opts), `Deleted branch ${name}`, false, {}, opts?.force)
   /** Forget a remote-tracking branch on this computer; nothing changes on the server. */
   const forgetRemote = (name: string) => remove(name, { remote: true })
   const rename = (from: string, to: string, overwrite = false) =>
-    act(`Rename ${from}`, (root) => api.branchRename(root, from, to, overwrite), `Renamed ${from} to ${to}`)
+    act(`Rename ${from}`, (root) => api.branchRename(root, from, to, overwrite), `Renamed ${from} to ${to}`, false, {}, overwrite)
   const protect = (name: string) =>
     act(`Protect ${name}`, (root) => api.branchProtect(root, name, false), `Protected ${name}`)
   const unprotect = (name: string) => act(`Remove protection from ${name}`, (root) => api.branchProtect(root, name, true), `${name} is no longer protected`)

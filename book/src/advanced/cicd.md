@@ -148,7 +148,7 @@ takewhale --machine -C my-project status
 ```
 
 Commands that ask before deleting, such as `restore` and `gc`, need `--yes` in scripts.
-`stash clear` needs `--yes`.
+`stash clear` needs `--yes`, and so does `reset --hard` when it would discard unsaved changes.
 
 ## Test against a local MinIO
 

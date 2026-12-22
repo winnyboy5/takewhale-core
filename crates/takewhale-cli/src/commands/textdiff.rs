@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
+use std::fmt::Write as _;
 
 /// Largest side read for a line diff. Same cutoff as `diff`'s binary sniff.
 pub const MAX_SIDE: u64 = 8 * 1024 * 1024;
@@ -156,18 +157,22 @@ pub fn compare(old: &Side, new: &Side) -> FileText {
 pub fn render(path: &str, t: &FileText) -> String {
     let mut s = String::new();
     match t.kind.as_str() {
-        "binary" => s.push_str(&format!("{path}: binary file, no line-by-line changes\n")),
-        "too_large" => s.push_str(&format!(
-            "{path}: too large to compare line by line (over {} MiB)\n",
-            MAX_SIDE / (1024 * 1024)
-        )),
+        "binary" => _ = writeln!(s, "{path}: binary file, no line-by-line changes"),
+        "too_large" => {
+            _ = writeln!(
+                s,
+                "{path}: too large to compare line by line (over {} MiB)",
+                MAX_SIDE / (1024 * 1024)
+            )
+        }
         _ => {
-            s.push_str(&format!("--- a/{path}\n+++ b/{path}\n"));
+            let _ = writeln!(s, "--- a/{path}\n+++ b/{path}");
             for h in &t.hunks {
-                s.push_str(&format!(
-                    "@@ -{},{} +{},{} @@\n",
+                let _ = writeln!(
+                    s,
+                    "@@ -{},{} +{},{} @@",
                     h.old_start, h.old_lines, h.new_start, h.new_lines
-                ));
+                );
                 for l in &h.lines {
                     s.push_str(&l.kind);
                     s.push_str(&l.text);
@@ -175,9 +180,10 @@ pub fn render(path: &str, t: &FileText) -> String {
                 }
             }
             if t.truncated {
-                s.push_str(&format!(
-                    "... more than {MAX_LINES} lines changed; the rest is not shown\n"
-                ));
+                let _ = writeln!(
+                    s,
+                    "... more than {MAX_LINES} lines changed; the rest is not shown"
+                );
             }
         }
     }

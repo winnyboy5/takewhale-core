@@ -330,12 +330,12 @@ impl DiffCmd {
         println!("{} Comparing commits:", style("📊").cyan().bold());
         println!(
             "  From: {} ({})",
-            from_oid,
+            crate::output::short_id(&from_oid.to_hex(), false),
             from_commit.message.lines().next().unwrap_or("")
         );
         println!(
             "  To:   {} ({})",
-            to_oid,
+            crate::output::short_id(&to_oid.to_hex(), false),
             to_commit.message.lines().next().unwrap_or("")
         );
         println!();

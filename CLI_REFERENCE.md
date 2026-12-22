@@ -87,7 +87,7 @@ you fix a conflict. `pull --continue` only tells you to run `merge --continue`.
 | Command | What it does | Book page |
 |---------|--------------|-----------|
 | `remote` | `add`, `remove`, `list`, `rename`, `show`, `set-url`, `ls-tree`, `ping`, and `repos` for admins | [remote](book/src/cli/remote.md) |
-| `push` | Send your versions to the server. A new branch needs `-u <remote> <branch>` the first time | [push](book/src/cli/push.md) |
+| `push` | Send your versions to the server. On a new branch other than `main` or `master`, plain `push` needs `-u <remote> <branch>` the first time | [push](book/src/cli/push.md) |
 | `fetch` | Get new versions without changing your files. Lists new server branches | [fetch](book/src/cli/fetch.md) |
 | `pull` | Fetch and merge (or `--rebase`) in one step | [pull](book/src/cli/pull.md) |
 | `download` | Download one file by path, with no clone needed | [download](book/src/cli/download.md) |

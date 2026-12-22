@@ -81,8 +81,8 @@ takewhale diff -p HEAD~1 HEAD
 
 ```text
 📊 Comparing commits:
-  From: 0ca0dbe… (Add hero)
-  To:   a1ee632… (Edit notes)
+  From: 0ca0dbe (Add hero)
+  To:   a1ee632 (Edit notes)
 
   modified: notes.txt
 

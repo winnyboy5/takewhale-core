@@ -2894,10 +2894,7 @@ pub async fn complete_pack(
     // holding only this pack, and every older pack on disk would stay hidden
     // until a restart. Load first; it takes the lock itself, so it must run
     // before we take it below. Its merge keeps anything registered meanwhile.
-    let is_cold = !state.pack_index.read().await.contains_key(&repo);
-    if is_cold {
-        load_jsonl_index(&state, &repo, &repo_path).await?;
-    }
+    ensure_pack_index(&state, &repo, &repo_path).await?;
     // Hold write lock for both JSONL write and in-memory update so concurrent
     // complete_pack calls don't interleave their appends (F9 concurrency guard).
     // The unverified-set registration happens under this SAME lock so it can
@@ -3108,13 +3105,7 @@ pub async fn locate_chunks(
     }
 
     // Lazy-load from JSONL if this repo has no entry in the in-memory index yet.
-    {
-        let idx = state.pack_index.read().await;
-        if !idx.contains_key(&repo) {
-            drop(idx);
-            load_jsonl_index(&state, &repo, &repo_path).await?;
-        }
-    }
+    ensure_pack_index(&state, &repo, &repo_path).await?;
 
     let idx = state.pack_index.read().await;
     let repo_idx = match idx.get(&repo) {

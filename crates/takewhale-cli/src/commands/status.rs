@@ -404,7 +404,10 @@ impl StatusCmd {
             // `-sb`: one plain `## <branch>` line above the short lines.
             match &branch_state {
                 BranchState::OnBranch(name) => println!("## {name}"),
-                BranchState::Detached(oid) => println!("## HEAD (detached at {oid})"),
+                BranchState::Detached(oid) => println!(
+                    "## HEAD (detached at {})",
+                    output::short_id(&oid.to_hex(), false)
+                ),
                 BranchState::NoCommitsYet => println!("## main (no commits yet)"),
                 BranchState::Invalid => println!("## HEAD (invalid)"),
             }
@@ -418,7 +421,10 @@ impl StatusCmd {
                     output::success(&line);
                 }
                 BranchState::Detached(oid) => {
-                    output::info(&format!("HEAD detached at {}", oid));
+                    output::info(&format!(
+                        "HEAD detached at {}",
+                        output::short_id(&oid.to_hex(), false)
+                    ));
                 }
                 BranchState::NoCommitsYet => {
                     // Empty repo: HEAD doesn't exist yet, infer branch from init config

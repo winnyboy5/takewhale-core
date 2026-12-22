@@ -157,7 +157,7 @@ secret_access_key = "..."
 |-----|--------------|---------|
 | `bucket` | Bucket name. The bucket must exist already. | required |
 | `region` | Bucket region | required |
-| `endpoint` | Address of an S3-compatible service. Leave it out for Amazon S3. | not set |
+| `endpoint` | Address of an S3-compatible service. Leave it out, or set it to `""`, for Amazon S3. | not set |
 | `prefix` | Folder inside the bucket | `""` |
 | `access_key_id` | Access key | needed in practice |
 | `secret_access_key` | Secret key | needed in practice |

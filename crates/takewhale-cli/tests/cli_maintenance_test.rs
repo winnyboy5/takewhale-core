@@ -337,6 +337,7 @@ fn test_gc_preserves_commit_reachable_only_via_annotated_tag() {
         .arg("tag")
         .arg("show")
         .arg("relB")
+        .arg("-v")
         .current_dir(temp_dir.path())
         .output()
         .unwrap();

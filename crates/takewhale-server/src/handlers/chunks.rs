@@ -44,13 +44,7 @@ pub async fn check_chunks_exist(
     let storage = get_or_init_storage(&state, &repo_path).await?;
 
     // Lazy-load pack index from JSONL if not yet warm (mirrors locate_chunks).
-    {
-        let idx = state.pack_index.read().await;
-        if !idx.contains_key(&repo) {
-            drop(idx);
-            load_jsonl_index(&state, &repo, &repo_path).await?;
-        }
-    }
+    ensure_pack_index(&state, &repo, &repo_path).await?;
 
     // Build set of chunks stored in packs for this repo (pack-index-aware).
     let in_pack_set: std::collections::HashSet<String> = {
@@ -1232,13 +1226,7 @@ pub async fn upload_chunk_delta(
     let packed_base = if odb.chunk_exists(&base_oid).await.unwrap_or(false) {
         None
     } else {
-        {
-            let idx = state.pack_index.read().await;
-            if !idx.contains_key(&repo) {
-                drop(idx);
-                load_jsonl_index(&state, &repo, &repo_path).await?;
-            }
-        }
+        ensure_pack_index(&state, &repo, &repo_path).await?;
         let loc = {
             let idx = state.pack_index.read().await;
             // Index keys are lowercase; the header passed validation in any case.
@@ -1582,13 +1570,7 @@ pub async fn batch_get_pack_chunks(
     let storage = get_or_init_storage(&state, &repo_path).await?;
 
     // Lazy-load pack index from JSONL if not yet warm (mirrors locate_chunks).
-    {
-        let idx = state.pack_index.read().await;
-        if !idx.contains_key(&repo) {
-            drop(idx);
-            load_jsonl_index(&state, &repo, &repo_path).await?;
-        }
-    }
+    ensure_pack_index(&state, &repo, &repo_path).await?;
 
     // Validate every requested entry against the server's own pack_index —
     // never trust client-supplied offset/length for the actual fetch. Entries

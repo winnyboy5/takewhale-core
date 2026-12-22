@@ -757,11 +757,8 @@ fn printed_value(key: &str, value: &str) -> String {
 /// the repo config's for `.takewhale/config.toml`, the user config's for
 /// `--global`, so `config get` never shows a file the rest ignores (#128).
 fn read_doc(path: &Path) -> Result<DocumentMut> {
-    read_doc_bounded(path, MAX_CONFIG_DOC_BYTES)
+    read_doc_bounded(path, takewhale_config::user::MAX_CONFIG_FILE_BYTES)
 }
-
-/// The repo config's bound, shared with `takewhale_config`'s loader.
-const MAX_CONFIG_DOC_BYTES: u64 = takewhale_config::user::MAX_CONFIG_FILE_BYTES;
 
 fn read_global_doc(path: &Path) -> Result<DocumentMut> {
     read_doc_bounded(path, takewhale_config::user::MAX_USER_CONFIG_BYTES)
@@ -1156,7 +1153,7 @@ mod tests {
         let big = tmp.path().join("big.toml");
         std::fs::write(
             &big,
-            "# pad\n".repeat(MAX_CONFIG_DOC_BYTES as usize / 6 + 1),
+            "# pad\n".repeat(takewhale_config::user::MAX_CONFIG_FILE_BYTES as usize / 6 + 1),
         )
         .unwrap();
         assert!(read_doc(&big).is_err());

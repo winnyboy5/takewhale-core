@@ -70,7 +70,7 @@ takewhale push
 takewhale push -u origin feature/hero-shot
 ```
 
-A new branch other than `main` or `master` needs `-u` or `--no-track` the first time.
+With no `REFSPEC`, a new branch other than `main` or `master` needs `-u` or `--no-track` the first time.
 
 ### Send every branch and tag
 

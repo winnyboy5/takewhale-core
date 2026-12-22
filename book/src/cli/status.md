@@ -92,7 +92,7 @@ With `-b`, the branch line shows the upstream when one is set:
 | `On branch: main — origin/main: ahead 2` | You have 2 versions the server lacks. |
 | `On branch: main — origin/main: behind 1` | The server has 1 version you lack. |
 | `On branch: main — origin/main: ahead 2, behind 1` | Both sides have new versions. |
-| `HEAD detached at <id>` | You are not on a branch. |
+| `HEAD detached at <id>` | You are not on a branch. `<id>` is 7 characters; `-v` shows it in full. |
 
 ## JSON output
 

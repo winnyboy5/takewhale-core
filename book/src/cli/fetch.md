@@ -45,6 +45,8 @@ flowchart LR
 
 `fetch` also downloads tags.
 
+If one new remote branch cannot be saved on your computer, the others are still saved and `fetch` then reports the error.
+
 ### New branches on the server
 
 A plain `fetch` also checks the server's other branches. A branch made since your last fetch or clone gets a remote branch and is listed:

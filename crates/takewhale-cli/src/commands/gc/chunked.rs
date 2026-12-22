@@ -17,7 +17,9 @@ use super::{GarbageCollector, GcOptions, GcStats};
 use anyhow::{Context, Result};
 use console::style;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use takewhale_versioning::atomic_write::write_atomic;
 use takewhale_versioning::{CHUNKED_ZP_MAX_DEPTH, Oid};
 use tracing::warn;
 
@@ -86,21 +88,14 @@ impl KeptList {
         for (oid, kept) in &self.0 {
             match kept {
                 Kept::Depth { base } => {
-                    text.push_str(&format!("{} depth {}\n", oid.to_hex(), base.to_hex()))
+                    _ = writeln!(text, "{} depth {}", oid.to_hex(), base.to_hex())
                 }
-                Kept::Gate { base, unique } => text.push_str(&format!(
-                    "{} gate {} {unique}\n",
-                    oid.to_hex(),
-                    base.to_hex()
-                )),
+                Kept::Gate { base, unique } => {
+                    _ = writeln!(text, "{} gate {} {unique}", oid.to_hex(), base.to_hex())
+                }
             }
         }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path).context("replacing the kept list")
+        write_atomic(&path, text.as_bytes()).context("replacing the kept list")
     }
 }
 
@@ -144,17 +139,9 @@ pub(super) fn save_pending(repo_root: &Path, stats: &GcStats) -> Result<()> {
         stats.large_zp_bytes
     );
     for (key, n) in &stats.large_freeable {
-        text.push_str(&format!(
-            "{key} {n}
-"
-        ));
+        let _ = writeln!(text, "{key} {n}");
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path).context("replacing the freeable list")
+    write_atomic(&path, text.as_bytes()).context("replacing the freeable list")
 }
 
 /// Does a kept line still hold? `base` is today's next newer version and
