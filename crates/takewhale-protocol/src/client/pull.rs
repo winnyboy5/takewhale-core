@@ -124,7 +124,11 @@ async fn get_chunk_with_retry(
     let hex = chunk_id.to_hex();
     let mut attempt = 0u32;
     loop {
-        let outcome = client.get(url).send().await;
+        let outcome = client
+            .get(url)
+            .send()
+            .await
+            .map_err(crate::http_error::redact);
         let retryable = match &outcome {
             Ok(r) => chunk_get_is_transient(r.status()),
             Err(_) => true,
@@ -258,7 +262,7 @@ async fn read_chunk_body_with_retry(
     let mut response = first;
     let mut attempt = 0u32;
     loop {
-        match response.bytes().await {
+        match response.bytes().await.map_err(crate::http_error::redact) {
             Ok(b) => return Ok(b),
             Err(e) => {
                 if attempt >= max {
@@ -351,7 +355,7 @@ async fn stream_chunk_body_to_file_with_retry(
                     written += b.len() as u64;
                 }
                 Err(e) => {
-                    failure = Some(e);
+                    failure = Some(crate::http_error::redact(e));
                     break;
                 }
             }
@@ -525,9 +529,9 @@ impl ProtocolClient {
                 .await
                 .context("Failed to parse want response")?;
 
+            // No URL: the base URL may carry a password.
             tracing::debug!(
-                "GET {} (streaming, request_id: {})",
-                pack_url,
+                "GET /objects/pack (streaming, request_id: {})",
                 want_response.request_id
             );
 

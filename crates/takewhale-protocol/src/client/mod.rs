@@ -953,6 +953,7 @@ where
         let resp = match make().await {
             Ok(resp) => resp,
             Err(e) => {
+                let e = crate::http_error::redact(e);
                 let wait = pack_put_backoff_ms(attempt);
                 if matches!(retry, Retry::Never)
                     // A request reqwest could not build (bad URL, bad header) never
@@ -1078,8 +1079,12 @@ impl ProtocolClient {
         // {push,pull,clone}.rs), so "one client instance" already matches
         // "one user-facing operation".
         let operation_id = generate_operation_id();
+        // Endpoints are appended to this, so a query or fragment can never
+        // work; it would only carry a token into every error and log line.
+        let mut base_url: String = base_url.into();
+        base_url.truncate(base_url.find(['?', '#']).unwrap_or(base_url.len()));
         Self {
-            base_url: base_url.into(),
+            base_url,
             client: build_control_plane_client(&credentials, &operation_id),
             credentials,
             operation_id,
@@ -1382,7 +1387,7 @@ pub(crate) async fn download_chunk_direct(
     for (k, v) in headers {
         req = req.header(k.as_str(), v.as_str());
     }
-    let resp = req.send().await?;
+    let resp = req.send().await.map_err(crate::http_error::redact)?;
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
         let ct = resp
@@ -1415,7 +1420,7 @@ pub(crate) async fn download_chunk_direct(
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
+        let chunk = chunk.map_err(crate::http_error::redact)?;
         buf.extend_from_slice(&chunk);
     }
     Ok(buf)
@@ -1445,7 +1450,7 @@ pub(crate) async fn download_chunk_ranged(
         for (k, v) in headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        let resp = req.send().await?;
+        let resp = req.send().await.map_err(crate::http_error::redact)?;
         if resp.status().as_u16() == 206 {
             resp.headers()
                 .get("content-range")
@@ -1481,7 +1486,7 @@ pub(crate) async fn download_chunk_ranged(
             }
             req = req.header("Range", format!("bytes={start}-{end}"));
             async move {
-                let resp = req.send().await?;
+                let resp = req.send().await.map_err(crate::http_error::redact)?;
                 if resp.status().as_u16() == 200 {
                     // Server returned full body instead of 206 — not range-capable.
                     anyhow::bail!("server returned 200 instead of 206 for Range request");
@@ -1491,7 +1496,11 @@ pub(crate) async fn download_chunk_ranged(
                     "range GET returned unexpected status {}",
                     resp.status()
                 );
-                let data = resp.bytes().await?.to_vec();
+                let data = resp
+                    .bytes()
+                    .await
+                    .map_err(crate::http_error::redact)?
+                    .to_vec();
                 anyhow::Ok((i, data))
             }
         })
@@ -1777,7 +1786,8 @@ pub(crate) async fn upload_object_mpu(
                 .header(reqwest::header::CONTENT_LENGTH, part_data.len())
                 .body(part_data.clone())
                 .send()
-                .await;
+                .await
+                .map_err(crate::http_error::redact);
 
             match result {
                 Ok(r) if r.status().is_success() => {
@@ -2872,6 +2882,35 @@ pub(crate) mod send_control_tests {
     async fn get(url: &str, retry: Retry) -> reqwest::Result<reqwest::Response> {
         let client = reqwest::Client::new();
         send_control("GET /x", retry, || client.get(url).send()).await
+    }
+
+    #[tokio::test]
+    async fn a_send_error_names_the_url_without_its_query() {
+        let url = "http://127.0.0.1:9/x?token=made-up-token";
+        let e = get(url, Retry::Never).await.expect_err("nothing listens");
+        let text = format!("{e} {e:?}");
+        assert!(text.contains("127.0.0.1:9/x"), "{text}");
+        assert!(!text.contains("made-up"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_direct_download_error_names_the_url_without_its_query() {
+        crate::ensure_crypto_provider();
+        let client = reqwest::Client::new();
+        let url = "http://127.0.0.1:9/k?X-Amz-Signature=made-up";
+        let e = super::download_chunk_direct(&client, url, &[], "", 0)
+            .await
+            .expect_err("nothing listens");
+        let text = format!("{e:#} {e:?}");
+        assert!(text.contains("127.0.0.1:9/k"), "{text}");
+        assert!(!text.contains("made-up"), "{text}");
+    }
+
+    #[test]
+    fn a_base_url_loses_its_query() {
+        crate::ensure_crypto_provider();
+        let client = super::ProtocolClient::new("http://h/r?token=made-up#frag");
+        assert_eq!(client.base_url, "http://h/r");
     }
 
     #[tokio::test]

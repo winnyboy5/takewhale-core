@@ -124,6 +124,16 @@ pub async fn fail(method: &str, path: &str, resp: reqwest::Response) -> anyhow::
     http_error(method, path, status, &body).into()
 }
 
+/// A transport error as it may be logged or shown: the URL keeps its host and
+/// path but loses its query, which can hold a token or a presigned signature.
+pub(crate) fn redact(mut e: reqwest::Error) -> reqwest::Error {
+    if let Some(url) = e.url_mut() {
+        url.set_query(None);
+        url.set_fragment(None);
+    }
+    e
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

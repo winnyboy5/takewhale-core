@@ -104,7 +104,7 @@ pub struct ReflogCmd {
     pub count: Option<usize>,
 
     /// Quiet mode - only show OIDs
-    #[arg(short, long)]
+    #[arg(from_global)]
     pub quiet: bool,
 }
 

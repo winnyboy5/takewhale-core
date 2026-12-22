@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
+// Copyright (C) 2025-2026 Aswin Krishnamoorthy
 
 //! Aborts an S3 multipart upload that was not stored, including when the
 //! future running it is dropped (client disconnect, outer timeout). Parts left

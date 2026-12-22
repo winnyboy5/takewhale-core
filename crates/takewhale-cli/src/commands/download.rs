@@ -390,27 +390,33 @@ pub(super) async fn default_remote_ref(
 /// URL's shape (`scheme://host[:port]/repo/path...`) doesn't need general
 /// URL parsing to split at the first two `/`.
 fn split_repo_url(url_str: &str) -> Result<(String, String)> {
-    let (scheme, rest) = url_str
-        .split_once("://")
-        .ok_or_else(|| anyhow::anyhow!("Invalid URL '{url_str}': missing scheme"))?;
+    let (scheme, rest) = url_str.split_once("://").ok_or_else(|| {
+        anyhow::anyhow!(
+            "Invalid URL '{}': missing scheme",
+            crate::output::bare_url(url_str)
+        )
+    })?;
     let (authority, path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx + 1..]),
         None => (rest, ""),
     };
+    // A query is no part of the file name and can hold a token. `#` can be.
+    let path = path.split('?').next().unwrap_or(path);
     let mut segments = path.split('/').filter(|s| !s.is_empty());
     let repo = segments.next().ok_or_else(|| {
         anyhow::anyhow!(
             "URL must include a repository segment and a file path, \
              e.g. http://host/my-repo/path/to/file (got '{}')",
-            url_str
+            crate::output::bare_url(url_str)
         )
     })?;
     let file_path: String = segments.collect::<Vec<_>>().join("/");
     if file_path.is_empty() {
         anyhow::bail!(
             "URL must include a file path after the repository segment '{}' (got '{}')",
-            repo,
-            url_str
+            // The segment ends the path, so a fragment can be stuck to it.
+            repo.split('#').next().unwrap_or(repo),
+            crate::output::bare_url(url_str)
         );
     }
     Ok((format!("{scheme}://{authority}/{repo}"), file_path))
@@ -475,6 +481,20 @@ mod tests {
     #[test]
     fn validate_no_path_traversal_accepts_normal_path() {
         assert!(validate_no_path_traversal("assets/logo.png").is_ok());
+    }
+
+    #[test]
+    fn split_repo_url_leaves_a_query_out_of_the_file_path() {
+        let (base, path) = split_repo_url("http://h/repo/a.bin?token=made-up").unwrap();
+        assert_eq!((base.as_str(), path.as_str()), ("http://h/repo", "a.bin"));
+    }
+
+    #[test]
+    fn split_repo_url_keeps_a_hash_in_a_file_name() {
+        assert_eq!(
+            split_repo_url("http://h/repo/a#1.bin").unwrap().1,
+            "a#1.bin"
+        );
     }
 
     #[test]

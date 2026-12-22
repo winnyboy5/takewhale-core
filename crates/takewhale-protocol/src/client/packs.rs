@@ -1000,7 +1000,13 @@ async fn fetch_pack_slices_presigned(
         let mut attempt: u32 = 0;
         let body = loop {
             attempt += 1;
-            let why: String = match client.get(url).header("Range", &hdr).send().await {
+            let why: String = match client
+                .get(url)
+                .header("Range", &hdr)
+                .send()
+                .await
+                .map_err(crate::http_error::redact)
+            {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     if !range_status_trusted(status, range_start) {
@@ -1019,7 +1025,7 @@ async fn fetch_pack_slices_presigned(
                             ),
                         }
                     } else {
-                        match resp.bytes().await {
+                        match resp.bytes().await.map_err(crate::http_error::redact) {
                             Ok(b) if b.len() >= expected_len => break b,
                             Ok(b) => {
                                 format!("short body: got {} of {} bytes", b.len(), expected_len)

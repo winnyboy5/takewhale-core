@@ -17,13 +17,13 @@ use takewhale_versioning::{
     ChunkStrategy, Commit, Index, IndexEntry, ObjectDatabase, ObjectType, Oid, RefDatabase, Tree,
 };
 
+/// #220: `commit --include` shows byte progress once its files reach this size.
+pub const INCLUDE_PROGRESS_MIN_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Stage files for commit (reusable by other commands like commit --include)
 ///
 /// This function performs the same staging logic as the add command, allowing
 /// other commands to stage files without reimplementing the chunking/hashing/delta logic.
-/// #220: `commit --include` shows byte progress once its files reach this size.
-pub const INCLUDE_PROGRESS_MIN_BYTES: u64 = 8 * 1024 * 1024;
-
 pub async fn stage_files_for_commit(
     paths: &[String],
     repo_root: &std::path::Path,

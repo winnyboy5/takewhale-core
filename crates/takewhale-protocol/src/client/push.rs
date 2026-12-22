@@ -1239,7 +1239,7 @@ impl ProtocolClient {
                                         req = req.header(k.as_str(), v.as_str());
                                     }
 
-                                    match req.body(chunk_data.clone()).send().await {
+                                    match req.body(chunk_data.clone()).send().await.map_err(crate::http_error::redact) {
                                         Ok(r) if put_landed(r.status(), r.headers()) => {
                                             direct_succeeded = true;
                                             break 'direct;
@@ -2128,7 +2128,7 @@ impl ProtocolClient {
                                             req = req.header(k.as_str(), v.as_str());
                                         }
 
-                                        match req.body(chunk_data.clone()).send().await {
+                                        match req.body(chunk_data.clone()).send().await.map_err(crate::http_error::redact) {
                                             Ok(r) if put_landed(r.status(), r.headers()) => {
                                                 direct_succeeded = true;
                                                 break 'direct;

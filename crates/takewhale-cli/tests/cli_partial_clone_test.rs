@@ -6,6 +6,7 @@
 //! as in the lazy-clone tests.
 
 use assert_cmd::Command;
+use predicates::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -744,4 +745,51 @@ async fn one_command_connects_once_for_many_downloads() {
         "show must download the two old files one by one: {fetches}"
     );
     assert_eq!(connects, 1, "{fetches} downloads must share one connection");
+}
+
+/// A failed download names the stored URL without its
+/// password. The `)` ends a URL in free text, so only `bare_url` hides it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn errors_that_name_a_stored_url_hide_its_password() {
+    let (_server, parent, url, _versions) = three_versions().await;
+    let part = parent.path().join("part");
+    run(
+        parent.path(),
+        &["clone", "--partial", &url, part.to_str().unwrap()],
+    );
+    // No such repository on the live server, so the download fails at once.
+    let secret = url
+        .replacen("http://", "http://ci:made-up-pa)ss@", 1)
+        .replace("/media", "/nope");
+    let shown = url.replace("/media", "/nope");
+    run(&part, &["remote", "set-url", "origin", &secret]);
+    takewhale()
+        .args(["restore", "--source", "HEAD~2", "-y", "scene.bin"])
+        .current_dir(&part)
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(format!("({shown})")))
+        .stderr(predicates::str::contains("made-up").not());
+}
+
+/// So does a refused resume of another source's interrupted clone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_resume_hides_the_stored_password() {
+    let (_server, parent, url, _versions) = three_versions().await;
+    let secret = url.replacen("http://", "http://ci:made-up-pa)ss@", 1) + "-other";
+    let shown = url.clone() + "-other";
+    let interrupted = parent.path().join("interrupted");
+    fs::create_dir_all(interrupted.join(".takewhale")).unwrap();
+    fs::write(
+        interrupted.join(".takewhale/CLONE_IN_PROGRESS"),
+        format!("url={secret}\nbranch=main\n"),
+    )
+    .unwrap();
+    takewhale()
+        .args(["clone", &url, interrupted.to_str().unwrap()])
+        .current_dir(parent.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(format!("({shown} @ main)")))
+        .stderr(predicates::str::contains("made-up").not());
 }

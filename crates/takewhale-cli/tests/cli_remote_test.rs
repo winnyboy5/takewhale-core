@@ -633,7 +633,114 @@ fn test_remote_show_hides_url_credentials_in_the_error() {
         .current_dir(repo.path())
         .assert()
         .success()
-        .stdout(predicate::str::contains("url (http://127.0.0.1:9/repo)"));
+        .stdout(predicate::str::contains(
+            "url (http://127.0.0.1:9/repo/info/refs)",
+        ));
+}
+
+#[test]
+fn test_clone_of_an_unknown_scheme_hides_url_credentials() {
+    let temp_dir = TempDir::new().unwrap();
+    let other_scheme = SECRET_URL.replacen("http", "ssh", 1);
+    assert_url_scrubbed(temp_dir.path(), &["clone", &other_scheme]);
+}
+
+#[test]
+fn test_download_url_without_a_file_hides_url_credentials() {
+    let temp_dir = TempDir::new().unwrap();
+    assert_url_scrubbed(temp_dir.path(), &["download", SECRET_URL]);
+}
+
+// The port makes the URL unparsable, so no part of it past the scheme shows.
+const BROKEN_URL: &str = "http://ci:made-up-pa)ss@127.0.0.1:bad/repo?token=made-up-token";
+
+/// Runs `args` in a repository whose origin is [`BROKEN_URL`].
+fn assert_invalid_url_hidden(args: &[&str]) {
+    let temp_dir = TempDir::new().unwrap();
+    init_repo(temp_dir.path());
+    takewhale()
+        .args(["remote", "add", "origin", BROKEN_URL])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+    takewhale()
+        .args(args)
+        .current_dir(temp_dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("'http://...' is not a valid URL"))
+        .stderr(predicate::str::contains("made-up").not());
+}
+
+#[test]
+fn test_repos_list_invalid_stored_url_hides_credentials() {
+    assert_invalid_url_hidden(&["remote", "repos", "list"]);
+}
+
+#[test]
+fn test_repos_list_invalid_typed_url_hides_credentials() {
+    assert_invalid_url_hidden(&["remote", "repos", "list", "--server", BROKEN_URL]);
+}
+
+#[test]
+fn test_logout_invalid_stored_url_hides_credentials() {
+    assert_invalid_url_hidden(&["auth", "logout"]);
+}
+
+#[test]
+fn test_logout_invalid_typed_url_hides_credentials() {
+    assert_invalid_url_hidden(&["auth", "logout", "--server", BROKEN_URL]);
+}
+
+/// Clones `url`, which has no server behind it, and returns everything printed.
+fn failed_clone(dir: &Path, url: &str) -> String {
+    let out = takewhale()
+        .args(["clone", url])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+#[test]
+fn test_clone_folder_is_not_named_after_userinfo() {
+    let temp_dir = TempDir::new().unwrap();
+    let text = failed_clone(temp_dir.path(), "http://ci:made-up-pw@127.0.0.1:9");
+    assert!(!text.contains("made-up"), "{text}");
+    assert!(
+        text.contains("Could not determine repository name"),
+        "{text}"
+    );
+}
+
+#[test]
+fn test_clone_folder_is_not_named_after_a_query() {
+    let temp_dir = TempDir::new().unwrap();
+    let url = "http://127.0.0.1:9/repo?token=made-up-token";
+    let text = failed_clone(temp_dir.path(), url);
+    assert!(!text.contains("made-up"), "{text}");
+    assert!(text.contains("Cloning into 'repo'"), "{text}");
+}
+
+#[test]
+fn test_clone_of_a_local_path_keeps_the_folder_name() {
+    let source = TempDir::new().unwrap();
+    let origin = source.path().join("source repo");
+    fs::create_dir(&origin).unwrap();
+    init_repo(&origin);
+    add_and_commit(&origin, "a.txt", "a", "a");
+    let parent = TempDir::new().unwrap();
+    takewhale()
+        .args(["clone", origin.to_str().unwrap()])
+        .current_dir(parent.path())
+        .assert()
+        .success();
+    assert!(parent.path().join("source repo/a.txt").exists());
 }
 
 #[test]

@@ -576,6 +576,7 @@ impl ServerTarget {
 async fn resolve_server_target(server: &Option<String>) -> Result<ServerTarget> {
     if let Some(url) = server {
         let origin = crate::repo::remote_origin(url).with_context(|| {
+            let url = crate::output::bare_url(url);
             format!("--server '{url}' is not a valid URL (need scheme://host[:port])")
         })?;
 
@@ -625,8 +626,10 @@ async fn resolve_server_target(server: &Option<String>) -> Result<ServerTarget> 
         .resolve_remote_url("origin")
         .map_err(|e| anyhow::anyhow!("{e}"))
         .context("no 'origin' remote configured; pass --server <URL>")?;
-    let origin = crate::repo::remote_origin(&remote_url)
-        .with_context(|| format!("remote 'origin' URL '{remote_url}' is not a valid URL"))?;
+    let origin = crate::repo::remote_origin(&remote_url).with_context(|| {
+        let url = crate::output::bare_url(&remote_url);
+        format!("remote 'origin' URL '{url}' is not a valid URL")
+    })?;
 
     Ok(ServerTarget::FromRepo {
         repo_root,

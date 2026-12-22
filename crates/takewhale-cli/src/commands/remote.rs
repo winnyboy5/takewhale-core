@@ -453,7 +453,10 @@ async fn repos_client(
         let origin = crate::repo::remote_origin(url).ok_or_else(|| {
             output::CodedError::new(
                 "invalid_args",
-                format!("--server '{url}' is not a valid URL (need scheme://host[:port])"),
+                format!(
+                    "--server '{}' is not a valid URL (need scheme://host[:port])",
+                    crate::output::bare_url(url)
+                ),
             )
         })?;
         let (creds, _) = crate::repo::resolve_credentials_for_origin(&origin);
@@ -467,8 +470,10 @@ async fn repos_client(
     let url = config
         .resolve_remote_url(name)
         .map_err(crate::output::remote_missing)?;
-    let origin = crate::repo::remote_origin(&url)
-        .ok_or_else(|| anyhow::anyhow!("remote '{name}' URL '{url}' is not a valid URL"))?;
+    let origin = crate::repo::remote_origin(&url).ok_or_else(|| {
+        let url = crate::output::bare_url(&url);
+        anyhow::anyhow!("remote '{name}' URL '{url}' is not a valid URL")
+    })?;
     let (creds, _) = crate::repo::resolve_credentials_tiered(&repo_root, &config, name);
     let client = takewhale_protocol::ProtocolClient::new(origin.clone()).with_credentials(creds);
     Ok((origin, client))

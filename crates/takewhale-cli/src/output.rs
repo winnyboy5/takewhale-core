@@ -522,21 +522,33 @@ pub fn bare_url(url: &str) -> String {
         }
         // A local path, `user@host:path` or a broken URL.
         _ => match url.split_once("://") {
+            // `u:pa://ss@h`, `h?t=x&next=http://y`: what looks like the scheme
+            // holds a password or a query.
+            Some((scheme, _)) if scheme.contains([':', '?', '@', '#']) => "...".to_string(),
             // Where a broken URL's secret ends cannot be told: show none of it.
             Some((scheme, rest)) if rest.contains(['@', '?', '#']) => format!("{scheme}://..."),
             Some(_) => url.to_string(),
-            None => match url.rsplit_once('@') {
-                // `user:password@host`. `C:\...` is a drive, not a user.
-                Some((userinfo, host))
-                    if userinfo.split_once(':').is_some_and(|(user, rest)| {
-                        !(user.contains(['/', '\\'])
-                            || user.len() == 1 && rest.starts_with(['/', '\\']))
-                    }) =>
-                {
-                    host.to_string()
-                }
-                _ => url.to_string(),
-            },
+            None => {
+                let (slashes, rest) = url.split_at(if url.starts_with("//") { 2 } else { 0 });
+                let rest = match rest.rsplit_once('@') {
+                    // `user:password@host`. `C:\...` is a drive, not a user.
+                    Some((userinfo, host))
+                        if userinfo.split_once(':').is_some_and(|(user, rest)| {
+                            !(user.contains(['/', '\\'])
+                                || user.len() == 1 && rest.starts_with(['/', '\\']))
+                        }) =>
+                    {
+                        host
+                    }
+                    _ => rest,
+                };
+                // A query can carry a token. `\\?\C:\...` is a Windows path.
+                let rest = match rest.split_once('?') {
+                    Some((before, _)) if !url.starts_with('\\') => before,
+                    _ => rest,
+                };
+                format!("{slashes}{rest}")
+            }
         },
     };
     shown.chars().filter(|c| !c.is_control()).collect()
@@ -564,12 +576,31 @@ mod scrub_tests {
     }
 
     #[test]
+    fn bare_url_hides_secrets_in_a_value_without_a_scheme() {
+        let wrong: Vec<_> = [
+            ("host:path?token=made-up", "host:path"),
+            ("git@host:r?token=made-up", "git@host:r"),
+            ("u:made-up?ss@h:r", "h:r"),
+            ("//u:made-up@h/r", "//h/r"),
+            ("//h/r?token=made-up", "//h/r"),
+            ("u:pa://made-up@h", "..."),
+            ("h/r?token=made-up&next=http://x", "..."),
+        ]
+        .into_iter()
+        .filter(|(stored, shown)| bare_url(stored) != *shown)
+        .map(|(stored, _)| (stored, bare_url(stored)))
+        .collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    #[test]
     fn bare_url_keeps_a_clean_value_as_stored() {
         for stored in [
             "http://Example.com:80",
             "https://h/a@b",
             "file:///srv/repos/a",
             "git@host:team/repo",
+            "//server/share/a@b",
             "../repos/a@b",
             r"C:\repos\a#1",
             r"D:\a@b",

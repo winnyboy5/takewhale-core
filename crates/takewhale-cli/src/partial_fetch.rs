@@ -182,7 +182,7 @@ async fn run_job(
         }
         joined = c.client.fetch_missing_objects(odb, oids).await;
     }
-    let url = c.url.clone();
+    let url = crate::output::bare_url(&c.url);
     if joined.is_err() {
         // Start from scratch next time: config, credentials and connection.
         *conn = None;

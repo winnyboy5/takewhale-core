@@ -124,8 +124,10 @@ impl CloneCmd {
                 "--partial needs a server URL: a clone from a local path copies every object"
             );
         }
-        let source_dir = dunce::canonicalize(&self.url)
-            .with_context(|| format!("Local clone source not found: '{}'", self.url))?;
+        let source_dir = dunce::canonicalize(&self.url).with_context(|| {
+            let url = output::bare_url(&self.url);
+            format!("Local clone source not found: '{url}'")
+        })?;
         if takewhale_versioning::partial::is_partial(&source_dir) {
             anyhow::bail!(
                 "'{}' is a partial clone, so it lacks large files; clone from its server instead",
@@ -140,7 +142,7 @@ impl CloneCmd {
                  existing local Takewhale repository (a directory containing `.takewhale`).\n\
                  To serve a local repo over HTTP, run:\n    \
                  takewhale-server -c takewhale-server.toml",
-                self.url
+                output::bare_url(&self.url)
             );
         }
 
@@ -293,7 +295,7 @@ impl CloneCmd {
                          source ({} @ {}).\n  Remove it, or re-run with the same URL and \
                          branch to resume it.",
                         target_dir.display(),
-                        marker.url,
+                        output::bare_url(&marker.url),
                         marker.branch
                     );
                 }
@@ -940,11 +942,13 @@ url = "{}"
         // e.g., http://localhost:3000/my-project -> my-project
         // Note: URLs always use forward slashes per RFC 3986, regardless of OS,
         // so rsplit('/') is correct for cross-platform URL parsing.
-        let url = self.url.trim_end_matches('/');
-        let name = url
-            .rsplit('/')
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("Could not determine repository name from URL"))?;
+        // Only the path names the folder: the rest can hold a password or token.
+        let shown = output::bare_url(&self.url);
+        let path = shown
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split_once('/'))
+            .map_or("", |(_, path)| path);
+        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
 
         if name.is_empty() {
             anyhow::bail!("Could not determine repository name from URL");

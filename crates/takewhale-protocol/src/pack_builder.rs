@@ -301,7 +301,7 @@ pub async fn upload_and_register(
             // Every send() error is retried, not a hand-picked subset: no
             // response arrived, so there is nothing to classify as permanent,
             // and the retry BUDGET already caps the cost of being wrong.
-            let resp = match req.send().await {
+            let resp = match req.send().await.map_err(crate::http_error::redact) {
                 Ok(r) => r,
                 Err(e) => {
                     let wait = pack_put_backoff_ms(attempt);
