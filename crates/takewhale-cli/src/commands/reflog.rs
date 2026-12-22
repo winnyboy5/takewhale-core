@@ -245,7 +245,8 @@ impl ReflogCmd {
             if self.quiet {
                 println!("{}", entry.new_oid.to_hex());
             } else {
-                let short_oid = &entry.new_oid.to_hex()[..7];
+                let hex = entry.new_oid.to_hex();
+                let short_oid = crate::output::short_id(&hex, false);
                 let timestamp = entry.committer.timestamp.format("%Y-%m-%d %H:%M:%S");
 
                 println!(
@@ -296,7 +297,8 @@ impl ReflogCmd {
                 );
 
                 for (i, entry) in entries.iter().enumerate().take(3) {
-                    let short_oid = &entry.new_oid.to_hex()[..7];
+                    let hex = entry.new_oid.to_hex();
+                    let short_oid = crate::output::short_id(&hex, false);
                     println!(
                         "    {}@{{{}}}: {} - {}",
                         ref_name,

@@ -698,7 +698,14 @@ fn tag_delete_prints_the_old_id() {
         .lines()
         .find(|l| l.contains("Deleted tag 'v1' (was "))
         .unwrap_or_else(|| panic!("no 'was' line in: {text}"));
-    let id = &line.split("(was ").nth(1).unwrap()[..12];
+    let id = line
+        .split("(was ")
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap();
+    assert_eq!(id.len(), 64, "{line}");
     takewhale()
         .args(["tag", "create", "v1", id])
         .current_dir(temp_dir.path())

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (C) 2025-2026 Aswin Krishnamoorthy
+
 //! #217: commands check what they need before they announce work, and the
 //! errors point at the right fix.
 
@@ -82,5 +85,6 @@ fn a_dirty_switch_reads_as_plain_words() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("before you switch branches"))
+        .stderr(predicate::str::contains("`takewhale stash push`"))
         .stderr(predicate::str::contains("before you branch switch").not());
 }

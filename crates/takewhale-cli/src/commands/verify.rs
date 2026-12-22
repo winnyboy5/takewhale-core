@@ -289,12 +289,12 @@ impl VerifyCmd {
 
         if !self.quiet {
             let start_str = start_oid
-                .map(|o| o.to_string()[..7].to_string())
+                .map(|o| crate::output::short_id(&o.to_string(), false).to_owned())
                 .unwrap_or_else(|| "(root)".to_string());
             println!(
                 "  Range: {} → {}",
                 style(&start_str).cyan(),
-                style(&end_oid.to_string()[..7]).cyan()
+                style(crate::output::short_id(&end_oid.to_string(), false)).cyan()
             );
         }
 
@@ -326,7 +326,7 @@ impl VerifyCmd {
                                 println!(
                                     "  {} {} {}",
                                     style("✓").green(),
-                                    &commit_oid.to_string()[..7],
+                                    crate::output::short_id(&commit_oid.to_string(), false),
                                     style(msg).dim()
                                 );
                             }
@@ -340,8 +340,8 @@ impl VerifyCmd {
                                     println!(
                                         "  {} {} missing tree {}",
                                         style("✗").red(),
-                                        &commit_oid.to_string()[..7],
-                                        &commit.tree.to_string()[..7]
+                                        crate::output::short_id(&commit_oid.to_string(), false),
+                                        crate::output::short_id(&commit.tree.to_string(), false)
                                     );
                                 }
                             }
@@ -353,7 +353,7 @@ impl VerifyCmd {
                                 println!(
                                     "  {} {} invalid commit: {}",
                                     style("✗").red(),
-                                    &commit_oid.to_string()[..7],
+                                    crate::output::short_id(&commit_oid.to_string(), false),
                                     e
                                 );
                             }
@@ -367,7 +367,7 @@ impl VerifyCmd {
                         println!(
                             "  {} {} missing or corrupt: {}",
                             style("✗").red(),
-                            &commit_oid.to_string()[..7],
+                            crate::output::short_id(&commit_oid.to_string(), false),
                             e
                         );
                     }

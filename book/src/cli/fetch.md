@@ -67,7 +67,7 @@ takewhale fetch
 
 ```text
 📥 Fetching from origin...
-  → main -> 6736c0a6
+  → main -> 6736c0a
 
 ✅ Fetched 1 branches (0 already up to date)
 ```

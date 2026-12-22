@@ -337,7 +337,7 @@ impl MergeCmd {
                     println!(
                         "{} Squash merge committed: {}",
                         style("✓").green().bold(),
-                        &commit_oid.to_string()[..7]
+                        crate::output::short_id(&commit_oid.to_string(), false)
                     );
                 }
                 if output::machine_mode() {
@@ -351,8 +351,8 @@ impl MergeCmd {
                     println!(
                         "{} Fast-forwarding {} -> {}",
                         style("✓").green(),
-                        &ff_info.from.to_string()[..7],
-                        &ff_info.to.to_string()[..7]
+                        crate::output::short_id(&ff_info.from.to_string(), false),
+                        crate::output::short_id(&ff_info.to.to_string(), false)
                     );
                 }
 
@@ -498,7 +498,7 @@ impl MergeCmd {
                     "{} {}: {}",
                     style("✓").green().bold(),
                     label,
-                    &commit_oid.to_string()[..7]
+                    crate::output::short_id(&commit_oid.to_string(), false)
                 );
             }
         } else {
@@ -750,7 +750,10 @@ impl MergeCmd {
 
         if !self.quiet() {
             println!("{} Merge continued successfully", style("✓").green());
-            println!("  Created merge commit: {}", commit_oid.to_hex());
+            println!(
+                "  Created merge commit: {}",
+                crate::output::short_id(&commit_oid.to_hex(), false)
+            );
         }
 
         if output::machine_mode() {

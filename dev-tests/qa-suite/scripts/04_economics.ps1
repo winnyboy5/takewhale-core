@@ -241,7 +241,7 @@ function New-QaChainRepo([string]$Name, [string[]]$Files, [string]$StreamCuts) {
       Copy-Item $f (Join-Path $rp "asset$ext") -Force
       Invoke-TW $rp @("add", "asset$ext") $Phase -TimeoutSec 3600 | Out-Null
       $c = Invoke-TW $rp @("commit", "-m", "v$i") $Phase -TimeoutSec 3600
-      $oids += $(if ($c.Out -match "Created commit ([0-9a-fA-F]{8,})") { $Matches[1] } else { $null })
+      $oids += $(if ($c.Out -match "Created commit ([0-9a-fA-F]{7,})") { $Matches[1] } else { $null })
     }
   } finally {
     if ($null -ne $saved) { $env:TAKEWHALE_STREAM_CUTS = $saved } else { Remove-Item Env:\TAKEWHALE_STREAM_CUTS -EA SilentlyContinue }

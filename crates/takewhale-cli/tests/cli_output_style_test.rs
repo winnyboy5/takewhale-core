@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (C) 2025-2026 Aswin Krishnamoorthy
+
 //! #216: commit, branch create and tag create print one style: the ✅ line
-//! with a short id (12 hex, safe to paste back), the full id with -v.
+//! with a short id (7 hex), the full id with -v.
 
 use assert_cmd::Command;
 use std::fs;
@@ -41,7 +44,7 @@ fn create_lines_share_one_style_and_a_short_id() {
     let c = tw(d, &["commit", "-m", "one"]);
     assert!(c.contains("✅ Created commit "), "{c}");
     let id = id_after(&c, "Created commit ");
-    assert_eq!(id.len(), 12, "{c}");
+    assert_eq!(id.len(), 7, "{c}");
     let b = tw(d, &["branch", "create", "b"]);
     assert_eq!(id_after(&b, "Created branch 'b' at "), id, "{b}");
     let t1 = tw(d, &["tag", "create", "v1"]);
@@ -54,6 +57,76 @@ fn create_lines_share_one_style_and_a_short_id() {
     assert!(long.starts_with(&id));
     // The short id works as a revision.
     tw(d, &["branch", "create", "d", &id]);
+}
+
+#[test]
+fn cherry_pick_prints_a_seven_digit_id() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    tw(d, &["init", "-q", "."]);
+    fs::write(d.join("a.txt"), "a").unwrap();
+    tw(d, &["add", "a.txt"]);
+    tw(d, &["commit", "-m", "one"]);
+    tw(d, &["branch", "switch", "-c", "side"]);
+    fs::write(d.join("b.txt"), "b").unwrap();
+    tw(d, &["add", "b.txt"]);
+    tw(d, &["commit", "-m", "two"]);
+    tw(d, &["branch", "switch", "main"]);
+    let out = tw(d, &["cherry-pick", "side"]);
+    for marker in [
+        "Starting cherry-pick on branch at ",
+        "Applying commit ",
+        "Created commit ",
+    ] {
+        assert_eq!(id_after(&out, marker).len(), 7, "{out}");
+    }
+}
+
+/// Run a printed `takewhale ...` command exactly as printed.
+fn run_printed(d: &std::path::Path, command: &str) -> String {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    assert_eq!(words[0], "takewhale", "{command}");
+    tw(d, &words[1..])
+}
+
+/// A label carries 7 digits; a command to paste carries the whole id, and
+/// brings the commit back when run as printed.
+#[test]
+fn labels_are_seven_digits_and_undo_commands_carry_the_full_id() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    tw(d, &["init", "-q", "."]);
+    fs::write(d.join("a.txt"), "a").unwrap();
+    tw(d, &["add", "a.txt"]);
+    let c = tw(d, &["commit", "-m", "one", "-v"]);
+    let one = id_after(&c, "Created commit ");
+
+    let b = tw(d, &["branch", "create", "b"]);
+    assert_eq!(id_after(&b, "Created branch 'b' at "), one[..7], "{b}");
+    let g = tw(d, &["tag", "create", "v1"]);
+    assert_eq!(id_after(&g, "tag 'v1' at "), one[..7], "{g}");
+    let g = tw(d, &["tag", "delete", "--yes", "v1"]);
+    assert!(g.contains(&format!("(was {one})")), "{g}");
+
+    fs::write(d.join("a.txt"), "b").unwrap();
+    tw(d, &["add", "a.txt"]);
+    let c = tw(d, &["commit", "-m", "two", "-v"]);
+    let two = id_after(&c, "Created commit ");
+
+    let gone = tw(d, &["branch", "delete", "b"]);
+    let line = format!("(was {one}); undo: takewhale branch create b {one}");
+    assert!(gone.contains(&line), "{gone}");
+    run_printed(d, &id_after(&gone, "undo: "));
+
+    let r = tw(d, &["reset", "--hard", "b", "-v"]);
+    assert!(r.contains(&format!("Resetting to {one}")), "{r}");
+    assert!(r.contains(&format!("HEAD is now at {one}")), "{r}");
+    let back = run_printed(d, &id_after(&r, "undo: "));
+    assert!(
+        back.contains(&format!("HEAD is now at {}", &two[..7])),
+        "{back}"
+    );
+    assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "b");
 }
 
 /// #216: `gc` on a clean repository prints one summary line; the phases
@@ -76,4 +149,52 @@ fn gc_prints_one_line_by_default_and_the_table_with_v() {
     let v = tw(d, &["gc", "-v"]);
     assert!(v.contains("Building reachability graph"), "{v}");
     assert!(v.contains("=== GC Statistics ==="), "{v}");
+}
+
+/// A listing and the other id lines follow `-v` too.
+#[test]
+fn branch_list_and_revert_show_the_full_id_with_v() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    tw(d, &["init", "-q", "."]);
+    fs::write(d.join("a.txt"), "a").unwrap();
+    tw(d, &["add", "a.txt"]);
+    let c = tw(d, &["commit", "-m", "one", "-v"]);
+    let full = id_after(&c, "Created commit ");
+    let list = tw(d, &["branch", "list", "-v"]);
+    assert!(list.contains(&full), "{list}");
+    for args in [&["log", "--oneline", "-v"][..], &["reflog", "-v"]] {
+        let out = tw(d, args);
+        assert!(out.contains(&full), "{args:?}: {out}");
+    }
+    fs::write(d.join("a.txt"), "b").unwrap();
+    tw(d, &["add", "a.txt"]);
+    tw(d, &["commit", "-m", "two"]);
+    let r = tw(d, &["revert", "HEAD", "-v"]);
+    assert_eq!(id_after(&r, "Created revert commit: ").len(), 64, "{r}");
+}
+
+/// Printing an id never needs storage: a tag is written or deleted when object
+/// storage cannot be opened.
+#[test]
+fn tag_create_and_delete_do_not_need_storage() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    tw(d, &["init", "-q", "."]);
+    fs::write(d.join("a.txt"), "a").unwrap();
+    tw(d, &["add", "a.txt"]);
+    let c = tw(d, &["commit", "-m", "one", "-v"]);
+    let id = id_after(&c, "Created commit ");
+    // An S3 store with no credentials: every open of it fails.
+    fs::write(
+        d.join(".takewhale/config.toml"),
+        "[storage]\nbackend = \"s3\"\nbucket = \"my-bucket\"\nregion = \"us-east-1\"\n",
+    )
+    .unwrap();
+    let g = tw(d, &["tag", "create", "v1"]);
+    assert_eq!(id_after(&g, "tag 'v1' at "), id[..7], "{g}");
+    let g = tw(d, &["tag", "delete", "--yes", "v1"]);
+    assert!(g.contains(&format!("(was {id})")), "{g}");
+    tw(d, &["tag", "create", "v2", "--quiet"]);
+    tw(d, &["--machine", "tag", "delete", "--yes", "v2"]);
 }

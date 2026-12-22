@@ -337,8 +337,8 @@ function Build-TensorChain([string]$Repo, [string[]]$Sources) {
   for ($v = 1; $v -le $Sources.Count; $v++) {
     Copy-Item -LiteralPath $Sources[$v - 1] -Destination $dest -Force
     Invoke-TW $Repo @("add", $dest) $Phase -TimeoutSec 3600 | Out-Null
-    $c = Invoke-TW $Repo @("commit", "-m", "tensor v$v") $Phase -TimeoutSec 3600
-    $oids += $(if ($c.Out -match "Created commit ([0-9a-fA-F]{8,})") { $Matches[1] } else { $null })
+    $c = Invoke-TW $Repo @("commit", "-v", "-m", "tensor v$v") $Phase -TimeoutSec 3600
+    $oids += $(if ($c.Out -match "Created commit ([0-9a-fA-F]{7,})") { $Matches[1] } else { $null })
   }
   return $oids
 }

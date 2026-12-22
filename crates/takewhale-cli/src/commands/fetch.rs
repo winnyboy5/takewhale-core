@@ -469,7 +469,7 @@ impl FetchCmd {
                         }
                         let remote_oid = takewhale_versioning::Oid::from_hex(&p.oid_str)
                             .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
-                        let oid_short = p.oid_str.get(..8).unwrap_or(&p.oid_str).to_string();
+                        let oid_short = crate::output::short_id(&p.oid_str, false).to_owned();
                         Ok::<FetchResult, anyhow::Error>(FetchResult {
                             tracking_ref_name: p.tracking_ref_name,
                             remote_oid,
@@ -614,7 +614,7 @@ impl FetchCmd {
                         "  {} {} -> {}",
                         style("→").cyan(),
                         branch_name,
-                        &branch_ref.oid[..8]
+                        crate::output::short_id(&branch_ref.oid, false)
                     );
                 }
             }
@@ -786,7 +786,7 @@ pub(crate) async fn fetch_tags(
                     println!(
                         "  Created tag ref: {} -> {}",
                         ref_info.name,
-                        &ref_info.oid[..8]
+                        crate::output::short_id(&ref_info.oid, false)
                     );
                 }
             }

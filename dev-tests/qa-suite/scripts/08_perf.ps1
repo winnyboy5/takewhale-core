@@ -354,13 +354,13 @@ foreach ($co in $coSrcs) {
   $asset = Join-Path $sb "asset$($co.ext)"
   Copy-Item $co.src $asset -Force
   Invoke-TW $sb @("add", "asset$($co.ext)") $Phase -TimeoutSec 3600 | Out-Null
-  $c1 = Invoke-TW $sb @("commit", "-m", "co-v1") $Phase -TimeoutSec 3600
+  $c1 = Invoke-TW $sb @("commit", "-v", "-m", "co-v1") $Phase -TimeoutSec 3600
   Edit-QaBytes $asset 7301
   Invoke-TW $sb @("add", "asset$($co.ext)") $Phase -TimeoutSec 3600 | Out-Null
-  $c2 = Invoke-TW $sb @("commit", "-m", "co-v2") $Phase -TimeoutSec 3600
+  $c2 = Invoke-TW $sb @("commit", "-v", "-m", "co-v2") $Phase -TimeoutSec 3600
   $v2Hash = Get-QaHash $asset
-  $oid1 = if ($c1.Out -match "Created commit ([0-9a-fA-F]{8,})") { $Matches[1] } else { $null }
-  $oid2 = if ($c2.Out -match "Created commit ([0-9a-fA-F]{8,})") { $Matches[1] } else { $null }
+  $oid1 = if ($c1.Out -match "Created commit ([0-9a-fA-F]{7,})") { $Matches[1] } else { $null }
+  $oid2 = if ($c2.Out -match "Created commit ([0-9a-fA-F]{7,})") { $Matches[1] } else { $null }
   if (-not $oid1 -or -not $oid2) { Write-QaLog $Phase "$($co.op): could not parse commit oids - SKIPPED"; continue }
   Invoke-TW $sb @("reset", "--hard", "--yes", $oid1) $Phase -TimeoutSec 3600 | Out-Null
 

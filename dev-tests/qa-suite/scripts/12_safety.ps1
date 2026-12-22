@@ -332,16 +332,16 @@ if (ShouldRun "SAFE13") {
       $asset = Join-Path $repo "asset.psd"
       Set-Content -LiteralPath (Join-Path $repo "base.txt") -Value "base" -NoNewline
       Invoke-TW $repo @("add", "base.txt") $Phase | Out-Null
-      $c0 = Invoke-TW $repo @("commit", "-m", "c0") $Phase
-      $oid0 = if ($c0.Out -match "Created commit ([0-9a-fA-F]{8,})") { $Matches[1] } else { $null }
+      $c0 = Invoke-TW $repo @("commit", "-v", "-m", "c0") $Phase
+      $oid0 = if ($c0.Out -match "Created commit ([0-9a-fA-F]{7,})") { $Matches[1] } else { $null }
       $objRoot = Join-Path $repo ".takewhale\objects"
       $snap = { @(Get-ChildItem $objRoot -Recurse -File -EA SilentlyContinue | ForEach-Object { $_.FullName.Substring($objRoot.Length) }) }
       $snap0 = & $snap
 
       Copy-Item -LiteralPath $psd.FullName -Destination $asset -Force
       Invoke-TW $repo @("add", "asset.psd") $Phase -TimeoutSec 3600 | Out-Null
-      $c1 = Invoke-TW $repo @("commit", "-m", "c1 v1") $Phase -TimeoutSec 3600
-      $oid1 = if ($c1.Out -match "Created commit ([0-9a-fA-F]{8,})") { $Matches[1] } else { $null }
+      $c1 = Invoke-TW $repo @("commit", "-v", "-m", "c1 v1") $Phase -TimeoutSec 3600
+      $oid1 = if ($c1.Out -match "Created commit ([0-9a-fA-F]{7,})") { $Matches[1] } else { $null }
       $c1Only = @(Compare-Object $snap0 (& $snap) | Where-Object { $_.SideIndicator -eq "=>" } | ForEach-Object { $_.InputObject })
 
       # drop c1 from every ref: only c0 is reachable again.

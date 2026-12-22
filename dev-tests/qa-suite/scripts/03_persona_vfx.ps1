@@ -43,7 +43,7 @@ function Edit-BytesInPlace([string]$Path, [int]$Seed, [int]$SliceLen = 4096) {
 }
 
 function Get-CommitHash([string]$Out) {
-  if ($Out -match "Created commit ([0-9a-fA-F]{8,})") { return $Matches[1] }
+  if ($Out -match "Created commit ([0-9a-fA-F]{7,})") { return $Matches[1] }
   return $null
 }
 

@@ -605,7 +605,7 @@ impl TagCmd {
             deleted.push(name.clone());
             if !opts.quiet && !crate::output::machine_mode() {
                 match was {
-                    Some(o) => println!("Deleted tag '{}' (was {})", name, &o.to_hex()[..12]),
+                    Some(o) => println!("Deleted tag '{}' (was {})", name, o.to_hex()),
                     None => println!("Deleted tag '{}'", name),
                 }
             }

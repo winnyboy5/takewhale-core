@@ -256,24 +256,40 @@ fn is_new_name(word: &str, cmd: &str) -> bool {
             .is_some_and(|c| c.find_subcommand(word).is_none())
 }
 
-/// First arg after `branch`, `tag` or `lock` that is not a global flag (or
-/// its value).
-fn first_word_after(rest: &[String]) -> Option<&str> {
+/// The args after `branch`, `tag`, `remote` or `lock`, without global flags
+/// and their values.
+fn words_after(rest: &[String]) -> impl Iterator<Item = &str> {
     let mut it = rest.iter().map(String::as_str);
-    let mut first = None;
-    while let Some(a) = it.next() {
-        match a {
-            "-C" | "--repository" | "--color" | "--log-format" => {
-                it.next();
-            }
-            "-q" | "--quiet" | "-v" | "--verbose" | "--machine" | "--secret-stdin" => {}
-            _ => {
-                first = Some(a);
-                break;
+    std::iter::from_fn(move || {
+        loop {
+            let a = it.next()?;
+            match a {
+                "--repository" | "--color" | "--log-format" => {
+                    it.next();
+                }
+                "--quiet" | "--verbose" | "--machine" | "--secret-stdin" => {}
+                // The same flags with the value attached.
+                _ if ["--repository=", "--color=", "--log-format="]
+                    .iter()
+                    .any(|f| a.starts_with(f)) => {}
+                // Short flags, alone or grouped: `-q`, `-qv`, `-qC dir`, `-qCdir`.
+                _ => match a
+                    .strip_prefix('-')
+                    .map(|f| f.trim_start_matches(['q', 'v']))
+                {
+                    Some("C") => {
+                        it.next();
+                    }
+                    Some(f) if a.len() > 1 && (f.is_empty() || f.starts_with('C')) => {}
+                    _ => return Some(a),
+                },
             }
         }
-    }
-    first
+    })
+}
+
+fn first_word_after(rest: &[String]) -> Option<&str> {
+    words_after(rest).next()
 }
 
 /// #213: a one-line pointer for common git forms that Takewhale spells
@@ -391,20 +407,7 @@ fn preprocess_args(args: Vec<String>) -> Vec<String> {
                 .take_while(|a| a.starts_with('-'))
                 .any(|a| a == "-h" || a == "--help");
 
-            // Skip global flags' values too, so `tag -C repo` still lists.
-            let next_positional = {
-                let mut it = args[pos + 1..].iter().map(String::as_str);
-                let mut found = None;
-                while let Some(a) = it.next() {
-                    if matches!(a, "-C" | "--repository" | "--color" | "--log-format") {
-                        it.next();
-                    } else if !a.starts_with('-') {
-                        found = Some(a);
-                        break;
-                    }
-                }
-                found
-            };
+            let next_positional = words_after(&args[pos + 1..]).find(|a| !a.starts_with('-'));
             let inject: Option<&str> = match next_positional {
                 None if has_help => None, // --help → don't inject, let clap show real help
                 None => Some("list"),

@@ -415,7 +415,7 @@ impl BranchCmd {
                         let branch_ref = refdb.read(&branch_name).await.ok();
                         let oid_display = branch_ref
                             .and_then(|r| r.oid)
-                            .map(|o| o.to_string()[..8].to_string())
+                            .map(|o| output::short_id(&o.to_string(), opts.verbose).to_owned())
                             .unwrap_or_else(|| "unknown".to_string());
                         if is_current {
                             println!(
@@ -463,7 +463,7 @@ impl BranchCmd {
                         let branch_ref = refdb.read(&branch_name).await.ok();
                         let oid_display = branch_ref
                             .and_then(|r| r.oid)
-                            .map(|o| o.to_string()[..8].to_string())
+                            .map(|o| output::short_id(&o.to_string(), opts.verbose).to_owned())
                             .unwrap_or_else(|| "unknown".to_string());
                         println!("  {} -> {}", style(display_name).red(), oid_display);
                     } else {
@@ -1155,7 +1155,7 @@ impl BranchCmd {
                             output::success(&format!(
                                 "Deleted remote-tracking branch '{}'{}",
                                 branch_name,
-                                was.map(|o| format!(" (was {})", &o.to_hex()[..12]))
+                                was.map(|o| format!(" (was {})", o.to_hex()))
                                     .unwrap_or_default()
                             ));
                         }
@@ -1269,9 +1269,8 @@ impl BranchCmd {
 
                     if !opts.quiet {
                         match was {
-                            // 12 hex digits: short ids can be ambiguous with chunk objects.
                             Some(o) => {
-                                let id = &o.to_hex()[..12];
+                                let id = o.to_hex();
                                 output::success(&format!(
                                     "Deleted branch '{branch_name}' (was {id}); undo: takewhale branch create {branch_name} {id}"
                                 ));

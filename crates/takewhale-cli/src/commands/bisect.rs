@@ -239,7 +239,7 @@ impl BisectCmd {
         println!(
             "{} Marked {} as good",
             style("✓").green(),
-            style(&good_oid.to_hex()[..7]).yellow()
+            style(crate::output::short_id(&good_oid.to_hex(), false)).yellow()
         );
 
         // Narrow the range and check out the next midpoint (or declare complete)
@@ -271,7 +271,7 @@ impl BisectCmd {
         println!(
             "{} Marked {} as bad",
             style("✓").green(),
-            style(&bad_oid.to_hex()[..7]).yellow()
+            style(crate::output::short_id(&bad_oid.to_hex(), false)).yellow()
         );
 
         // Narrow the range and check out the next midpoint (or declare complete)
@@ -303,7 +303,7 @@ impl BisectCmd {
         println!(
             "{} Skipped {}",
             style("→").cyan(),
-            style(&skip_oid.to_hex()[..7]).yellow()
+            style(crate::output::short_id(&skip_oid.to_hex(), false)).yellow()
         );
 
         // Find next commit to test
@@ -383,7 +383,10 @@ impl BisectCmd {
         std::fs::remove_file(&state_path)?;
 
         println!("{} Bisect session ended", style("✓").green());
-        println!("  Reset to {}", style(&reset_oid.to_hex()[..7]).yellow());
+        println!(
+            "  Reset to {}",
+            style(crate::output::short_id(&reset_oid.to_hex(), false)).yellow()
+        );
 
         if output::machine_mode() {
             return output::emit_ok(&BisectReport {
@@ -605,7 +608,9 @@ impl BisectCmd {
             println!();
             println!(
                 "{} is the first bad commit",
-                style(&bad_oid.to_hex()[..7]).red().bold()
+                style(crate::output::short_id(&bad_oid.to_hex(), false))
+                    .red()
+                    .bold()
             );
             println!();
             println!("{}", style("Bisect log:").bold());
@@ -651,7 +656,7 @@ impl BisectCmd {
         );
         println!(
             "  Current commit: {}",
-            style(&next_oid.to_hex()[..7]).yellow()
+            style(crate::output::short_id(&next_oid.to_hex(), false)).yellow()
         );
         println!();
         println!("After testing, mark the commit:");

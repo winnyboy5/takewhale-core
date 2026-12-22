@@ -324,7 +324,8 @@ impl LogCmd {
                 println!("{}", output);
             } else if self.oneline {
                 // One-line format
-                let short_oid = &oid.to_string()[..7];
+                let hex = oid.to_string();
+                let short_oid = crate::output::short_id(&hex, false);
                 let short_msg = commit.message.lines().next().unwrap_or("");
                 if self.graph {
                     println!("* {} {}", style(short_oid).yellow(), short_msg);

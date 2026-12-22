@@ -228,7 +228,7 @@ impl ResetCmd {
             };
             output::progress(&format!(
                 "Resetting to {} (--{})",
-                &target_oid.to_hex()[..7],
+                output::short_id(&target_oid.to_hex(), false),
                 mode_str
             ));
         }
@@ -311,7 +311,8 @@ impl ResetCmd {
         }
 
         if !self.quiet() {
-            let short_oid = &target_oid.to_hex()[..7];
+            let hex = target_oid.to_hex();
+            let short_oid = output::short_id(&hex, false);
             match mode {
                 ResetMode::Soft => {
                     println!(
@@ -338,19 +339,13 @@ impl ResetCmd {
             let summary = target_commit.summary();
             println!("  {} {}", style("→").dim(), summary);
             // #209: the way back, while the old id is still on screen. The
-            // command carries 12 characters: a 7-character prefix can match
-            // a chunk too in a large repository, and then it would not run.
+            // command always names the mode.
             if old_oid != target_oid {
                 let hex = old_oid.to_hex();
-                let (was, id) = (&hex[..7], &hex[..12]);
-                let flag = match mode {
-                    ResetMode::Soft => "--soft ",
-                    ResetMode::Mixed => "",
-                    ResetMode::Hard => "--hard ",
-                };
+                let was = output::short_id(&hex, false);
                 println!(
                     "  was {was}; undo: {}",
-                    style(format!("takewhale reset {flag}{id}")).cyan()
+                    style(format!("takewhale reset --{} {hex}", mode.name())).cyan()
                 );
             }
         }

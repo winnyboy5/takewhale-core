@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (C) 2025-2026 Aswin Krishnamoorthy
+
 //! #213: common git forms that Takewhale spells differently print a one-line
 //! tip naming the Takewhale command, or say the form is not supported.
 
@@ -147,4 +150,52 @@ fn verb_typos_get_no_create_tip_and_flags_still_list() {
         .args(["tag", "-C", t.path().to_str().unwrap()])
         .assert()
         .success();
+}
+
+/// #211: the tip survives global flags that take a value, spelled either way.
+#[test]
+fn create_tip_skips_global_flags_and_their_values() {
+    let t = tempfile::TempDir::new().unwrap();
+    takewhale()
+        .args(["init", "-q", "."])
+        .current_dir(t.path())
+        .assert()
+        .success();
+    let dir = t.path().to_str().unwrap();
+    let attached = format!("-C{dir}");
+    let long = format!("--repository={dir}");
+    let grouped = format!("-qC{dir}");
+    for flags in [
+        &["-C", dir][..],
+        &["--repository", dir],
+        &["--color", "never"],
+        &["--log-format", "json"],
+        &[attached.as_str()],
+        &[long.as_str()],
+        &["--color=never"],
+        &["--log-format=json"],
+        &["-qv"],
+        &["-qC", dir],
+        &[grouped.as_str()],
+    ] {
+        for (cmd, want) in [
+            ("tag", "takewhale tag create <name>"),
+            ("lock", "takewhale lock create <path>"),
+        ] {
+            takewhale()
+                .arg(cmd)
+                .args(flags)
+                .arg("v2")
+                .current_dir(t.path())
+                .assert()
+                .code(2)
+                .stderr(predicate::str::contains(want));
+        }
+    }
+    takewhale()
+        .args(["--machine", "tag", "v2"])
+        .current_dir(t.path())
+        .assert()
+        .code(2)
+        .stdout(predicate::str::contains("takewhale tag create <name>"));
 }

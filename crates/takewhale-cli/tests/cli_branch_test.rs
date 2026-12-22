@@ -762,7 +762,15 @@ fn branch_delete_prints_the_old_id_and_a_working_undo() {
         .lines()
         .find(|l| l.contains("Deleted branch 'to-delete' (was "))
         .unwrap_or_else(|| panic!("no 'was' line in: {text}"));
-    let id = line.split("(was ").nth(1).unwrap()[..12].to_string();
+    let id = line
+        .split("(was ")
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap()
+        .to_string();
+    assert_eq!(id.len(), 64, "{line}");
     assert!(id.chars().all(|c| c.is_ascii_hexdigit()), "{line}");
     let undo = format!("takewhale branch create to-delete {id}");
     assert!(text.contains(&undo), "no undo command in: {text}");

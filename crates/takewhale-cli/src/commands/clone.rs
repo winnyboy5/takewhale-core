@@ -603,7 +603,7 @@ url = "{}"
                 println!(
                     "  Remote ref: {} -> {}",
                     remote_ref.name,
-                    &remote_ref.oid[..8]
+                    crate::output::short_id(&remote_ref.oid, false)
                 );
             }
 
@@ -787,7 +787,7 @@ url = "{}"
                             println!(
                                 "  Created tracking ref: {} -> {}",
                                 tracking_ref_name,
-                                &ref_info.oid[..8]
+                                crate::output::short_id(&ref_info.oid, false)
                             );
                         }
 

@@ -535,7 +535,8 @@ impl DiffCmd {
         };
 
         // Display results
-        let short_head = &head_oid.to_hex()[..7];
+        let hex = head_oid.to_hex();
+        let short_head = crate::output::short_id(&hex, false);
         println!(
             "{} Diff: working tree vs HEAD ({})",
             style("📊").cyan().bold(),
@@ -618,7 +619,8 @@ impl DiffCmd {
             return Ok(());
         }
 
-        let short_head = &head_oid.to_hex()[..7];
+        let hex = head_oid.to_hex();
+        let short_head = crate::output::short_id(&hex, false);
         if !machine {
             println!(
                 "{} Diff: index vs HEAD ({})",

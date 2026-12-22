@@ -304,7 +304,7 @@ impl PullCmd {
                             "  {} {} -> {}",
                             style("→").cyan(),
                             tracking_ref_name,
-                            &branch_ref.oid[..8.min(branch_ref.oid.len())]
+                            crate::output::short_id(&branch_ref.oid, false)
                         );
                     }
                 }
@@ -351,7 +351,11 @@ impl PullCmd {
                     }
                     if !self.quiet() {
                         println!("{} Already up to date", style("✓").green());
-                        println!("  {} {}", style("→").cyan(), &remote_oid_hex[..8]);
+                        println!(
+                            "  {} {}",
+                            style("→").cyan(),
+                            crate::output::short_id(remote_oid_hex, false)
+                        );
                     }
                     if output::machine_mode() {
                         return output::emit_ok(&PullReport {
@@ -499,7 +503,7 @@ impl PullCmd {
                     println!(
                         "  Updated tracking ref: {} -> {}",
                         tracking_ref_name,
-                        &remote_oid[..8]
+                        crate::output::short_id(&remote_oid, false)
                     );
                 }
             }
@@ -528,7 +532,7 @@ impl PullCmd {
                         "{} Updated {} to {}",
                         style("✓").green(),
                         remote_ref,
-                        &remote_oid[..8]
+                        crate::output::short_id(&remote_oid, false)
                     );
                 }
 
@@ -590,7 +594,11 @@ impl PullCmd {
 
                     if self.verbose() {
                         let head_hex = head_oid.to_hex();
-                        println!("  Rebasing {} onto {}", &head_hex[..8], &remote_oid[..8]);
+                        println!(
+                            "  Rebasing {} onto {}",
+                            crate::output::short_id(&head_hex, false),
+                            crate::output::short_id(&remote_oid, false)
+                        );
                     }
 
                     // Create and execute rebase command
@@ -666,7 +674,11 @@ impl PullCmd {
 
                     if self.verbose() {
                         let head_hex = head_oid.to_hex();
-                        println!("  Merging {} into {}", &remote_oid[..8], &head_hex[..8]);
+                        println!(
+                            "  Merging {} into {}",
+                            crate::output::short_id(&remote_oid, false),
+                            crate::output::short_id(&head_hex, false)
+                        );
                     }
 
                     let merge_result = merge_engine
@@ -743,7 +755,7 @@ impl PullCmd {
                             println!(
                                 "{} Merged successfully to {}",
                                 style("✓").green().bold(),
-                                &commit_hex[..8]
+                                crate::output::short_id(&commit_hex, false)
                             );
                         }
                     } else {
@@ -837,7 +849,7 @@ async fn fast_forward_to(
         println!(
             "{} Fast-forwarded to {}",
             style("✓").green().bold(),
-            &oid_hex[..8]
+            crate::output::short_id(oid_hex, false)
         );
     }
 

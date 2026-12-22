@@ -367,7 +367,7 @@ impl RevertCmd {
         if !self.quiet() {
             output::progress(&format!(
                 "Reverting {} \"{}\"",
-                &commit_oid.to_hex()[..7],
+                crate::output::short_id(&commit_oid.to_hex(), false),
                 commit.summary()
             ));
         }
@@ -463,7 +463,7 @@ impl RevertCmd {
                     "empty_commit",
                     format!(
                         "nothing to commit - the change from {} is already reverted on this branch",
-                        &commit_oid.to_hex()[..7]
+                        crate::output::short_id(&commit_oid.to_hex(), false)
                     ),
                 )
                 .into());
@@ -513,7 +513,7 @@ impl RevertCmd {
                 println!(
                     "{} Created revert commit: {}",
                     style("✓").green(),
-                    &new_commit_oid.to_hex()[..7]
+                    crate::output::short_id(&new_commit_oid.to_hex(), false)
                 );
             }
             Ok(new_commit_oid)
@@ -545,7 +545,7 @@ impl RevertCmd {
                 println!(
                     "{} Reverted {} (not committed)",
                     style("✓").green(),
-                    &commit_oid.to_hex()[..7]
+                    crate::output::short_id(&commit_oid.to_hex(), false)
                 );
             }
             Ok(temp_oid)
@@ -662,7 +662,7 @@ impl RevertCmd {
                 "empty_commit",
                 format!(
                     "nothing to commit - the resolution leaves the branch as it is (reverting {})",
-                    &revert_oid.to_hex()[..7]
+                    crate::output::short_id(&revert_oid.to_hex(), false)
                 ),
             )
             .into());
@@ -698,7 +698,7 @@ impl RevertCmd {
             println!(
                 "{} Revert continued: {}",
                 style("✓").green().bold(),
-                &new_commit_oid.to_hex()[..7]
+                crate::output::short_id(&new_commit_oid.to_hex(), false)
             );
         }
         Ok(new_commit_oid)
@@ -769,7 +769,7 @@ impl RevertCmd {
         println!(
             "{} Revert aborted, HEAD reset to {}",
             style("✓").green().bold(),
-            &state.original_head.to_hex()[..7]
+            crate::output::short_id(&state.original_head.to_hex(), false)
         );
 
         Ok(())

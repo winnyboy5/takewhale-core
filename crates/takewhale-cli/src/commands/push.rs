@@ -1018,8 +1018,8 @@ impl PushCmd {
                                     "  {} {} {} → {}",
                                     style("✓").green(),
                                     res.ref_name,
-                                    &old[..8],
-                                    &update.new_oid[..8]
+                                    crate::output::short_id(old, false),
+                                    crate::output::short_id(&update.new_oid, false)
                                 );
                             } else {
                                 // Track new branches for auto-upstream
@@ -1034,7 +1034,7 @@ impl PushCmd {
                                     "  {} {} (new) → {}",
                                     style("*").green(),
                                     res.ref_name,
-                                    &update.new_oid[..8]
+                                    crate::output::short_id(&update.new_oid, false)
                                 );
                             }
                         } else {
@@ -1143,9 +1143,18 @@ impl PushCmd {
             println!("{} Would push {} refs:", style("ℹ").blue(), updates.len());
             for update in &updates {
                 if let Some(ref old) = update.old_oid {
-                    println!("  {} {} → {}", update.name, &old[..8], &update.new_oid[..8]);
+                    println!(
+                        "  {} {} → {}",
+                        update.name,
+                        crate::output::short_id(old, false),
+                        crate::output::short_id(&update.new_oid, false)
+                    );
                 } else {
-                    println!("  {} (new) → {}", update.name, &update.new_oid[..8]);
+                    println!(
+                        "  {} (new) → {}",
+                        update.name,
+                        crate::output::short_id(&update.new_oid, false)
+                    );
                 }
             }
             if skipped_uptodate > 0 {

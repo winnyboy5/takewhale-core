@@ -327,3 +327,51 @@ async fn delete_with_stale_lease_is_refused_and_fresh_lease_deletes() {
         None
     );
 }
+
+/// Human output names a commit with 7 digits after push, fetch, pull, clone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transfer_output_names_commits_with_seven_digits() {
+    let s = stale_ana().await;
+    let ben_tip = server_tip(s.repos_root.path(), "lease-repo").await;
+    let show = |dir: &Path, args: &[&str], id: &str| {
+        let out = run(dir, args).success();
+        let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+        assert!(!text.contains(&id[..8]), "{args:?}: {text}");
+        text.contains(&id[..7])
+    };
+    let mut named = Vec::new();
+    named.push(("fetch", show(&s.ana, &["fetch", "origin"], &ben_tip)));
+    // This pull merges, so it names the new merge commit, not the fetched tip.
+    let out = run(&s.ana, &["pull"]).success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    let (_, merged) = text.split_once("Merged successfully to ").expect(&text);
+    assert_eq!(merged.lines().next().unwrap().trim().len(), 7, "{text}");
+    commit_file(&s.ana, "d.txt", "a2\n", "a2");
+    let refdb = takewhale_versioning::RefDatabase::new(s.ana.join(".takewhale"));
+    let tip = refdb
+        .read("refs/heads/main")
+        .await
+        .unwrap()
+        .oid
+        .unwrap()
+        .to_hex();
+    named.push(("push", show(&s.ana, &["push"], &tip)));
+    let url = refdb_url(&s.ana);
+    let parent = TempDir::new().unwrap();
+    // A single-branch clone names the remote ref with -v only, where it is full.
+    let args = ["clone", url.as_str(), "again", "--branch", "main", "-v"];
+    let out = run(parent.path(), &args).success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    assert!(text.contains(&tip), "{text}");
+    for (what, shown) in named {
+        assert!(shown, "{what} did not name the tip");
+    }
+}
+
+fn refdb_url(dir: &Path) -> String {
+    let out = run(dir, &["remote", "list", "-v"]).success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    let url = text.split_whitespace().find(|w| w.starts_with("http"));
+    url.unwrap_or_else(|| panic!("no url in {text}"))
+        .to_string()
+}

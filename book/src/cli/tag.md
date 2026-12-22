@@ -78,7 +78,7 @@ Giving `-m`, `--tagger` or `--email` also makes the tag annotated.
 | `NAME...` | One or more tags to delete. | None |
 | `-y`, `--yes` | Accepted. Delete does not ask in any case. | Off |
 
-Each delete prints the id the tag pointed to, for example `Deleted tag 'v1.0' (was 3fa9c01b2d4e)`. To make it again, run `takewhale tag create v1.0 3fa9c01b2d4e`.
+Each delete prints the id the tag pointed to, for example `Deleted tag 'v1.0' (was <id>)`. `<id>` is the full 64-character id. To make the tag again, run `takewhale tag create v1.0 <id>`.
 
 ## Signing a tag
 

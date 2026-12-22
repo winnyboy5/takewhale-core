@@ -315,7 +315,10 @@ impl RebaseCmd {
         let base_oid = merge_bases[0];
 
         if self.verbose() {
-            println!("  Merge base: {}", &base_oid.to_string()[..7]);
+            println!(
+                "  Merge base: {}",
+                crate::output::short_id(&base_oid.to_string(), false)
+            );
         }
 
         // Check if already up to date
@@ -603,7 +606,7 @@ impl RebaseCmd {
                     println!(
                         "{} Rebase stopped: conflict replaying {} '{}'",
                         style("⚠").yellow().bold(),
-                        &original_oid.to_hex()[..7],
+                        crate::output::short_id(&original_oid.to_hex(), false),
                         original_commit.message.lines().next().unwrap_or("")
                     );
                     for conflict in &merge_result.conflicts {
@@ -623,7 +626,7 @@ impl RebaseCmd {
                 return Err(ConflictStop {
                     message: format!(
                         "rebase stopped: conflict replaying commit {} '{}'",
-                        &original_oid.to_hex()[..7],
+                        crate::output::short_id(&original_oid.to_hex(), false),
                         original_commit.message.lines().next().unwrap_or("")
                     ),
                     paths: merge_result
@@ -759,7 +762,7 @@ impl RebaseCmd {
             println!(
                 "{} Rebase aborted. HEAD restored to {}",
                 style("✓").green(),
-                &state.original_head.to_string()[..7]
+                crate::output::short_id(&state.original_head.to_string(), false)
             );
         }
 
@@ -913,7 +916,7 @@ impl RebaseCmd {
                 println!(
                     "  {} resolved {} '{}'",
                     style("✓").green(),
-                    &conflicted_oid.to_hex()[..7],
+                    crate::output::short_id(&conflicted_oid.to_hex(), false),
                     original.message.lines().next().unwrap_or("")
                 );
             }
@@ -1012,7 +1015,7 @@ impl RebaseCmd {
                 println!(
                     "{} Skipping commit {}...",
                     style("→").cyan(),
-                    &current.to_string()[..7]
+                    crate::output::short_id(&current.to_string(), false)
                 );
             } else {
                 println!("{} Skipping commit...", style("→").cyan());

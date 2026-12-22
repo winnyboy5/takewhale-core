@@ -45,14 +45,14 @@ pub fn verbose() -> bool {
     VERBOSE.load(Ordering::Relaxed)
 }
 
-/// #216: how a "Created ..." line names an id: 12 hex digits by default
-/// (short enough to read, long enough not to clash with chunk ids when
-/// pasted back), the full id with `-v`.
+/// #216: how a label names an id: 7 hex digits, the full id with `-v`. An id
+/// inside a command to paste, or in "(was ...)" after a delete, is printed in
+/// full without this: it may be the last trace of that commit.
 pub fn short_id(hex: &str, verbose: bool) -> &str {
-    if verbose || self::verbose() || hex.len() <= 12 {
+    if verbose || self::verbose() || hex.len() <= 7 {
         hex
     } else {
-        &hex[..12]
+        &hex[..7]
     }
 }
 

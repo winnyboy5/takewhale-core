@@ -259,7 +259,7 @@ impl AtRisk {
         }
         Err(self.bail_with(
             "switching branches",
-            "commit your changes or stash them before you switch branches",
+            "commit your changes, or stash them with `takewhale stash push`, before you switch branches",
             "move or remove them before you switch branches",
         ))
     }

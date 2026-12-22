@@ -581,7 +581,7 @@ fn reset_prints_the_old_id_and_a_matching_undo_command() {
     for (mode, undo) in [
         ("--hard", "takewhale reset --hard "),
         ("--soft", "takewhale reset --soft "),
-        ("", "takewhale reset "),
+        ("", "takewhale reset --mixed "),
     ] {
         let t = TempDir::new().unwrap();
         two_commits(t.path());
@@ -598,7 +598,8 @@ fn reset_prints_the_old_id_and_a_matching_undo_command() {
             .unwrap();
         assert!(out.status.success());
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let line = format!("was {}; undo: {undo}{}", &old[..7], &old[..12]);
+        // The newline pins where the id ends: a longer one would not match.
+        let line = format!("was {}; undo: {undo}{old}\n", &old[..7]);
         assert!(text.contains(&line), "{mode}: expected `{line}` in: {text}");
     }
 }
@@ -608,13 +609,15 @@ fn the_printed_undo_command_brings_head_back() {
     let t = TempDir::new().unwrap();
     two_commits(t.path());
     let old = head_id(t.path());
-    takewhale()
+    let out = takewhale()
         .args(["reset", "--hard", "HEAD~1"])
         .current_dir(t.path())
-        .assert()
-        .success();
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (_, undo) = text.split_once("undo: takewhale ").expect("undo line");
     takewhale()
-        .args(["reset", "--hard", &old[..12]])
+        .args(undo.lines().next().unwrap().split_whitespace())
         .current_dir(t.path())
         .assert()
         .success();

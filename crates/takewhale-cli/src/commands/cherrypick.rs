@@ -233,7 +233,7 @@ impl CherryPickCmd {
             println!(
                 "{} Starting cherry-pick on branch at {}",
                 style("→").cyan(),
-                style(current_oid.to_hex()).yellow()
+                style(crate::output::short_id(&current_oid.to_hex(), false)).yellow()
             );
         }
 
@@ -252,7 +252,7 @@ impl CherryPickCmd {
                 anyhow::bail!(
                     "Cannot cherry-pick {}: it is the first version, with nothing \
                      before it to compare. Nothing was changed.",
-                    &oid.to_hex()[..7]
+                    crate::output::short_id(&oid.to_hex(), false)
                 );
             }
             crate::worktree_guard::AtRisk::check_changed(
@@ -286,7 +286,7 @@ impl CherryPickCmd {
                 println!(
                     "{} Applying commit {}",
                     style("→").cyan(),
-                    style(commit_oid.to_hex()).yellow()
+                    style(crate::output::short_id(&commit_oid.to_hex(), false)).yellow()
                 );
             }
 
@@ -558,7 +558,7 @@ impl CherryPickCmd {
                 "empty_commit",
                 format!(
                     "nothing to commit - the change from {} is already on this branch",
-                    &original_oid.to_hex()[..7]
+                    crate::output::short_id(&original_oid.to_hex(), false)
                 ),
             )
             .into());
@@ -642,7 +642,7 @@ impl CherryPickCmd {
                 anyhow::bail!(
                     "Cannot cherry-pick {}: it is the first version, with nothing \
                      before it to compare. Nothing was changed.",
-                    &oid.to_hex()[..7]
+                    crate::output::short_id(&oid.to_hex(), false)
                 );
             };
             let base = Commit::read(odb.as_ref(), parent).await?.tree;
@@ -662,7 +662,7 @@ impl CherryPickCmd {
                     format!(
                         "Copying {} onto {branch} conflicts in: {}. Nothing was changed. \
                          Switch to {branch} and copy there to resolve it.",
-                        &oid.to_hex()[..7],
+                        crate::output::short_id(&oid.to_hex(), false),
                         paths.join(", ")
                     ),
                 )
@@ -677,7 +677,7 @@ impl CherryPickCmd {
                     format!(
                         "nothing to commit - the change from {} is already on {branch}. \
                          Nothing was changed.",
-                        &oid.to_hex()[..7]
+                        crate::output::short_id(&oid.to_hex(), false)
                     ),
                 )
                 .into());

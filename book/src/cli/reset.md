@@ -108,7 +108,7 @@ Every reset that moves the branch ends with the way back:
 ```text
 ✓ HEAD is now at 1a2b3c4 (working tree updated)
   → First plates for the dragon shot
-  was 3f9a2c1; undo: takewhale reset --hard 3f9a2c1d8e07
+  was 3f9a2c1; undo: takewhale reset --hard 3f9a2c1d8e07b5a4c6f1902e7d3b8a5c4e6f0b1a2d9c8e7f6a5b4c3d2e1f0a9b
 ```
 
 Run the undo command to return. It uses the same mode you used. It brings back the version, not unsaved edits that `--hard` threw away. If the line has scrolled away, find the id in the reflog:

@@ -20,8 +20,8 @@ server bugs with cloud packs and adds size and load limits on the server.
 - **`takewhale switch` (#212).** It runs `branch switch`, like `checkout` and `co`,
   and the help and the bare `takewhale` command list now name `checkout`.
 - **A reset shows the way back (#209).** When `reset` moves the branch, it ends with
-  `was <old id>; undo: takewhale reset [--soft|--hard] <old id>`, in the mode you
-  used (no flag for the default mode).
+  `was <old id>; undo: takewhale reset --<mode> <old id>`, always naming the mode
+  you used (`--mixed` for the default).
   `--quiet` and machine output are unchanged.
 - **Partial clone (#154).** `takewhale clone --partial URL` downloads history and
   small files only. Each large file downloads the first time a command needs it.
@@ -60,8 +60,11 @@ server bugs with cloud packs and adds size and load limits on the server.
   bar (NDJSON progress with `--machine`) once its files reach 8 MiB, like `add`,
   and `add` ends with the bytes it staged: "Staged 2 file(s) (48.20 MiB)".
 - **One style for "Created …" lines (#216).** `commit`, `cherry-pick`, `branch
-  create` and `tag create` print a ✅ line with a 12-digit id (the full id with
-  `-v`). Short ids work anywhere a version is asked for.
+  create` and `tag create` print a ✅ line with a 7-digit id (the full id with
+  `-v`). Short ids work anywhere a version is asked for. The other commands and
+  listings that name a version use the same 7 digits (full with `-v`). An id in a
+  command to paste (the reset and branch delete undo lines) and in "(was …)"
+  after a delete is always the full id.
   `gc` prints one summary line ("✅ gc: checked N objects, removed M, freed X");
   its steps and the statistics table show with `-v`.
 - **Subcommand help leads with its own options (#219).** The options every

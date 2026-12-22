@@ -66,7 +66,7 @@ Moves you to a branch and updates your files.
 
 Without `-D`, `delete` refuses a branch that is not merged.
 
-Each delete prints the version the branch pointed to and the command that brings it back, for example `Deleted branch 'feature' (was 3fa9c01b2d4e); undo: takewhale branch create feature 3fa9c01b2d4e`.
+Each delete prints the version the branch pointed to and the command that brings it back, for example `Deleted branch 'feature' (was <id>); undo: takewhale branch create feature <id>`. `<id>` is the full 64-character id, because this line may be the last record of that version.
 
 ### rename (aliases `move`, `mv`)
 
