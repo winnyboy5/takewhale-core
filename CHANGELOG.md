@@ -78,6 +78,9 @@ server bugs with cloud packs and adds size and load limits on the server.
 - **A bare name after `tag` or `lock` makes nothing (#211).** `takewhale tag v2`
   and `takewhale lock <path>` used to create; now they stop, like `branch v2`,
   and print the `create` form. Type `tag create` / `lock create`.
+- **`stash clear` and `tag delete` take `--yes` (`-y`), not `--force` (#192).**
+  Every command that skips a confirmation now uses the same flag. `--force` and
+  `-f` on these two commands are usage errors. `tag delete` still does not ask.
 - **`reset --hard` before the first version asks too (#210).** With files staged
   and nothing committed, it asks (or needs `--yes`) before it unstages them.
   `reset` and `reset --hard` there say how many entries they unstaged (also as

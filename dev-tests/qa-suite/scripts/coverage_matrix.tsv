@@ -110,7 +110,7 @@ tag create	--tagger	yes	ERROR
 tag create	--email	yes	ERROR
 tag create	-f,--force	no	OK
 tag delete	-(bare invocation)	no	OK
-tag delete	-f,--force	no	OK
+tag delete	-y,--yes	no	OK
 tag show	-(bare invocation)	no	OK
 tag show	--full	no	OK
 tag verify	-(bare invocation)	no	OK
@@ -152,7 +152,7 @@ stash drop	-(bare invocation)	no	ERROR
 stash pop	-(bare invocation)	no	ERROR
 stash pop	--index	no	ERROR
 stash clear	-(bare invocation)	no	ERROR
-stash clear	-f,--force	no	OK
+stash clear	-y,--yes	no	OK
 bisect	-(bare invocation)	no	USAGE
 bisect start	-(bare invocation)	no	OK
 bisect start	--reset	no	OK

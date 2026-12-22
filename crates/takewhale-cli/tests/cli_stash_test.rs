@@ -231,7 +231,6 @@ fn test_stash_drop() {
 }
 
 #[test]
-#[ignore]
 fn test_stash_clear() {
     let temp_dir = TempDir::new().unwrap();
     init_repo(temp_dir.path());
@@ -256,6 +255,7 @@ fn test_stash_clear() {
     takewhale()
         .arg("stash")
         .arg("clear")
+        .arg("--yes")
         .current_dir(temp_dir.path())
         .assert()
         .success();
@@ -276,7 +276,7 @@ fn test_stash_help() {
 // ============================================================================
 
 #[test]
-fn test_stash_clear_non_interactive_requires_force() {
+fn test_stash_clear_non_interactive_requires_yes() {
     let temp_dir = TempDir::new().unwrap();
     init_repo(temp_dir.path());
 
@@ -305,7 +305,7 @@ fn test_stash_clear_non_interactive_requires_force() {
         .success()
         .stdout(predicate::str::contains("stash@{0}"));
 
-    // Try to clear without --force (non-interactive) - should fail
+    // Try to clear without --yes (non-interactive) - should fail
     takewhale()
         .arg("stash")
         .arg("clear")
@@ -317,6 +317,64 @@ fn test_stash_clear_non_interactive_requires_force() {
     takewhale()
         .arg("stash")
         .arg("list")
+        .current_dir(temp_dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("stash@{0}"));
+}
+
+fn repo_with_one_stash() -> TempDir {
+    let temp_dir = TempDir::new().unwrap();
+    init_repo(temp_dir.path());
+    add_and_commit(
+        temp_dir.path(),
+        "file.txt",
+        "Initial content",
+        "Initial commit",
+    );
+    fs::write(temp_dir.path().join("file.txt"), "Modified content").unwrap();
+    takewhale()
+        .arg("stash")
+        .arg("save")
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+    temp_dir
+}
+
+#[test]
+fn test_stash_clear_yes_clears_without_prompt() {
+    let temp_dir = repo_with_one_stash();
+
+    takewhale()
+        .args(["stash", "clear", "--yes"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+
+    takewhale()
+        .args(["stash", "list"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("stash@{0}").not());
+}
+
+#[test]
+fn test_stash_clear_force_is_a_usage_error() {
+    let temp_dir = repo_with_one_stash();
+
+    for flag in ["--force", "-f"] {
+        takewhale()
+            .args(["stash", "clear", flag])
+            .current_dir(temp_dir.path())
+            .assert()
+            .code(2);
+    }
+
+    // The rejected flag cleared nothing.
+    takewhale()
+        .args(["stash", "list"])
         .current_dir(temp_dir.path())
         .assert()
         .success()

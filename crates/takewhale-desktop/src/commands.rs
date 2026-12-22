@@ -367,10 +367,10 @@ fn stash_restore_argv(
     Ok(argv)
 }
 
-/// `stash clear --force`: the UI has already asked, and under `--machine` the CLI's own
+/// `stash clear --yes`: the UI has already asked, and under `--machine` the CLI's own
 /// confirmation would fail `needs_input`.
 fn stash_clear_argv() -> Vec<String> {
-    vec!["stash".into(), "clear".into(), "--force".into()]
+    vec!["stash".into(), "clear".into(), "--yes".into()]
 }
 
 /// `reset --soft|--mixed|--hard -- <rev>`. The mode is always spelled out.
@@ -465,13 +465,13 @@ fn tag_list_argv(pattern: Option<&str>) -> Result<Vec<String>, EngineError> {
     Ok(argv)
 }
 
-/// `tag delete --force -- <name>`: the dialog has asked, and `--force` skips the CLI's own question.
+/// `tag delete --yes -- <name>`: the dialog has asked, and `--yes` skips the CLI's own question.
 fn tag_delete_argv(name: &str) -> Result<Vec<String>, EngineError> {
     ref_name_ok("tag name", name)?;
     Ok(vec![
         "tag".into(),
         "delete".into(),
-        "--force".into(),
+        "--yes".into(),
         "--".into(),
         name.into(),
     ])
@@ -1913,7 +1913,7 @@ mod tests {
         for sub in ["show", "apply", "pop", "drop"] {
             assert!(stash_entry_argv(sub, 0).is_ok(), "{sub}");
         }
-        assert_eq!(stash_clear_argv(), ["stash", "clear", "--force"]);
+        assert_eq!(stash_clear_argv(), ["stash", "clear", "--yes"]);
         assert!(bad(stash_entry_argv("clear", 0)));
         assert!(bad(stash_entry_argv("--index", 0)));
     }
@@ -2106,7 +2106,7 @@ mod tests {
         )));
         assert_eq!(
             tag_delete_argv("v1.0").unwrap(),
-            ["tag", "delete", "--force", "--", "v1.0"]
+            ["tag", "delete", "--yes", "--", "v1.0"]
         );
     }
 

@@ -231,9 +231,9 @@ pub struct PopOpts {
 
 #[derive(Parser, Debug)]
 pub struct ClearOpts {
-    /// Force clear without confirmation
+    /// Skip the confirmation
     #[arg(short, long)]
-    pub force: bool,
+    pub yes: bool,
 }
 
 /// Content hash of a worktree file; files at or above the streaming threshold
@@ -884,13 +884,13 @@ impl StashCmd {
         let repo_root = find_repo_root()?;
         let takewhale_dir = repo_root.join(".takewhale");
 
-        if !opts.force {
-            // Prompt for confirmation; off a terminal, refuse and name --force
+        if !opts.yes {
+            // Prompt for confirmation; off a terminal, refuse and name --yes
             use dialoguer::Confirm;
             crate::output::ensure_interactive("stash clear confirmation")?;
             if !crate::output::can_prompt() {
                 anyhow::bail!(
-                    "not a terminal. Use 'takewhale stash clear --force' to clear without confirmation."
+                    "not a terminal. Use 'takewhale stash clear --yes' to clear without confirmation."
                 );
             }
             let confirmed = Confirm::new()
@@ -1094,10 +1094,10 @@ mod tests {
     }
 
     #[test]
-    fn parse_clear_force() {
-        let cmd = parse(&["clear", "-f"]).unwrap();
+    fn parse_clear_yes() {
+        let cmd = parse(&["clear", "-y"]).unwrap();
         match cmd.command {
-            StashSubcommand::Clear(opts) => assert!(opts.force),
+            StashSubcommand::Clear(opts) => assert!(opts.yes),
             _ => panic!("expected Clear"),
         }
     }

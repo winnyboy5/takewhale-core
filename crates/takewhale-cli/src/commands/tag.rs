@@ -170,9 +170,9 @@ pub struct DeleteOpts {
     #[arg(value_name = "NAME", required = true)]
     pub names: Vec<String>,
 
-    /// Force deletion without confirmation
+    /// Skip the confirmation
     #[arg(short, long)]
-    pub force: bool,
+    pub yes: bool,
 
     /// Quiet mode
     #[arg(short, long)]
@@ -1053,7 +1053,7 @@ mod tests {
         let cmd = TagCmd {
             subcommand: TagSubcommand::Delete(DeleteOpts {
                 names: vec!["delete-me".to_string()],
-                force: true,
+                yes: true,
                 quiet: true,
             }),
         };

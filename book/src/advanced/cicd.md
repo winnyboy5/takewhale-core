@@ -148,7 +148,7 @@ takewhale --machine -C my-project status
 ```
 
 Commands that ask before deleting, such as `restore` and `gc`, need `--yes` in scripts.
-`stash clear` needs `--force`.
+`stash clear` needs `--yes`.
 
 ## Test against a local MinIO
 

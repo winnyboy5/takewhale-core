@@ -18,7 +18,7 @@ takewhale stash show [STASH]
 takewhale stash apply [STASH] [--index] [--force]
 takewhale stash pop [STASH] [--index] [--force]
 takewhale stash drop [STASH]
-takewhale stash clear [--force]
+takewhale stash clear [--yes]
 ```
 
 `STASH` is a number. `0` is the newest stash and the default. `stash list` shows each one as `stash@{n}`, but you type only the number.
@@ -57,7 +57,7 @@ New files are always stashed. The list of stashes is kept in `.takewhale/STASH_L
 | `--index` | `apply`, `pop` | Also bring back which changes were staged. | Off |
 | `-f`, `--force` | `apply`, `pop` | Overwrite unsaved changes that differ from the stash. | Off |
 | `-p`, `--patch` | `show` | Not supported yet. It is refused with an error. | Off |
-| `-f`, `--force` | `clear` | Clear without asking. Needed outside a terminal. | Off |
+| `-y`, `--yes` | `clear` | Clear without asking. Needed outside a terminal. | Off |
 | `-q`, `--quiet` | all | Print only errors. | Off |
 
 ## Examples
@@ -95,7 +95,7 @@ takewhale stash apply 2
 ### Clear every stash in a script
 
 ```bash
-takewhale stash clear --force
+takewhale stash clear --yes
 ```
 
 ## Your unsaved work is safe
@@ -112,7 +112,7 @@ Stashes have a fixed internal author, so `stash` works even before you set your 
 | `No stashes found` | The stash list is empty. |
 | `Stash entry <n> not found` | Check the number with `takewhale stash list`. |
 | `stash show --patch is not supported yet` | Leave out `-p`. Use `takewhale diff` after `stash apply`. |
-| `not a terminal. Use 'takewhale stash clear --force'` | Add `--force` in scripts. |
+| `not a terminal. Use 'takewhale stash clear --yes'` | Add `--yes` in scripts. |
 | A refusal that lists files that would be overwritten | Save or restore those files, or add `--force`. |
 
 ## See also

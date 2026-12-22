@@ -705,3 +705,54 @@ fn tag_delete_prints_the_old_id() {
         .assert()
         .success();
 }
+
+fn repo_with_tag(name: &str) -> TempDir {
+    let temp_dir = TempDir::new().unwrap();
+    init_repo(temp_dir.path());
+    add_and_commit(temp_dir.path(), "file.txt", "content", "Initial commit");
+    takewhale()
+        .args(["tag", "create", name])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+    temp_dir
+}
+
+#[test]
+fn test_tag_delete_yes_deletes() {
+    let temp_dir = repo_with_tag("doomed");
+
+    takewhale()
+        .args(["tag", "delete", "--yes", "doomed"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success();
+
+    takewhale()
+        .args(["tag", "list"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("doomed").not());
+}
+
+#[test]
+fn test_tag_delete_force_is_a_usage_error() {
+    let temp_dir = repo_with_tag("kept");
+
+    for flag in ["--force", "-f"] {
+        takewhale()
+            .args(["tag", "delete", flag, "kept"])
+            .current_dir(temp_dir.path())
+            .assert()
+            .code(2);
+    }
+
+    // The rejected flag deleted nothing.
+    takewhale()
+        .args(["tag", "list"])
+        .current_dir(temp_dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("kept"));
+}

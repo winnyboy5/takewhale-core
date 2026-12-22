@@ -464,7 +464,7 @@ gui = "TagsStashView"
 [arg."tag delete NAME"]
 gui = "TagsStashView"
 
-[arg."tag delete --force"]
+[arg."tag delete --yes"]
 gui = "TagsStashView"
 
 [cmd."tag show"]
@@ -857,7 +857,7 @@ gui = "TagsStashView/more"
 [cmd."stash clear"]
 gui = "TagsStashView"
 
-[arg."stash clear --force"]
+[arg."stash clear --yes"]
 gui = "TagsStashView"
 
 [cmd."bisect"]

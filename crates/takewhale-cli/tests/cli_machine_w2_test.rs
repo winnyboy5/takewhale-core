@@ -265,9 +265,9 @@ fn stash_machine_errors() {
     init_repo(dir);
     commit_file(dir, "a.txt", b"a", "a");
     assert_eq!(err(dir, &["stash", "drop", "5"]), "error");
-    // Confirmation prompt: the GUI must pass --force itself.
+    // Confirmation prompt: the GUI must pass --yes itself.
     assert_eq!(err(dir, &["stash", "clear"]), "needs_input");
-    assert_eq!(ok(dir, &["stash", "clear", "--force"])["action"], "clear");
+    assert_eq!(ok(dir, &["stash", "clear", "--yes"])["action"], "clear");
 }
 
 #[test]
