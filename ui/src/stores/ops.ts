@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import type { ApiError, Progress } from '@/api'
 import { toApiError } from '@/api'
-import { useToast } from '@/components/useToast'
+import { useToast, type ToastItem } from '@/components/useToast'
 import { errorAction } from '@/lib/errorActions'
 
 export type OpKind = 'push' | 'pull' | 'fetch' | 'clone' | 'add' | 'commit' | 'init' | 'download' | 'other'
@@ -68,6 +68,8 @@ export interface OpSpec {
   quiet?: boolean
   /** The view shows a failure in its own banner (with the same action button): no error toast. */
   bannered?: boolean
+  /** The success toast's button (Undo), asked for when the op succeeds. */
+  action?: () => ToastItem['action']
 }
 
 /** Bytes/s over the sample window, or null until two samples >= 2 s apart and 1% of the bytes exist. */
@@ -203,13 +205,13 @@ export const useOpsStore = defineStore('ops', () => {
     syncTaskbar()
   }
 
-  function finish(id: string, summary?: string, at = Date.now(), warn = false) {
+  function finish(id: string, summary?: string, at = Date.now(), warn = false, action?: ToastItem['action']) {
     const op = get(id)
     if (!op || op.status !== 'running') return
     for (const b of op.bars.values()) b.done = true
     op.summary = summary
     end(op, 'done', at)
-    if (!op.quiet) toast.push({ kind: warn ? 'warning' : 'success', title: op.label, description: summary })
+    if (!op.quiet) toast.push({ kind: warn ? 'warning' : 'success', title: op.label, description: summary, action })
   }
 
   function fail(id: string, error: ApiError, at = Date.now()) {
@@ -239,7 +241,7 @@ export const useOpsStore = defineStore('ops', () => {
     const id = begin(spec)
     try {
       const result = await fn((p) => progress(id, p), id)
-      finish(id, summarize?.(result), Date.now(), warn?.(result))
+      finish(id, summarize?.(result), Date.now(), warn?.(result), spec.action?.())
       return result
     } catch (e) {
       fail(id, toApiError(e))

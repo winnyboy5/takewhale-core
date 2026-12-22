@@ -270,3 +270,44 @@ test.describe('History: copy a version to a branch', () => {
     expect(second.opts?.onto).toBeUndefined()
   })
 })
+
+test.describe('#231 Undo on the success toast', () => {
+  const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film') }
+  const toast = (page: import('@playwright/test').Page) => page.locator('.tw-toast').filter({ has: page.getByRole('button', { name: 'Undo' }) })
+
+  test('after saving a version, Undo moves back to the one before', async ({ page }) => {
+    await mockIpc(page, {
+      commands: healthy({ repo_commit: { oid: 'new', branch: 'main', summary: 'x' }, repo_reset: {} }),
+      storage: REPO,
+      handlers: {
+        repo_log: `(a, calls) => ({ commits: [calls.some((c) => c.cmd === 'repo_commit') ? { oid: 'new', parents: ['old'] } : { oid: 'old', parents: [] }], refs: [] })`,
+        branch_list: `(a) => ({ current: 'main', branches: a.remote ? [] : [{ name: 'main', oid: 'new', remote: false, upstream: null, ahead: null }] })`,
+      },
+    })
+    await page.goto('/#/changes')
+    await page.getByLabel('Message').fill('Grade pass')
+    await page.getByRole('button', { name: 'Save version' }).click()
+    await toast(page).getByRole('button', { name: 'Undo' }).click()
+    await expect(page.getByText('Undone. The files are included again.').first()).toBeVisible()
+    expect((await ipcCalls(page, 'repo_reset')).map((c) => c.args)).toEqual([{ repo: '/repos/hero-film', rev: 'old', mode: 'soft' }])
+  })
+
+  test('after switching branch, Undo switches back', async ({ page }) => {
+    await mockIpc(page, {
+      commands: healthy({ branch_switch: {} }),
+      storage: REPO,
+      handlers: {
+        branch_list: `(a, calls) => {
+          const to = calls.filter((c) => c.cmd === 'branch_switch').at(-1)?.args.name ?? 'main'
+          const b = (name) => ({ name, oid: 'o-' + name, remote: false, protected: false, upstream: null, ahead: null, behind: null })
+          return { current: to, branches: a.remote ? [] : [b('main'), b('feature/grade')] }
+        }`,
+      },
+    })
+    await page.goto('/#/branches')
+    await page.locator('[data-branch="feature/grade"]').getByRole('button', { name: 'Switch to', exact: true }).click()
+    await toast(page).getByRole('button', { name: 'Undo' }).click()
+    await expect(page.getByText('Switched to main').first()).toBeVisible()
+    expect((await ipcCalls(page, 'branch_switch')).map((c) => c.args.name)).toEqual(['feature/grade', 'main'])
+  })
+})

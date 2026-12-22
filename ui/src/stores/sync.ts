@@ -3,6 +3,7 @@ import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { api, toApiError, type ApiError, type FetchReport, type MergeReport, type PullReport, type PushReport, type RemoteReport, type RemoteShowReport } from '@/api'
 import { load, save } from '@/lib/persist'
 import { mergeSummary } from '@/lib/merge'
+import { expireUndo } from '@/lib/undoOffer'
 import { emptyForm, pushIsRisky, summarizeTransfer, transferOpts } from '@/lib/sync'
 import { useToast } from '@/components/useToast'
 import { router } from '@/router'
@@ -163,6 +164,8 @@ export const useSyncStore = defineStore('sync', () => {
   async function run(kind: TransferKind, confirmed = false, publish?: string) {
     if (!repo.path || working.value || server.gating) return false
     retry.value = () => void run(kind, confirmed, publish)
+    // #231: a version that may have been sent must not be undone.
+    if (kind === 'push') expireUndo()
     const root = repo.path
     const target = remote.value
     // Frozen now: the form may change while the transfer runs, and a retry repeats what was asked.

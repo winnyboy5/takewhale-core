@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef } from 'vue'
 import { api, toApiError, type ApiError, type StatusReport } from '@/api'
+import { useToast } from '@/components/useToast'
 import { forget, load, save } from '@/lib/persist'
 import { useRecentStore } from './recent'
 import { useUnlockStore } from './unlock'
@@ -96,6 +97,7 @@ export const useRepoStore = defineStore('repo', () => {
     // The picked folder may be inside the repository; the app works on its root.
     const root = s.root
     if (path.value && path.value !== root) lock(path.value)
+    if (path.value !== root) useToast().dismissUndo()
     if (dir !== root) useUnlockStore().carry(dir, root)
     useUnlockStore().resume(root)
     path.value = root
@@ -112,6 +114,7 @@ export const useRepoStore = defineStore('repo', () => {
   function close() {
     token++
     if (path.value) lock(path.value)
+    useToast().dismissUndo()
     path.value = null
     status.value = null
     error.value = null

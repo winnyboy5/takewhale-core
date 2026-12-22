@@ -7,7 +7,7 @@ export interface ToastItem {
   title: string
   description?: string
   /** One button that runs this and closes the toast. */
-  action?: { label: string; run: () => void }
+  action?: { label: string; run: () => void; undo?: boolean }
 }
 
 const MAX_VISIBLE = 3
@@ -33,5 +33,9 @@ export function useToast() {
   function dismiss(id: number) {
     items.value = items.value.filter((t) => t.id !== id)
   }
-  return { items: readonly(items), push, dismiss }
+  /** #231: drop every Undo offer (something has moved on). */
+  function dismissUndo() {
+    items.value = items.value.filter((t) => !t.action?.undo)
+  }
+  return { items: readonly(items), push, dismiss, dismissUndo }
 }

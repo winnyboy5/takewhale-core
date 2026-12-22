@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, toApiError, type ApiError, type BranchCreateOpts, type BranchDeleteOpts, type BranchEntryReport, type BranchSwitchOpts, type Progress } from '@/api'
+import type { ToastItem } from '@/components/useToast'
+import { expireUndo, headBranch, undoOffer } from '@/lib/undoOffer'
 import { useHistoryStore } from './history'
 import { useOpsStore } from './ops'
 import { useRepoStore } from './repo'
@@ -50,20 +52,29 @@ export const useBranchesStore = defineStore('branches', () => {
 
   /** #231: repeats the action that failed (set only on failure), for the error banner's Retry. */
   const retry = ref<(() => void) | undefined>()
-  async function act(label: string, run: (root: string, report: (p: Progress) => void) => Promise<unknown>, done: string, isSwitch = false) {
+  async function act(
+    label: string,
+    run: (root: string, report: (p: Progress) => void) => Promise<unknown>,
+    done: string,
+    isSwitch = false,
+    /** `action`: the success toast's Undo. `again`: this is the Undo itself, and this repeats it. */
+    undo: { action?: () => ToastItem['action']; again?: () => void } = {},
+  ) {
     if (!repo.path || busy.value) return false
     const root = repo.path
     busy.value = true
     actionError.value = null
     try {
-      await ops.track({ kind: 'other', label, bannered: true, retry: () => void act(label, run, done, isSwitch) }, (report, id) => {
+      // A failed Undo gets the error toast too: the person may not be on this page.
+      const repeat = undo.again ?? (() => void act(label, run, done, isSwitch, undo))
+      await ops.track({ kind: 'other', label, bannered: !undo.again, retry: repeat, action: undo.action }, (report, id) => {
         if (isSwitch) switchOpId.value = id
         return run(root, report)
       }, () => done)
       return true
     } catch (e) {
       actionError.value = toApiError(e)
-      retry.value = () => void act(label, run, done, isSwitch)
+      retry.value = undo.again ?? (() => void act(label, run, done, isSwitch, undo))
       return false
     } finally {
       busy.value = false
@@ -73,8 +84,44 @@ export const useBranchesStore = defineStore('branches', () => {
   }
 
   const create = (name: string, opts?: BranchCreateOpts) => act(`Create branch ${name}`, (root) => api.branchCreate(root, name, opts), `Created branch ${name}`)
-  const switchTo = (name: string, opts?: BranchSwitchOpts) =>
-    act(`Switch to ${name}`, (root, report) => api.branchSwitch(root, name, report, opts), `Switched to ${name}`, true)
+  /** Switch, and offer to switch back: not from a detached HEAD, nor after unsaved changes were thrown away. */
+  function switchTo(name: string, opts?: BranchSwitchOpts) {
+    const root = repo.path
+    const label = `Switch to ${name}`
+    const run = (r: string, report: (p: Progress) => void) => api.branchSwitch(r, name, report, opts)
+    if (!root || busy.value) return Promise.resolve(false)
+    expireUndo()
+    if (opts?.force) return act(label, run, `Switched to ${name}`, true)
+
+    /** The checked-out branch with its newest version, or undefined (detached, no versions, unreadable). */
+    const at = () =>
+      headBranch(root).then(
+        (h) => (h.entry?.oid ? { name: h.entry.name, oid: h.entry.oid } : undefined),
+        () => undefined,
+      )
+    let from: Awaited<ReturnType<typeof at>>
+    let to: Awaited<ReturnType<typeof at>>
+    const offer = undoOffer(
+      root,
+      `Undo ${label}`,
+      async () => {
+        const now = await at()
+        return now?.name === to!.name && now.oid === to!.oid
+      },
+      (again) => act(`Switch to ${from!.name}`, (r, report) => api.branchSwitch(r, from!.name, report), `Switched to ${from!.name}`, true, { again }),
+    )
+    return act(
+      label,
+      async (r, report) => {
+        from = await at()
+        await run(r, report)
+        to = await at()
+      },
+      `Switched to ${name}`,
+      true,
+      { action: () => (from && to && from.name !== to.name ? offer() : undefined) },
+    )
+  }
   /** Make a local branch that follows a remote-tracking one (`origin/feature`) and switch to it. */
   const checkoutRemote = (remoteName: string) => switchTo(remoteName, { create: true, track: true })
   const remove = (name: string, opts?: BranchDeleteOpts) =>

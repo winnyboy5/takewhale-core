@@ -4,8 +4,10 @@ import { api, toApiError, type ApiError, type StatusReport } from '@/api'
 import type { FileStatus } from '@/components/StatusBadge.vue'
 import { buildTree, flatRows, flattenTree, type FileEntry, type Row, type TreeNode } from '@/lib/fileTree'
 import { load, save } from '@/lib/persist'
-import { takePendingPublish } from '@/lib/servers'
+import { isPendingPublish, takePendingPublish } from '@/lib/servers'
+import { expireUndo, headBranch, undoOffer } from '@/lib/undoOffer'
 import { includeAction, mergeChanges, ProgressJoin, tickOf } from '@/lib/staging'
+import { useHistoryStore } from './history'
 import { useOpsStore } from './ops'
 import { useRepoStore } from './repo'
 
@@ -87,7 +89,7 @@ export const useChangesStore = defineStore('changes', () => {
   const selected = shallowRef<ReadonlySet<string>>(new Set())
   const anchor = ref<string | null>(null)
   const message = ref('')
-  const busy = ref<'add' | 'commit' | 'unstage' | null>(null)
+  const busy = ref<'add' | 'commit' | 'unstage' | 'undo' | null>(null)
   /** Include options for the next stage (the person's ticks, kept until changed). */
   const addOpts = reactive({ all: false, dryRun: false, force: false, update: false, ignoreRemoval: false })
   /** What the last preview said; cleared by the next real action. */
@@ -264,10 +266,19 @@ export const useChangesStore = defineStore('changes', () => {
     error.value = null
     preview.value = null
     let publishNow = false
+    const label = `Save version "${text.split('\n')[0]!.slice(0, 40)}"`
+    expireUndo()
+    const undo = undoCommit(root, label)
     try {
       await ops.track(
-        { kind: 'commit', bannered: true, label: `Save version "${text.split('\n')[0]!.slice(0, 40)}"`, retry: () => void commit() },
-        () => api.commit(root, text),
+        { kind: 'commit', bannered: true, label, retry: () => void commit(), action: undo.action },
+        async () => {
+          // No Undo for the first version, or for one that is about to be published.
+          const before = repo.status?.branch.has_commits && !isPendingPublish(root) ? await headOid(root) : undefined
+          const made = await api.commit(root, text)
+          if (before && made.oid) await undo.made(before, made.oid)
+          return made
+        },
         () => plural(counts.value.staged, 'file') + ' saved',
       )
       message.value = ''
@@ -284,6 +295,58 @@ export const useChangesStore = defineStore('changes', () => {
       const sync = (await import('./sync')).useSyncStore()
       if (!sync.loaded) await sync.refresh()
       void sync.publish()
+    }
+  }
+
+  /** HEAD's id, or undefined when it cannot be read (then there is simply no Undo). */
+  const headOid = (root: string) =>
+    api.log(root, 0, 1, false).then((r) => r.commits[0]?.oid, () => undefined)
+
+  /**
+   * Undo of a save: move back to the version before it, which leaves its files included.
+   * Made before the save; `made` tells it what was saved, without which there is no Undo.
+   */
+  function undoCommit(root: string, label: string) {
+    let done: { before: string; oid: string; branch: string | null } | undefined
+    const title = `Undo ${label}`
+    const offer = undoOffer(
+      root,
+      title,
+      // Accepted limits: a version the CLI sent to a remote other than the upstream can be missed once that
+      // remote branch moves on, and the CLI can move HEAD between this check and the reset (see the reflog).
+      async () => {
+        const { before, oid, branch } = done!
+        const [log, head, far] = await Promise.all([api.log(root, 0, 1, false), headBranch(root), api.branchList(root, true)])
+        const c = log.commits[0]
+        // Sent already (by this app or another program): level with the upstream or not known to be ahead of it, or on a remote branch.
+        const sent = (!!head.entry?.upstream && !head.entry.ahead) || far.branches.some((b) => b.remote && b.oid === oid)
+        return !sent && head.current === branch && c?.oid === oid && c.parents.length === 1 && c.parents[0] === before
+      },
+      async (again) => {
+        busy.value = 'undo'
+        try {
+          await ops.track(
+            { kind: 'other', label: title, retry: again },
+            () => api.reset(root, done!.before, 'soft'),
+            () => 'Undone. The files are included again.',
+          )
+        } catch {
+          // ops.track has shown the error.
+        } finally {
+          busy.value = null
+          await repo.refresh()
+          const history = useHistoryStore()
+          if (history.loaded) await history.reload()
+        }
+      },
+    )
+    return {
+      action: () => (done ? offer() : undefined),
+      made: (before: string, oid: string) =>
+        headBranch(root).then(
+          (h) => void (done = { before, oid, branch: h.current }),
+          () => {},
+        ),
     }
   }
 
