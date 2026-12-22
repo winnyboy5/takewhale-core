@@ -37,6 +37,9 @@ fn main() {
     }
     let config = flag(&args, "--config").expect("--config");
     if args.first().map(String::as_str) == Some("init") {
+        if flag(&args, "--admin-username").as_deref() == Some("hang") {
+            std::thread::sleep(Duration::from_secs(600));
+        }
         let mut line = String::new();
         std::io::stdin().lock().read_line(&mut line).unwrap();
         let line = line.trim_end().to_owned();

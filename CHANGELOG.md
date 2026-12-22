@@ -56,6 +56,9 @@ server bugs with cloud packs and adds size and load limits on the server.
 - `--machine` envelope field `gc_due` (only present when true).
 
 ### Changed
+- **The desktop app no longer imports the one-server layout.** A server set up
+  before the app listed several (`server-location.json`, or the app's own `server`
+  folder) is not added by itself. Add its folder by hand.
 - **Large files show progress and size (#220).** `commit --include` shows a byte
   bar (NDJSON progress with `--machine`) once its files reach 8 MiB, like `add`,
   and `add` ends with the bytes it staged: "Staged 2 file(s) (48.20 MiB)".
@@ -156,6 +159,10 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Desktop: the network setting waits for a server that is starting**, and is
+  refused while the server runs elsewhere, so it cannot show "this computer only"
+  while the server listens on the network.
+- **Desktop: server setup gives up after 60 seconds** instead of waiting forever.
 - **`reset --soft` over a deleted file keeps the deletion staged (#233).** Going
   back over a version that deleted a file showed the file as an unsaved deletion,
   and saving again put it back. Now `status` shows `D  file` and the next commit

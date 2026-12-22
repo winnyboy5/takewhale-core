@@ -288,10 +288,9 @@ async fn repo_commit(
     queues: tauri::State<'_, RepoQueues>,
     repo: String,
     message: String,
-    opts: Option<commands::views_a::CommitOpts>,
 ) -> Result<Value, EngineError> {
     let repo = repo_path(&repo)?;
-    let argv = commands::views_a::commit_argv(&repo, &message, &opts.unwrap_or_default())?;
+    let argv = commit_argv(&message)?;
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
     queues
         .write(&repo, engine.run(Some(&repo), &args, |_| {}))

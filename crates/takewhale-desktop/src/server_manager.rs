@@ -172,9 +172,17 @@ pub struct ServerManager {
     servers: Mutex<Vec<Arc<LocalServer>>>,
     /// An unreadable `servers.json` that could not be moved aside: never saved over.
     list_blocked: Option<PathBuf>,
+    /// How long `takewhale-server init` may run.
+    init_budget: Duration,
 }
 
 impl ServerManager {
+    /// Tests only: not to wait out [`INIT_BUDGET`].
+    #[doc(hidden)]
+    pub fn set_init_budget(&mut self, budget: Duration) {
+        self.init_budget = budget;
+    }
+
     /// `app_data` is the app data dir. [`SERVER_DIR_ENV`] replaces it.
     pub fn new(app_data: PathBuf) -> Self {
         Self::build(app_data, None)
@@ -197,6 +205,7 @@ impl ServerManager {
             bin,
             servers: Mutex::new(servers),
             list_blocked,
+            init_budget: INIT_BUDGET,
         }
     }
 
@@ -379,17 +388,25 @@ impl ServerManager {
         if server.removed.load(Ordering::SeqCst) {
             return Err(err("not_found", "no such server"));
         }
-        match server
-            .init(
-                &bin,
-                username,
-                email,
-                password,
-                &storage_argv,
-                &storage_lines,
-            )
+        let init = server.init(
+            &bin,
+            username,
+            email,
+            password,
+            &storage_argv,
+            &storage_lines,
+        );
+        // On timeout `init` is dropped, which kills the child (`kill_on_drop`).
+        let done = tokio::time::timeout(self.init_budget, init)
             .await
-        {
+            .unwrap_or_else(|_| {
+                Err(err(
+                    "setup_timeout",
+                    "setting up the server did not finish in time. The folder may still hold \
+                     files from the unfinished setup: choose another folder to try again",
+                ))
+            });
+        match done {
             Ok(()) => Ok(server.status().await),
             Err(e) => {
                 let _ = self.drop_entry(&server.entry.id).await;
@@ -441,7 +458,15 @@ impl ServerManager {
 
     /// Listen on the network (`true`) or this computer only. Only while stopped.
     pub async fn set_lan(&self, id: &str, lan: bool) -> Result<LocalStatus, EngineError> {
-        self.get(id).await?.set_lan(lan).await
+        let srv = self.get(id).await?;
+        let _starting = srv.starting.lock().await;
+        if srv.removed.load(Ordering::SeqCst) {
+            return Err(err("not_found", "no such server"));
+        }
+        if matches!(srv.status().await.state, "running" | "elsewhere") {
+            return Err(err("running", "stop the server before changing this"));
+        }
+        srv.set_lan(lan).await
     }
 
     /// Move a stopped server to another port: not one a listed server has, not one in use.
@@ -881,9 +906,6 @@ impl LocalServer {
     }
 
     async fn set_lan(&self, lan: bool) -> Result<LocalStatus, EngineError> {
-        if self.running.lock().await.is_some() {
-            return Err(err("running", "stop the server before changing this"));
-        }
         let mut saved = self
             .saved()
             .ok_or_else(|| err("needs_setup", "set up the local server first"))?;
@@ -933,8 +955,7 @@ impl LocalServer {
 
 // -- the list file ------------------------------------------------------------
 
-/// The list from `servers.json`. First start after the one-server layout: that server
-/// (`server-location.json`'s folder, else `<app data>/server`) becomes the one entry.
+/// The list from `servers.json`.
 fn load_list(app_data: &Path) -> (Vec<Entry>, Option<PathBuf>) {
     let file = app_data.join("servers.json");
     if let Ok(text) = std::fs::read_to_string(&file) {
@@ -955,23 +976,7 @@ fn load_list(app_data: &Path) -> (Vec<Entry>, Option<PathBuf>) {
             }
         };
     }
-    let loc = app_data.join("server-location.json");
-    let folder = std::fs::read_to_string(&loc)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["path"].as_str().map(PathBuf::from))
-        .unwrap_or_else(|| app_data.join("server"));
-    let _ = std::fs::remove_file(loc);
-    if !folder.join("takewhale-server.toml").is_file() {
-        return (vec![], None);
-    }
-    let entries = vec![Entry {
-        id: new_id(|_| false),
-        name: "Local server".into(),
-        folder: canon(&folder),
-    }];
-    let _ = write_list_entries(app_data, &entries);
-    (entries, None)
+    (vec![], None)
 }
 
 fn write_list(app_data: &Path, list: &[Arc<LocalServer>]) -> Result<(), EngineError> {
@@ -1541,6 +1546,8 @@ impl ServerManager {
 
 /// How long `storage_test` may take (cloud retries are slow to give up).
 const STORAGE_TEST_BUDGET: Duration = Duration::from_secs(120);
+/// `init` only writes a config and the first user.
+const INIT_BUDGET: Duration = Duration::from_secs(60);
 
 #[cfg(test)]
 mod start_failure_tests {
@@ -1575,6 +1582,63 @@ Error: The server could not start (Amazon S3): The storage server refused the ac
             )
         );
         assert_eq!(start_failure_message("INFO nothing"), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod set_lan_tests {
+    use super::ServerManager;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    /// A manager listing one stopped server, and that server's id.
+    async fn one_server(tmp: &std::path::Path) -> (ServerManager, String) {
+        let dir = tmp.join("srv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("takewhale-server.toml"), "port = 4998\n").unwrap();
+        let m = ServerManager::new(tmp.join("app"));
+        let id = m.adopt(&dir.display().to_string(), "S").await.unwrap().id;
+        (m, id)
+    }
+
+    /// A start holds `starting` until the server answers: a change made meanwhile
+    /// would report local only while the server listens on the network.
+    #[tokio::test]
+    async fn set_lan_waits_for_a_start_in_progress() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (m, id) = one_server(tmp.path()).await;
+        let m = Arc::new(m);
+        let srv = m.get(&id).await.unwrap();
+
+        let start = srv.starting.lock().await;
+        let mut change = tokio::spawn({
+            let (m, id) = (Arc::clone(&m), id.clone());
+            async move { m.set_lan(&id, true).await }
+        });
+        // Well above the 500 ms `healthy` probe, so a change that does not wait
+        // is done by now.
+        let early = tokio::time::timeout(Duration::from_secs(5), &mut change).await;
+        assert!(early.is_err(), "set_lan went ahead during a start");
+        assert!(!srv.saved().unwrap().lan, "written during a start");
+        drop(start);
+        assert!(change.await.unwrap().unwrap().lan);
+    }
+
+    /// `remove` sets `removed` under `starting`: a change that waited for it
+    /// must not write the folder's settings.
+    #[tokio::test]
+    async fn set_lan_refuses_a_removed_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (m, id) = one_server(tmp.path()).await;
+        let srv = m.get(&id).await.unwrap();
+        srv.removed.store(true, Ordering::SeqCst);
+
+        let refused = m.set_lan(&id, true).await.unwrap_err();
+
+        assert_eq!(refused.code(), "not_found");
+        assert!(!srv.saved().unwrap().lan);
     }
 }
 

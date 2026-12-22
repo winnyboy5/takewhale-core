@@ -652,32 +652,54 @@ async fn storage_test_reports_ok_and_denied() {
 // -- the list file ----------------------------------------------------------
 
 #[tokio::test]
-async fn the_list_survives_a_restart_and_the_old_single_server_seeds_it_once() {
+async fn the_list_survives_a_restart_and_the_old_single_server_location_is_ignored() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path().join("app");
-    // The old layout: a server in <app>/server, its folder remembered elsewhere.
+    // The old one-server layout: neither its remembered folder nor <app>/server counts.
     let old = tmp.path().join("old-srv");
-    cli_made_folder(&old, 4999);
-    std::fs::write(old.join("desktop.json"), r#"{"port":4999}"#).unwrap();
-    std::fs::create_dir_all(&app).unwrap();
+    for dir in [&old, &app.join("server")] {
+        cli_made_folder(dir, 4999);
+        std::fs::write(dir.join("desktop.json"), r#"{"port":4999}"#).unwrap();
+    }
     let loc = app.join("server-location.json");
     std::fs::write(&loc, serde_json::json!({ "path": old }).to_string()).unwrap();
 
     let m = ServerManager::with_bin(app.clone(), fake_bin());
-    let l = m.list().await;
-    assert_eq!(l.len(), 1);
-    assert_eq!(
-        (l[0].name.as_str(), l[0].port),
-        ("Local server", Some(4999))
-    );
-    assert!(!loc.exists(), "server-location.json was kept");
+    assert!(m.list().await.is_empty());
 
+    m.adopt(&old.display().to_string(), "Mine").await.unwrap();
     let extra = m
         .adopt(&tmp.path().join("nope").display().to_string(), "X")
         .await;
     assert_eq!(code(extra), "not_server_folder");
     let again = ServerManager::with_bin(app, fake_bin());
     assert_eq!(again.list().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_setup_whose_init_hangs_gives_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = manager(tmp.path());
+    m.set_init_budget(Duration::from_secs(2));
+    // The fake server's init never returns for this user name.
+    let pw = pw();
+    let setup = m.setup("Stuck", None, "hang", "hang@example.com", &pw, None);
+    let r = tokio::time::timeout(Duration::from_secs(30), setup)
+        .await
+        .expect("setup still waiting for init");
+    assert_eq!(code(r), "setup_timeout");
+    assert!(m.list().await.is_empty());
+}
+
+#[tokio::test]
+async fn set_lan_refuses_a_server_running_elsewhere() {
+    let tmp = tempfile::tempdir().unwrap();
+    let m = manager(tmp.path());
+    let st = add(&m, "Far").await;
+    let other = manager(tmp.path());
+    other.start(&st.id).await.unwrap();
+    assert_eq!(code(m.set_lan(&st.id, true).await), "running");
+    other.stop_all_owned().await;
 }
 
 // -- remove -----------------------------------------------------------------
