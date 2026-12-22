@@ -251,15 +251,74 @@ pub async fn upload_pack_proxy(
         return Err(StatusCode::NOT_FOUND);
     }
 
+    // `packs/` is write-once: a wrong body stored here would block every later
+    // upload of the real pack, so check it first. A pack's id is the BLAKE3 of
+    // everything before its 32-byte trailer, and the trailer repeats it.
+    let (pack, expected) = (body.clone(), pack_id.clone());
+    let is_the_pack = tokio::task::spawn_blocking(move || {
+        pack.split_last_chunk::<32>()
+            .is_some_and(|(content, trailer)| {
+                let hash = takewhale_versioning::Oid::hash(content);
+                hash.as_bytes() == trailer && hash.to_hex() == expected
+            })
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !is_the_pack {
+        tracing::warn!(repo = %repo, pack_id = %pack_id, body_len = body.len(), "Rejecting upload_pack_proxy: body is not the pack with this id");
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
     let storage = get_or_init_storage(&state, &repo_path).await?;
     let pack_key = format!("packs/{}", pack_id);
-    storage.put_new(&pack_key, &body).await.map_err(|e| {
+    let stored = storage.put_new(&pack_key, &body).await.map_err(|e| {
         tracing::error!(pack = %pack_id, error = %e, "Failed to store pack via proxy");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+    // Write-once, except that a stored object which is not this pack (kept from
+    // before the check above, or sent through a presigned URL) is replaced.
+    if stored == takewhale_storage::PutOutcome::AlreadyThere {
+        let intact = stored_object_is(storage.as_ref(), &pack_key, &body)
+            .await
+            .map_err(|e| {
+                tracing::error!(pack = %pack_id, error = %format!("{e:#}"), "Failed to check the stored pack");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
+        if !intact {
+            tracing::warn!(repo = %repo, pack = %pack_id, "Replacing a stored pack that does not match its id");
+            storage.put(&pack_key, &body).await.map_err(|e| {
+                tracing::error!(pack = %pack_id, error = %format!("{e:#}"), "Failed to replace corrupt pack");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
+        }
+    }
 
     tracing::debug!(pack = %pack_id, bytes = body.len(), "Pack stored via proxy upload");
     Ok(StatusCode::OK)
+}
+
+/// Whether the object at `key` holds exactly `body`, read in pieces so that a
+/// second whole copy is never in memory. A failed or short read is an error,
+/// not a difference.
+async fn stored_object_is(
+    storage: &dyn takewhale_storage::StorageBackend,
+    key: &str,
+    body: &[u8],
+) -> anyhow::Result<bool> {
+    const PIECE: usize = 8 << 20;
+    if storage.head(key).await? != Some(body.len() as u64) {
+        return Ok(false);
+    }
+    for (i, expected) in body.chunks(PIECE).enumerate() {
+        let got = storage
+            .get_range(key, (i * PIECE) as u64, expected.len() as u64)
+            .await?;
+        anyhow::ensure!(got.len() == expected.len(), "short read of {key}");
+        if got != expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// PUT /:repo/manifests/:oid - Upload a chunk manifest
@@ -3153,7 +3212,7 @@ mod upload_chunk_delta_packed_base_tests {
 #[cfg(test)]
 mod write_once_tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use takewhale_compression::{Compressor, SmartCompressor};
 
     /// Counts writes that change storage: `put` calls and `put_new` calls that stored.
@@ -3161,12 +3220,20 @@ mod write_once_tests {
     struct WriteCounter {
         inner: Arc<dyn StorageBackend>,
         writes: Arc<AtomicUsize>,
+        fail_ranges: Arc<AtomicBool>,
     }
 
     #[async_trait::async_trait]
     impl StorageBackend for WriteCounter {
         async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
             self.inner.get(key).await
+        }
+        async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+            anyhow::ensure!(
+                !self.fail_ranges.load(Ordering::SeqCst),
+                "injected read failure"
+            );
+            self.inner.get_range(key, offset, len).await
         }
         async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
             self.writes.fetch_add(1, Ordering::SeqCst);
@@ -3202,6 +3269,7 @@ mod write_once_tests {
         repo: String,
         raw: Arc<dyn StorageBackend>,
         writes: Arc<AtomicUsize>,
+        fail_ranges: Arc<AtomicBool>,
         _tmp: tempfile::TempDir,
     }
 
@@ -3213,9 +3281,11 @@ mod write_once_tests {
         let state = Arc::new(AppState::new(tmp.path().to_path_buf()));
         let raw = get_or_init_storage(&state, &repo_path).await.unwrap();
         let writes = Arc::new(AtomicUsize::new(0));
+        let fail_ranges = Arc::new(AtomicBool::new(false));
         let counted: Arc<dyn StorageBackend> = Arc::new(WriteCounter {
             inner: Arc::clone(&raw),
             writes: Arc::clone(&writes),
+            fail_ranges: Arc::clone(&fail_ranges),
         });
         state
             .storage_backends
@@ -3227,6 +3297,7 @@ mod write_once_tests {
             repo,
             raw,
             writes,
+            fail_ranges,
             _tmp: tmp,
         }
     }
@@ -3269,20 +3340,90 @@ mod write_once_tests {
         assert_eq!(r.raw.get(&format!("chunks/{id}")).await.unwrap(), body);
     }
 
+    /// A pack as the push client builds it, with its id.
+    async fn real_pack() -> (String, Vec<u8>) {
+        use takewhale_versioning::{ObjectType, Oid, PackKind, StreamingPackWriter};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut writer = StreamingPackWriter::new_open_ended(PackKind::CloudObject, tmp.path())
+            .await
+            .unwrap();
+        let content = b"packed chunk";
+        writer
+            .write_object(Oid::hash(content), ObjectType::Blob, content)
+            .await
+            .unwrap();
+        let pack = writer.finalize_cloud().await.unwrap();
+        let id = pack.pack_oid.iter().map(|b| format!("{b:02x}")).collect();
+        (id, std::fs::read(&pack.temp_path).unwrap())
+    }
+
+    async fn upload_pack(r: &Repo, id: &str, body: &[u8]) -> Result<StatusCode, StatusCode> {
+        upload_pack_proxy(
+            Path((r.repo.clone(), id.to_string())),
+            State(Arc::clone(&r.state)),
+            None,
+            Bytes::from(body.to_vec()),
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn pack_proxy_upload_twice_does_not_rewrite() {
         let r = counting_repo().await;
-        let pack_id = "e".repeat(64);
-        for _ in 0..2 {
-            let resp = upload_pack_proxy(
-                Path((r.repo.clone(), pack_id.clone())),
-                State(Arc::clone(&r.state)),
-                None,
-                Bytes::from_static(b"pack bytes"),
-            )
-            .await;
-            assert_eq!(resp, Ok(StatusCode::OK));
-        }
+        let (id, pack) = real_pack().await;
+        assert_eq!(upload_pack(&r, &id, &pack).await, Ok(StatusCode::OK));
+        assert_eq!(upload_pack(&r, &id, &pack).await, Ok(StatusCode::OK));
         assert_eq!(r.writes.load(Ordering::SeqCst), 1);
+    }
+
+    /// `packs/` is write-once, so a body stored unchecked under a pack's id
+    /// would block every later upload of that pack.
+    #[tokio::test]
+    async fn pack_proxy_refuses_a_body_that_is_not_the_pack() {
+        let r = counting_repo().await;
+        let (id, pack) = real_pack().await;
+        let key = format!("packs/{id}");
+        let mut bad_trailer = pack.clone();
+        *bad_trailer.last_mut().unwrap() ^= 1;
+        let mut bad_content = pack.clone();
+        bad_content[pack.len() / 2] ^= 1;
+        for bad in [&b"garbage"[..], &bad_trailer, &bad_content] {
+            assert_eq!(
+                upload_pack(&r, &id, bad).await,
+                Err(StatusCode::BAD_REQUEST)
+            );
+            assert!(!r.raw.exists(&key).await.unwrap());
+        }
+        assert_eq!(upload_pack(&r, &id, &pack).await, Ok(StatusCode::OK));
+        assert_eq!(r.raw.get(&key).await.unwrap(), pack);
+    }
+
+    #[tokio::test]
+    async fn pack_proxy_replaces_a_corrupt_stored_pack() {
+        let r = counting_repo().await;
+        let (id, pack) = real_pack().await;
+        let key = format!("packs/{id}");
+        for bad in [b"garbage".to_vec(), vec![0; pack.len()]] {
+            r.raw.put(&key, &bad).await.unwrap();
+            assert_eq!(upload_pack(&r, &id, &pack).await, Ok(StatusCode::OK));
+            assert_eq!(r.raw.get(&key).await.unwrap(), pack);
+        }
+    }
+
+    /// A read that fails says nothing about the stored pack's bytes.
+    #[tokio::test]
+    async fn pack_proxy_does_not_overwrite_a_pack_it_cannot_read() {
+        let r = counting_repo().await;
+        let (id, pack) = real_pack().await;
+        let key = format!("packs/{id}");
+        let stored = vec![0; pack.len()];
+        r.raw.put(&key, &stored).await.unwrap();
+        r.fail_ranges.store(true, Ordering::SeqCst);
+        assert_eq!(
+            upload_pack(&r, &id, &pack).await,
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        assert_eq!(r.writes.load(Ordering::SeqCst), 0);
+        assert_eq!(r.raw.get(&key).await.unwrap(), stored);
     }
 }

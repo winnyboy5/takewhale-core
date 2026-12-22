@@ -1055,7 +1055,7 @@ impl StorageBackend for GcsBackend {
         )
         .await?
         {
-            Ok(obj) => Ok(Some(obj.size as u64)),
+            Ok(obj) => crate::head_size(key, Some(obj.size)).map(Some),
             Err(e) if Self::is_not_found(&e) => Ok(None),
             Err(e) => Err(anyhow::anyhow!(
                 "GCS get_object error for key '{}': {}",

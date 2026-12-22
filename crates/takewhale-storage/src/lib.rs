@@ -108,6 +108,7 @@ pub(crate) mod http_pool;
 pub mod local;
 pub mod minio;
 pub mod mock;
+pub(crate) mod mpu_guard;
 pub mod namespaced;
 pub(crate) mod s3_error;
 
@@ -815,6 +816,14 @@ pub fn prefixed_key(prefix: &Option<String>, key: &str) -> String {
     }
 }
 
+/// The size a `head` answered with. No size, or a negative one, is an error,
+/// never 0: a caller would take a healthy object for a truncated one. The GCS
+/// and Azure clients report a missing size as 0, so it cannot be caught there.
+pub(crate) fn head_size(key: &str, size: Option<i64>) -> anyhow::Result<u64> {
+    size.and_then(|n| u64::try_from(n).ok())
+        .ok_or_else(|| anyhow::anyhow!("head {key}: the response has no object size"))
+}
+
 /// Reject storage keys/prefixes that could escape the intended storage root
 /// via path traversal, absolute paths, or Windows drive/UNC prefixes.
 ///
@@ -991,6 +1000,13 @@ pub async fn check_or_write_layout_marker(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn head_size_refuses_a_missing_or_negative_size() {
+        assert_eq!(super::head_size("k", Some(0)).unwrap(), 0);
+        assert!(super::head_size("k", None).is_err());
+        assert!(super::head_size("k", Some(-1)).is_err());
+    }
+
     use super::*;
     use crate::mock::MockBackend;
 

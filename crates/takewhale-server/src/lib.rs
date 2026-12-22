@@ -834,15 +834,22 @@ mod pack_body_limit_tests {
             8,
             std::time::Duration::from_millis(50),
         ));
+        // A well-formed pack: the content, then its BLAKE3, which is its id.
+        let mut hasher = blake3::Hasher::new();
+        for _ in 0..mib {
+            hasher.update(&MEBIBYTE);
+        }
+        let id = hasher.finalize();
         // The same bytes over and over: nothing this large is ever allocated
         // for a body that is refused.
-        let pieces = std::iter::repeat_n(Bytes::from_static(&MEBIBYTE), mib);
+        let pieces = std::iter::repeat_n(Bytes::from_static(&MEBIBYTE), mib)
+            .chain([Bytes::copy_from_slice(id.as_bytes())]);
         let body = Body::from_stream(futures::stream::iter(pieces.map(Ok::<_, std::io::Error>)));
         build_router(std::sync::Arc::new(state), None)
             .oneshot(
                 HttpRequest::builder()
                     .method("PUT")
-                    .uri(format!("/r/packs/{}", "a".repeat(64)))
+                    .uri(format!("/r/packs/{}", id.to_hex()))
                     .body(body)
                     .unwrap(),
             )

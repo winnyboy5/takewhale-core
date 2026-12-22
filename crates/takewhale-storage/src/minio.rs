@@ -67,6 +67,7 @@
 //! - Use MinIO's distributed mode for high availability
 //! - Enable encryption at rest for sensitive data
 
+use crate::mpu_guard::MpuGuard;
 use crate::{PutOutcome, StorageBackend};
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
@@ -889,8 +890,9 @@ impl MinIOBackend {
     ///
     /// Parts are read in order and only a few are in flight, so memory is
     /// bounded by `part_size * max_concurrent_parts` whatever the object
-    /// size (#122); see `multipart_plan` for files over 10,000 parts. On any failure the upload is aborted
-    /// so its parts do not stay in the bucket.
+    /// size (#122); see `multipart_plan` for files over 10,000 parts. On any
+    /// failure, or if this future is dropped, the upload is aborted so its
+    /// parts do not stay in the bucket.
     async fn put_multipart_from(
         &self,
         key: &str,
@@ -928,11 +930,12 @@ impl MinIOBackend {
             self.config.part_size,
             self.config.max_concurrent_parts,
         );
-        // A JoinSet aborts its tasks when dropped, so a caller that gives up
-        // on this put (a timeout or a cancelled push) leaves no part uploads
-        // retrying in the background.
-        let mut in_flight: tokio::task::JoinSet<Result<(i32, String)>> =
-            tokio::task::JoinSet::new();
+        let mut guard = MpuGuard::new(
+            client.clone(),
+            bucket.clone(),
+            key_clone.clone(),
+            upload_id.clone(),
+        );
         let mut parts: Vec<(i32, String)> = Vec::new();
 
         let uploaded: Result<()> = async {
@@ -949,7 +952,7 @@ impl MinIOBackend {
                 );
                 let (max_retries, initial_delay) =
                     (self.config.max_retries, self.config.initial_retry_delay_ms);
-                in_flight.spawn(async move {
+                guard.parts.spawn(async move {
                     debug!(
                         "Uploading part {} ({} bytes) for key: {}",
                         part_num,
@@ -1002,15 +1005,15 @@ impl MinIOBackend {
                         }
                     }
                 });
-                if in_flight.len() >= max_in_flight
-                    && let Some(done) = in_flight.join_next().await
+                if guard.parts.len() >= max_in_flight
+                    && let Some(done) = guard.parts.join_next().await
                 {
                     parts.push(done??);
                 }
                 offset += len;
                 part_num += 1;
             }
-            while let Some(done) = in_flight.join_next().await {
+            while let Some(done) = guard.parts.join_next().await {
                 parts.push(done??);
             }
             Ok(())
@@ -1054,23 +1057,11 @@ impl MinIOBackend {
             }
         };
 
-        if !matches!(completed, Ok(PutOutcome::Stored)) {
-            in_flight.abort_all();
-            // Let the aborted part requests stop before the abort, so none
-            // lands after it.
-            while in_flight.join_next().await.is_some() {}
-            if let Err(abort) = client
-                .abort_multipart_upload()
-                .bucket(&bucket)
-                .key(&key_clone)
-                .upload_id(&upload_id)
-                .send()
-                .await
-            {
-                warn!(key = %key_clone, error = %abort, "abort of unused multipart parts failed");
-            }
-        } else {
+        if matches!(completed, Ok(PutOutcome::Stored)) {
+            guard.disarm();
             debug!("Successfully completed multipart upload for {}", key_clone);
+        } else {
+            guard.abort().await;
         }
         completed
     }
@@ -1423,7 +1414,7 @@ impl StorageBackend for MinIOBackend {
 
             Box::pin(async move {
                 match client.head_object().bucket(&bucket).key(&key).send().await {
-                    Ok(resp) => Ok(Some(resp.content_length().unwrap_or(0) as u64)),
+                    Ok(resp) => crate::head_size(&key, resp.content_length()).map(Some),
                     Err(e) => {
                         if crate::s3_error::is_not_found(&e) {
                             Ok(None)
@@ -1896,7 +1887,7 @@ fn combine_part_crc64(parts: &[crate::MpuCompletedPart]) -> Option<String> {
 
 #[cfg(test)]
 #[allow(unsafe_code)] // edition-2024: test-only env::set_var/remove_var requires unsafe
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// `for_s3` signs for the configured region on both paths, so a B2 or
@@ -2329,53 +2320,117 @@ mod tests {
         assert_eq!(b.strip_prefix(&wire), logical);
     }
 
-    /// #138: a one-request S3 stub. Every request gets `(status, body)`; the
-    /// raw request heads are recorded so a test can see the headers sent.
-    async fn stub_s3(
-        status: &'static str,
-        body: &'static str,
-    ) -> (MinIOBackend, Arc<std::sync::Mutex<Vec<String>>>) {
+    /// The lowercased head of each request a stub received.
+    pub(crate) type Heads = Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// A raw HTTP stub. `respond` gets the request head and returns the whole
+    /// response; `None` never answers and holds the connection open.
+    pub(crate) async fn stub_server(
+        respond: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> (String, Heads) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let heads = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let heads = Heads::default();
         let heads2 = heads.clone();
+        let respond = Arc::new(respond);
         tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     return;
                 };
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 8192];
-                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                    let n = sock.read(&mut chunk).await.unwrap_or(0);
-                    if n == 0 {
-                        break;
+                let (heads, respond) = (heads2.clone(), respond.clone());
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let n = sock.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
                     }
-                    buf.extend_from_slice(&chunk[..n]);
-                }
-                heads2
-                    .lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&buf).to_lowercase());
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-                let _ = sock.shutdown().await;
+                    let head = String::from_utf8_lossy(&buf).to_lowercase();
+                    heads.lock().unwrap().push(head.clone());
+                    let Some(resp) = respond(&head) else {
+                        return std::future::pending().await;
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
             }
         });
+        (endpoint, heads)
+    }
+
+    pub(crate) fn reply(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/xml\r\nETag: \"e\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// Multipart stub: create and abort answer, `UploadPart` gets `part`.
+    pub(crate) fn multipart_stub(head: &str, part: Option<String>) -> Option<String> {
+        if head.starts_with("post ") {
+            Some(reply(
+                "200 OK",
+                "<InitiateMultipartUploadResult><Bucket>b</Bucket><Key>k</Key><UploadId>u1</UploadId></InitiateMultipartUploadResult>",
+            ))
+        } else if head.starts_with("delete ") {
+            Some(reply("204 No Content", ""))
+        } else {
+            part
+        }
+    }
+
+    /// Wait until a request of `method` with `query` in its request line
+    /// arrives. The bound only stops a failing test from hanging.
+    pub(crate) async fn wait_for_request(heads: &Heads, method: &str, query: &str) {
+        let seen = || {
+            heads.lock().unwrap().iter().any(|h| {
+                h.lines()
+                    .next()
+                    .is_some_and(|line| line.starts_with(method) && line.contains(query))
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !seen() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "no {method}request with {query}. Heads: {:?}",
+                heads.lock().unwrap()
+            )
+        });
+    }
+
+    pub(crate) fn stub_client(endpoint: &str) -> Client {
         let creds = aws_sdk_s3::config::Credentials::new("ak", "sk", None, None, "stub");
         let s3_config = aws_sdk_s3::config::Builder::new()
             .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
-            .endpoint_url(&endpoint)
+            .endpoint_url(endpoint)
             .credentials_provider(creds)
             .force_path_style(true)
             .region(aws_sdk_s3::config::Region::new("us-east-1"))
             .retry_config(aws_sdk_s3::config::retry::RetryConfig::disabled())
             .http_client(crate::http_pool::shared())
             .build();
+        Client::from_conf(s3_config)
+    }
+
+    /// #138: an S3 stub where every request gets `(status, body)`.
+    async fn stub_s3(status: &'static str, body: &'static str) -> (MinIOBackend, Heads) {
+        stub_backend(move |_| Some(reply(status, body))).await
+    }
+
+    async fn stub_backend(
+        respond: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> (MinIOBackend, Heads) {
+        let (endpoint, heads) = stub_server(respond).await;
         let cfg = MinIOConfig {
             endpoint: endpoint.clone(),
             bucket: "b".to_string(),
@@ -2386,7 +2441,7 @@ mod tests {
             ..Default::default()
         };
         let backend = MinIOBackend {
-            client: Client::from_conf(s3_config),
+            client: stub_client(&endpoint),
             config: Arc::new(cfg.clone()),
             stats: Arc::new(MinIOStats::new()),
             mpu_sem: Arc::new(Semaphore::new(16)),
@@ -2439,6 +2494,31 @@ mod tests {
         use crate::StorageBackend;
         let (b, _) = stub_s3("412 Precondition Failed", S3_PRECONDITION_FAILED).await;
         assert!(b.put("refs/heads/main", b"abc").await.is_err());
+    }
+
+    /// A caller that gives up on a multipart put (client disconnect, outer
+    /// timeout) must not leave the parts in the bucket.
+    #[tokio::test]
+    async fn dropped_multipart_put_aborts_the_upload() {
+        let (b, heads) = stub_backend(|h| multipart_stub(h, None)).await;
+        tokio::select! {
+            r = b.put_multipart_from("k", 3, PartSource::Slice(b"abc"), false) => {
+                panic!("the put finished: {r:?}")
+            }
+            () = wait_for_request(&heads, "put ", "partnumber=1") => {}
+        }
+        wait_for_request(&heads, "delete ", "uploadid=u1").await;
+    }
+
+    /// No size is not size 0: the server would take a healthy pack for a
+    /// truncated one.
+    #[tokio::test]
+    async fn head_without_a_content_length_is_an_error() {
+        use crate::StorageBackend;
+        let (b, _) =
+            stub_backend(|_| Some("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into())).await;
+        let got = b.head("k").await;
+        assert!(got.is_err(), "{got:?}");
     }
 
     /// Presigning is offline. The write-once header must be signed into the URL

@@ -119,6 +119,7 @@
 //! Use [`StorageError`](crate::StorageError) for more structured error information.
 
 use crate::StorageBackend;
+use crate::mpu_guard::MpuGuard;
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use aws_sdk_s3::Client;
@@ -1005,7 +1006,7 @@ impl StorageBackend for B2SpacesDriver {
 
             Box::pin(async move {
                 match client.head_object().bucket(&bucket).key(&key).send().await {
-                    Ok(resp) => Ok(Some(resp.content_length().unwrap_or(0) as u64)),
+                    Ok(resp) => crate::head_size(&key, resp.content_length()).map(Some),
                     Err(e) => {
                         if crate::s3_error::is_not_found(&e) {
                             Ok(None)
@@ -1398,104 +1399,114 @@ impl B2SpacesDriver {
             key_clone, upload_id
         );
 
-        // Upload parts concurrently
-        let mut part_handles = vec![];
+        // Upload parts concurrently. The guard aborts the upload on any
+        // failure, and if this future is dropped.
+        let mut guard = MpuGuard::new(
+            client.clone(),
+            bucket.clone(),
+            key_clone.clone(),
+            upload_id.clone(),
+        );
         let mut parts = vec![];
         let part_size = self.config.part_size as usize;
-        let mut part_number = 1;
 
-        // part_number feeds the S3 PartNumber (1-indexed); kept as an explicit
-        // counter for clarity in this multipart-upload hot path.
-        #[allow(clippy::explicit_counter_loop)]
-        for chunk in data.chunks(part_size) {
-            let client = client.clone();
-            let bucket = bucket.clone();
-            let key = key_clone.clone();
-            let upload_id = upload_id.clone();
-            let stats = self.stats.clone();
-            let chunk_data = chunk.to_vec();
-            let part_num = part_number;
+        let uploaded: Result<()> = async {
+            for (part_num, chunk) in (1i32..).zip(data.chunks(part_size)) {
+                let client = client.clone();
+                let bucket = bucket.clone();
+                let key = key_clone.clone();
+                let upload_id = upload_id.clone();
+                let stats = self.stats.clone();
+                let chunk_data = chunk.to_vec();
 
-            let handle = tokio::spawn(async move {
-                debug!(
-                    "Uploading part {} ({} bytes) for key: {}",
-                    part_num,
-                    chunk_data.len(),
-                    key
-                );
+                guard.parts.spawn(async move {
+                    debug!(
+                        "Uploading part {} ({} bytes) for key: {}",
+                        part_num,
+                        chunk_data.len(),
+                        key
+                    );
 
-                let response = client
-                    .upload_part()
-                    .bucket(&bucket)
-                    .key(&key)
-                    .upload_id(&upload_id)
-                    .part_number(part_num)
-                    .body(Bytes::from(chunk_data.clone()).into())
-                    .send()
-                    .await
-                    .map_err(|e| anyhow!("Failed to upload part {}: {}", part_num, e))?;
+                    let response = client
+                        .upload_part()
+                        .bucket(&bucket)
+                        .key(&key)
+                        .upload_id(&upload_id)
+                        .part_number(part_num)
+                        .body(Bytes::from(chunk_data.clone()).into())
+                        .send()
+                        .await
+                        .map_err(|e| anyhow!("Failed to upload part {}: {}", part_num, e))?;
 
-                let etag = response
-                    .e_tag()
-                    .ok_or_else(|| anyhow!("No ETag returned for part {}", part_num))?
-                    .to_string();
+                    let etag = response
+                        .e_tag()
+                        .ok_or_else(|| anyhow!("No ETag returned for part {}", part_num))?
+                        .to_string();
 
-                stats
-                    .total_bytes_uploaded
-                    .fetch_add(chunk_data.len() as u64, Ordering::Relaxed);
+                    stats
+                        .total_bytes_uploaded
+                        .fetch_add(chunk_data.len() as u64, Ordering::Relaxed);
 
-                Ok::<_, anyhow::Error>((part_num, etag))
-            });
+                    Ok((part_num, etag))
+                });
 
-            part_handles.push(handle);
-
-            // Limit concurrent uploads
-            if part_handles.len() >= self.config.max_concurrent_parts
-                && let Some(handle) = part_handles.pop()
-            {
-                let (part_num, etag) = handle.await??;
-                parts.push((part_num, etag));
+                // Limit concurrent uploads
+                if guard.parts.len() >= self.config.max_concurrent_parts
+                    && let Some(done) = guard.parts.join_next().await
+                {
+                    parts.push(done??);
+                }
             }
 
-            part_number += 1;
+            // Wait for all remaining parts to complete
+            while let Some(done) = guard.parts.join_next().await {
+                parts.push(done??);
+            }
+            Ok(())
         }
+        .await;
 
-        // Wait for all remaining parts to complete
-        for handle in part_handles {
-            let (part_num, etag) = handle.await??;
-            parts.push((part_num, etag));
+        let completed: Result<()> = match uploaded {
+            Err(e) => Err(e),
+            Ok(()) => {
+                // Sort parts by part number
+                parts.sort_by_key(|p| p.0);
+
+                // Complete multipart upload
+                let part_list: Vec<_> = parts
+                    .into_iter()
+                    .map(|(part_num, etag)| {
+                        aws_sdk_s3::types::CompletedPart::builder()
+                            .part_number(part_num)
+                            .e_tag(etag)
+                            .build()
+                    })
+                    .collect();
+
+                client
+                    .complete_multipart_upload()
+                    .bucket(&bucket)
+                    .key(&key_clone)
+                    .upload_id(&upload_id)
+                    .multipart_upload(
+                        aws_sdk_s3::types::CompletedMultipartUpload::builder()
+                            .set_parts(Some(part_list))
+                            .build(),
+                    )
+                    .send()
+                    .await
+                    .map(drop)
+                    .map_err(|e| anyhow!("Failed to complete multipart upload: {}", e))
+            }
+        };
+
+        if completed.is_ok() {
+            guard.disarm();
+            debug!("Successfully completed multipart upload for {}", key_clone);
+        } else {
+            guard.abort().await;
         }
-
-        // Sort parts by part number
-        parts.sort_by_key(|p| p.0);
-
-        // Complete multipart upload
-        let part_list: Vec<_> = parts
-            .into_iter()
-            .map(|(part_num, etag)| {
-                aws_sdk_s3::types::CompletedPart::builder()
-                    .part_number(part_num)
-                    .e_tag(etag)
-                    .build()
-            })
-            .collect();
-
-        client
-            .complete_multipart_upload()
-            .bucket(&bucket)
-            .key(&key_clone)
-            .upload_id(&upload_id)
-            .multipart_upload(
-                aws_sdk_s3::types::CompletedMultipartUpload::builder()
-                    .set_parts(Some(part_list))
-                    .build(),
-            )
-            .send()
-            .await
-            .map_err(|e| anyhow!("Failed to complete multipart upload: {}", e))?;
-
-        debug!("Successfully completed multipart upload for {}", key_clone);
-        Ok(())
+        completed
     }
 }
 
@@ -1527,5 +1538,52 @@ mod tests {
             ..Default::default()
         };
         let _ = format!("{:?}", config);
+    }
+
+    use crate::minio::tests::{
+        Heads, multipart_stub, reply, stub_client, stub_server, wait_for_request,
+    };
+
+    /// A driver with one-byte-per-part multipart against a stub.
+    async fn stub_driver(
+        respond: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> (B2SpacesDriver, Heads) {
+        let (endpoint, heads) = stub_server(respond).await;
+        let driver = B2SpacesDriver {
+            client: stub_client(&endpoint),
+            config: Arc::new(B2SpacesDriverConfig {
+                bucket: "b".to_string(),
+                part_size: 1,
+                ..Default::default()
+            }),
+            stats: Arc::new(S3Stats::new()),
+        };
+        (driver, heads)
+    }
+
+    #[tokio::test]
+    async fn dropped_multipart_put_aborts_the_upload() {
+        let (b, heads) = stub_driver(|h| multipart_stub(h, None)).await;
+        tokio::select! {
+            r = b.put_multipart("k", b"abc") => panic!("the put finished: {r:?}"),
+            () = wait_for_request(&heads, "put ", "partnumber=1") => {}
+        }
+        wait_for_request(&heads, "delete ", "uploadid=u1").await;
+    }
+
+    #[tokio::test]
+    async fn failed_part_aborts_the_upload() {
+        let (b, heads) =
+            stub_driver(|h| multipart_stub(h, Some(reply("500 Internal Server Error", "")))).await;
+        assert!(b.put_multipart("k", b"abc").await.is_err());
+        wait_for_request(&heads, "delete ", "uploadid=u1").await;
+    }
+
+    #[tokio::test]
+    async fn head_without_a_content_length_is_an_error() {
+        let (b, _) =
+            stub_driver(|_| Some("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into())).await;
+        let got = b.head("k").await;
+        assert!(got.is_err(), "{got:?}");
     }
 }

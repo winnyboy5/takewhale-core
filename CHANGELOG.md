@@ -245,6 +245,12 @@ server bugs with cloud packs and adds size and load limits on the server.
 - **A bad AWS region is refused.** Without an `endpoint`, the region may hold only
   lowercase letters, digits and `-`, because it becomes part of the host name.
 - **`endpoint = ""` means AWS S3** for the server too, as it did for the CLI.
+- **An interrupted large upload to S3, B2 or Spaces is aborted**, so its parts
+  no longer stay in the bucket and cost money.
+- **A proxied pack upload is checked against its id** and refused with 400 if it
+  does not match. Before, the wrong bytes were kept and blocked the real pack.
+- **An S3, B2 or Spaces reply without an object size is an error**, not size 0,
+  so a healthy pack is no longer taken for a truncated one.
 
 ## [v0.8.0-rc.1] - 2026-12-01
 
