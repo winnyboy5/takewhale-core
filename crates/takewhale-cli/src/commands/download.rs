@@ -316,7 +316,7 @@ impl DownloadCmd {
         let config = takewhale_config::Config::load(&repo_root).await?;
         let base_url = config
             .resolve_remote_url("origin")
-            .map_err(|e| anyhow::anyhow!("{}", e))?;
+            .map_err(crate::output::remote_missing)?;
         Ok((base_url, self.remote_path.clone(), config, repo_root, true))
     }
 

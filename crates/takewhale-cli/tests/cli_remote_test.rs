@@ -537,3 +537,18 @@ fn an_empty_remote_list_says_how_to_add_one() {
             "No remotes. Add one: takewhale remote add <name> <url>",
         ));
 }
+
+// #217 follow-up: `remote ls-tree` on an unknown remote carries the add-remote hint.
+#[test]
+fn test_remote_ls_tree_unknown_remote_hints_add() {
+    let t = TempDir::new().unwrap();
+    init_repo(t.path());
+    takewhale()
+        .args(["remote", "ls-tree", "nope"])
+        .current_dir(t.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Add it with: takewhale remote add <name> <url>",
+        ));
+}

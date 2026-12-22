@@ -535,7 +535,8 @@ fn test_branch_switch_refuses_untracked_collision() {
         .current_dir(temp_dir.path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("topic.txt"));
+        .stderr(predicate::str::contains("topic.txt"))
+        .stderr(predicate::str::contains("before you switch branches"));
 
     // Bytes must survive the refused switch untouched.
     let content = fs::read_to_string(temp_dir.path().join("topic.txt")).unwrap();

@@ -462,7 +462,7 @@ async fn repos_client(
     let name = target.remote.as_deref().unwrap_or("origin");
     let url = config
         .resolve_remote_url(name)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(crate::output::remote_missing)?;
     let origin = crate::repo::remote_origin(&url)
         .ok_or_else(|| anyhow::anyhow!("remote '{name}' URL '{url}' is not a valid URL"))?;
     let (creds, _) = crate::repo::resolve_credentials_tiered(&repo_root, &config, name);
@@ -911,7 +911,7 @@ impl RemoteCmd {
         let config = Config::load(&repo_root).await?;
         let remote_url = config
             .resolve_remote_url(remote)
-            .map_err(|e| anyhow::anyhow!("{}", e))?;
+            .map_err(crate::output::remote_missing)?;
 
         // Same credential handling as fetch: tiered resolve, retry once on a
         // 401 that came from a stale keychain entry, remember what worked.

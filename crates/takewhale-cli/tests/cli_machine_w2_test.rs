@@ -482,7 +482,7 @@ async fn remote_ls_tree_machine_root_subfolder_and_errors() {
         "error"
     );
     assert_eq!(err(dir, &["remote", "ls-tree", "origin", "../x"]), "error");
-    assert_eq!(err(dir, &["remote", "ls-tree", "nope"]), "error");
+    assert_eq!(err(dir, &["remote", "ls-tree", "nope"]), "remote_missing");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

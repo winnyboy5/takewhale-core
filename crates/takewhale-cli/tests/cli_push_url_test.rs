@@ -237,3 +237,35 @@ fn set_url_moves_a_push_that_equals_the_old_address() {
         "nothing may still point at the old address:\n{text}"
     );
 }
+
+// #217: with no remote, push, pull and fetch fail before any progress line.
+#[test]
+fn commands_without_a_remote_announce_nothing() {
+    let dir = TempDir::new().unwrap();
+    takewhale()
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .assert()
+        .success();
+    for cmd in ["push", "pull", "fetch"] {
+        let out = takewhale()
+            .arg(cmd)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{cmd} must fail without a remote");
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !all.contains("Preparing") && !all.contains("Fetching"),
+            "{cmd} announced work: {all}"
+        );
+        assert!(
+            all.contains("Add it with: takewhale remote add <name> <url>"),
+            "{cmd} lacks the add-remote hint: {all}"
+        );
+    }
+}
