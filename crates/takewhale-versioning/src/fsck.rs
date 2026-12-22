@@ -41,7 +41,7 @@ use crate::{
     Commit, FileMode, Index, ObjectType, Oid, Ref, RefDatabase, RefType, Reflog, Tag, Tree,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use takewhale_storage::StorageBackend;
@@ -82,6 +82,8 @@ pub enum IssueCategory {
     /// A tracking ref whose commit a lazy clone deliberately did not
     /// download (listed in `.takewhale/lazy-refs`). Not a fault.
     NotDownloaded,
+    /// `max_objects` left objects unread. Not a fault.
+    LimitReached,
 }
 
 /// An issue detected during FSCK
@@ -535,7 +537,8 @@ impl FsckChecker {
             objects.len()
         };
 
-        let delta_keys: HashSet<String> = self
+        // Sorted, like `objects`: a `max_objects` run reads the same ones each time.
+        let delta_keys: BTreeSet<String> = self
             .storage
             .list_objects("deltas/")
             .await?
@@ -557,6 +560,16 @@ impl FsckChecker {
             report.objects_checked += 1;
         }
 
+        // Did the limit leave anything unread?
+        let mut skipped = false;
+        for oid in &objects[max_check..] {
+            skipped |= !delta_keys.contains(&format!("deltas/{}.meta", oid.to_hex()))
+                || self.odb.is_chunked(oid).await.unwrap_or(false);
+            if skipped {
+                break;
+            }
+        }
+
         // Blobs stored as `deltas/<oid>` have no bare key and no manifest.
         // Reconstruct each one (every hop is BLAKE3-checked), one at a time so
         // only one decode is alive.
@@ -571,6 +584,10 @@ impl FsckChecker {
                 continue;
             };
             if let Some(hex) = hex.strip_suffix(".meta") {
+                if options.max_objects > 0 && report.objects_checked >= options.max_objects {
+                    skipped = true;
+                    continue;
+                }
                 let Ok(oid) = Oid::from_hex(hex) else {
                     continue;
                 };
@@ -616,6 +633,17 @@ impl FsckChecker {
                     .with_oid(oid),
                 );
             }
+        }
+
+        if skipped {
+            report.add_issue(FsckIssue::new(
+                IssueSeverity::Info,
+                IssueCategory::LimitReached,
+                format!(
+                    "stopped at --max-objects {}; not everything was read",
+                    options.max_objects
+                ),
+            ));
         }
 
         Ok(())
@@ -1780,7 +1808,8 @@ impl FsckChecker {
     async fn list_all_objects(&self, report: &mut FsckReport) -> anyhow::Result<Vec<Oid>> {
         use crate::pack::PackReader;
 
-        let mut objects = HashSet::new();
+        // Ordered: `max_objects` cuts this list.
+        let mut objects = BTreeSet::new();
 
         // Loose objects (LocalBackend already operates within objects/ directory,
         // returning bare hex OIDs with no "objects/" prefix).

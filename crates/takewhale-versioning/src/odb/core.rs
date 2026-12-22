@@ -928,6 +928,8 @@ impl ObjectDatabase {
         // delta's base is already in the pack (and its depth known) when the
         // delta is considered.
         let mut work = order_by_chain_distance(&all_objects, next_newer, &in_pack);
+        // Which chains run into a loop, found once for the whole repack.
+        let walks = crate::chain_steps(next_newer, |_| true);
         work.reverse();
         let mut waiting: std::collections::HashSet<Oid> = std::collections::HashSet::new();
         let mut looped = 0usize;
@@ -981,7 +983,8 @@ impl ObjectDatabase {
                     } else {
                         total_original_size += data.len() as u64;
                     }
-                    let zp = if self.delta_enabled {
+                    let loops = walks.get(&oid) == Some(&None);
+                    let zp = if self.delta_enabled && !loops {
                         // Versions stored as deltas on this one get deeper by
                         // as much as this one does.
                         let below = delta_below(&oid, &children, super::MAX_DELTA_DEPTH);
@@ -990,7 +993,7 @@ impl ObjectDatabase {
                     } else {
                         None
                     };
-                    if zp.is_none() && self.delta_enabled && chain_loops(&oid, next_newer) {
+                    if zp.is_none() && self.delta_enabled && loops {
                         looped += 1;
                     }
                     // Size gate: ZP must beat what is stored today. The loose
@@ -1735,7 +1738,7 @@ fn zp_base(
 ) -> Option<(Oid, u8)> {
     let base = *next_newer.get(oid)?;
     let base_depth = *entry_depth.get(&base)?;
-    if base_depth.saturating_add(below) >= super::MAX_DELTA_DEPTH || chain_loops(oid, next_newer) {
+    if base_depth.saturating_add(below) >= super::MAX_DELTA_DEPTH {
         return None;
     }
     let (mut cur, mut hops) = (base, 0u8);
@@ -1775,39 +1778,13 @@ fn order_by_chain_distance(
     next_newer: &HashMap<Oid, Oid>,
     in_pack: &std::collections::HashSet<Oid>,
 ) -> Vec<Oid> {
-    let distance = |oid: Oid| {
-        let mut cur = oid;
-        let mut seen = std::collections::HashSet::from([oid]);
-        let mut steps = 0usize;
-        while let Some(&next) = next_newer.get(&cur) {
-            if !in_pack.contains(&next) {
-                break;
-            }
-            if !seen.insert(next) {
-                return 0;
-            }
-            steps += 1;
-            cur = next;
-        }
-        steps
-    };
-    let mut keyed: Vec<(usize, Oid)> = oids.iter().map(|o| (distance(*o), *o)).collect();
+    let steps = crate::chain_steps(next_newer, |next| in_pack.contains(next));
+    let mut keyed: Vec<(usize, Oid)> = oids
+        .iter()
+        .map(|o| (steps.get(o).copied().flatten().unwrap_or(0), *o))
+        .collect();
     keyed.sort_by_key(|(d, _)| *d);
     keyed.into_iter().map(|(_, o)| o).collect()
-}
-
-/// Does following `next_newer` from `oid` ever come back to it (or enter a
-/// loop it cannot leave)?
-fn chain_loops(oid: &Oid, next_newer: &HashMap<Oid, Oid>) -> bool {
-    let mut cur = *oid;
-    for _ in 0..=next_newer.len() {
-        match next_newer.get(&cur) {
-            Some(next) if next == oid => return true,
-            Some(next) => cur = *next,
-            None => return false,
-        }
-    }
-    true
 }
 
 impl ObjectDatabase {

@@ -220,31 +220,6 @@ impl World {
     }
 }
 
-fn chain_loops(oid: &Oid, next_newer: &HashMap<Oid, Oid>) -> bool {
-    let mut cur = *oid;
-    for _ in 0..=next_newer.len() {
-        match next_newer.get(&cur) {
-            Some(next) if next == oid => return true,
-            Some(next) => cur = *next,
-            None => return false,
-        }
-    }
-    true
-}
-
-/// Steps from `oid` to the newest version of its path.
-fn steps_to_head(oid: &Oid, next_newer: &HashMap<Oid, Oid>) -> usize {
-    let (mut cur, mut steps) = (*oid, 0usize);
-    while let Some(next) = next_newer.get(&cur) {
-        steps += 1;
-        if steps > next_newer.len() {
-            break;
-        }
-        cur = *next;
-    }
-    steps
-}
-
 impl GarbageCollector {
     /// Versions every configured remote has (reachable from its tracking
     /// refs); `None` when no remote is configured.
@@ -435,7 +410,13 @@ impl GarbageCollector {
             .filter(|oid| world.closure.contains_key(oid))
             .copied()
             .collect();
-        candidates.sort_by_key(|oid| (steps_to_head(oid, &next_newer), *oid));
+        // A looped chain has no head: it sorts after every chain that has one.
+        let walks = takewhale_versioning::chain_steps(&next_newer, |_| true);
+        let loops = |oid: &Oid| walks.get(oid) == Some(&None);
+        candidates.sort_by_cached_key(|oid| {
+            let steps = walks.get(oid).copied().flatten();
+            (steps.unwrap_or(next_newer.len() + 1), *oid)
+        });
 
         let mut next_kept: BTreeMap<Oid, Kept> = BTreeMap::new();
         let mut converted = 0u64;
@@ -476,8 +457,7 @@ impl GarbageCollector {
                 continue;
             }
 
-            let (Some(base_depth), true) = (world.depth_of(&base), !chain_loops(&oid, &next_newer))
-            else {
+            let (Some(base_depth), true) = (world.depth_of(&base), !loops(&oid)) else {
                 next_kept.insert(oid, Kept::Depth { base });
                 continue;
             };

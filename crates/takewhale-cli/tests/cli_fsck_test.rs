@@ -575,3 +575,67 @@ fn fsck_fails_when_history_exists_but_every_ref_is_gone() {
     assert!(!ok, "{text}");
     assert!(text.contains("saved versions"), "{text}");
 }
+
+/// A repair with `--max-objects` is re-checked in full: a damaged object the
+/// limit skipped must not let the run exit 0.
+#[tokio::test]
+async fn fsck_limited_repair_does_not_pass_over_a_skipped_damaged_object() {
+    use takewhale_storage::StorageBackend;
+    use takewhale_versioning::{Oid, Ref, RefDatabase};
+
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path();
+    commit_file(repo, "a.txt", b"hello");
+    let dir = repo.join(".takewhale");
+    // Something to repair: a ref to a commit that does not exist.
+    RefDatabase::new(&dir)
+        .write(&Ref::new_direct(
+            "refs/heads/gone".to_string(),
+            Oid::hash(b"gone"),
+        ))
+        .await
+        .unwrap();
+    // Damage that cannot be repaired, sorting after every real object.
+    let store = std::fs::read_dir(dir.join("objects"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.join("LAYOUT").is_file())
+        .expect("fixture: the repository's object store");
+    let storage = takewhale_storage::LocalBackend::new(&store).await.unwrap();
+    let key = format!("deltas/{}", "f".repeat(64));
+    storage.put(&key, b"junk").await.unwrap();
+    storage.put(&format!("{key}.meta"), b"junk").await.unwrap();
+
+    let (ok, text) = fsck_text(repo, &[]);
+    assert!(
+        !ok && text.contains("Blob delta"),
+        "fixture: fsck does not see the damaged delta: {text}"
+    );
+
+    let (ok, text) = fsck_text(repo, &["--repair", "--max-objects", "1"]);
+    assert!(!ok, "the damaged delta is still there: {text}");
+}
+
+/// A run cut short by `--max-objects` says so and does not claim PERFECT.
+#[test]
+fn fsck_says_when_the_object_limit_skipped_objects() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path();
+    commit_file(repo, "a.txt", b"hello");
+    let said = "stopped at --max-objects 1";
+
+    let (ok, text) = fsck_text(repo, &["--max-objects", "1"]);
+    assert!(ok, "{text}");
+    assert!(text.contains(said), "{text}");
+    assert!(!text.contains("PERFECT"), "{text}");
+
+    let (ok, json) = fsck_text(repo, &["--max-objects", "1", "--machine"]);
+    assert!(ok, "{json}");
+    assert!(json.contains("\"healthy\":true"), "{json}");
+    assert!(json.contains(said), "{json}");
+
+    let (ok, text) = fsck_text(repo, &["--max-objects", "1000"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("PERFECT"), "{text}");
+    assert!(!text.contains("stopped at"), "{text}");
+}

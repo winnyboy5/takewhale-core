@@ -20,6 +20,7 @@
 use anyhow::{Context, Result};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 /// How long the sweep waits for writers before it skips the chunk delete.
@@ -45,9 +46,20 @@ fn open(repo_root: &Path, name: &str) -> Result<File> {
 }
 
 /// Take the lock shared. Waits while a sweep holds it (the sweep is bounded by
-/// its own work, not by this wait).
+/// its own work, not by this wait), and says so on stderr.
 pub async fn shared(repo_root: &Path) -> Result<ChunksLock> {
     let file = open(repo_root, "chunks.lock")?;
+    match file.try_lock_shared() {
+        Ok(()) => return Ok(ChunksLock { _file: file }),
+        Err(TryLockError::WouldBlock) => {
+            if !crate::output::machine_mode() && !crate::output::quiet() {
+                // Once: `fetch --all` waits in every branch at the same time.
+                static SAID: Once = Once::new();
+                SAID.call_once(|| eprintln!("waiting for gc to finish"));
+            }
+        }
+        Err(TryLockError::Error(e)) => return Err(e).context("locking chunks.lock (shared)"),
+    }
     tokio::task::spawn_blocking(move || file.lock_shared().map(|()| file))
         .await?
         .map(|file| ChunksLock { _file: file })

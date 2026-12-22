@@ -986,35 +986,45 @@ pub async fn prune_lazy_refs(repo_root: &Path, odb: &ObjectDatabase) {
     }
 }
 
-/// Write a tracking ref for a server branch whose objects may not be local, and
-/// list it as "not downloaded" when its commit is absent, so fsck stays clean.
+/// Write tracking refs for server branches whose objects may not be local, and
+/// list those whose commit is absent as "not downloaded", so fsck stays clean.
 /// Every writer of a tracking ref that skips the download goes through here.
-pub async fn write_tracking_ref(
+/// The list is changed once, before the refs, so that no new ref to a missing
+/// commit is ever unlisted. Every ref is tried; the first error is returned.
+/// A ref left at its old commit (a failed write, or a crash in between) no
+/// longer matches its entry: if that commit was not downloaded either, fsck
+/// reports it until the next `pull` or `fetch <branch>`.
+pub async fn write_tracking_refs(
     refdb: &RefDatabase,
     repo_root: &Path,
     odb: &ObjectDatabase,
-    name: &str,
-    oid: takewhale_versioning::Oid,
+    refs: &[(String, takewhale_versioning::Oid)],
 ) -> Result<()> {
-    refdb
-        .write(&takewhale_versioning::Ref::new_direct(
-            name.to_string(),
-            oid,
-        ))
-        .await?;
-    // ponytail: load-modify-save without a lock. Two commands at once can drop an
-    // entry; fsck then fails safe and the next fetch puts it back.
-    let mut lazy = takewhale_versioning::lazy_refs::load(repo_root);
-    let changed = if odb.exists(&oid).await.unwrap_or(false) {
-        lazy.remove(name).is_some()
-    } else {
-        lazy.insert(name.to_string(), oid) != Some(oid)
-    };
-    if changed {
-        takewhale_versioning::lazy_refs::save(repo_root, &lazy)
-            .context("Could not record the branches that were not downloaded")?;
+    if refs.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let mut present = Vec::with_capacity(refs.len());
+    for (_, oid) in refs {
+        present.push(odb.exists(oid).await.unwrap_or(false));
+    }
+    takewhale_versioning::lazy_refs::update(repo_root, |lazy| {
+        for ((name, oid), present) in refs.iter().zip(present) {
+            if present {
+                lazy.remove(name);
+            } else {
+                lazy.insert(name.clone(), *oid);
+            }
+        }
+    })
+    .context("Could not record the branches that were not downloaded")?;
+    let mut first_error = Ok(());
+    for (name, oid) in refs {
+        let written = refdb
+            .write(&takewhale_versioning::Ref::new_direct(name.clone(), *oid))
+            .await;
+        first_error = first_error.and(written);
+    }
+    first_error
 }
 
 /// Like [`collect_local_have`] but skips the object-presence filter.
@@ -1384,5 +1394,37 @@ mod tests {
             CredentialSource::None,
             &err_401
         ));
+    }
+
+    /// The list is saved before the refs are written: a batch that stops half
+    /// way leaves no tracking ref to a missing commit unlisted.
+    #[tokio::test]
+    async fn tracking_refs_are_listed_before_they_are_written() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join(".takewhale");
+        std::fs::create_dir_all(dir.join("refs/remotes/origin/b/occupied")).unwrap();
+        let storage: Arc<dyn StorageBackend> =
+            Arc::new(takewhale_storage::LocalBackend::new(&dir).await.unwrap());
+        let refdb = RefDatabase::new(&dir);
+        let odb = ObjectDatabase::new(storage, 10);
+        let refs: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .map(|n| {
+                (
+                    format!("refs/remotes/origin/{n}"),
+                    takewhale_versioning::Oid::hash(n.as_bytes()),
+                )
+            })
+            .collect();
+
+        let failed = write_tracking_refs(&refdb, temp.path(), &odb, &refs).await;
+
+        assert!(failed.is_err(), "ref b cannot be written");
+        assert!(
+            dir.join("refs/remotes/origin/c").is_file(),
+            "c was not tried"
+        );
+        let listed = takewhale_versioning::lazy_refs::load(temp.path());
+        assert_eq!(listed, refs.into_iter().collect());
     }
 }

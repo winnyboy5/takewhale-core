@@ -152,3 +152,21 @@ async fn branch_create_from_a_branch_not_downloaded_downloads_it() {
     ok(&c, &["branch", "create", "feat-x", "origin/feat-x"]);
     ok(&c, &["fsck"]);
 }
+
+/// `fetch --prune` drops the "not downloaded" mark with the ref.
+#[tokio::test(flavor = "multi_thread")]
+async fn prune_forgets_the_not_downloaded_mark() {
+    let repos = TempDir::new().unwrap();
+    let d = TempDir::new().unwrap();
+    let (_url, src, c, _server) = server_src_clone(d.path(), repos.path()).await;
+    push_new_branch(&src, "feat-z", "z.txt", b"z".to_vec());
+    ok(&c, &["fetch"]);
+    let marks = || std::fs::read_to_string(c.join(".takewhale/lazy-refs")).unwrap_or_default();
+    assert!(marks().contains("feat-z"), "fixture: {}", marks());
+
+    ok(&src, &["push", "--delete", "origin", "feat-z"]);
+    ok(&c, &["fetch", "--prune"]);
+
+    assert!(!c.join(".takewhale/refs/remotes/origin/feat-z").exists());
+    assert!(!marks().contains("feat-z"), "{}", marks());
+}

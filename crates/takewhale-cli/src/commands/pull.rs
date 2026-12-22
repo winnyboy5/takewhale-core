@@ -258,6 +258,7 @@ impl PullCmd {
             let remotes_dir = storage_path.join("refs").join("remotes").join(remote);
             std::fs::create_dir_all(&remotes_dir)?;
 
+            let mut tracking_refs = Vec::new();
             for branch_ref in &remote_branches {
                 let branch_name = branch_ref
                     .name
@@ -289,14 +290,7 @@ impl PullCmd {
                         std::fs::create_dir_all(parent)?;
                     }
 
-                    crate::repo::write_tracking_ref(
-                        &refdb,
-                        &repo_root,
-                        &odb,
-                        &tracking_ref_name,
-                        branch_oid,
-                    )
-                    .await?;
+                    tracking_refs.push((tracking_ref_name.clone(), branch_oid));
                     tracking_refs_updated += 1;
 
                     if self.verbose() {
@@ -309,6 +303,7 @@ impl PullCmd {
                     }
                 }
             }
+            crate::repo::write_tracking_refs(&refdb, &repo_root, &odb, &tracking_refs).await?;
 
             if !self.quiet() && tracking_refs_updated > 0 {
                 println!(

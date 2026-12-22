@@ -128,7 +128,7 @@ pub use pack::{
     PackIndex, PackKind, PackMetadata, PackObjectEntry, PackReader, PackWriter, pack_bytes_cap,
     pack_chunks_cap,
 };
-pub use reachability::{next_newer_versions, walk_reachable};
+pub use reachability::{chain_steps, next_newer_versions, walk_reachable};
 pub use reflog::{Reflog, ReflogEntry};
 pub use refs::{Ref, RefDatabase, RefType, normalize_ref_name};
 pub use revision::{RevRange, resolve_revision, split_range};

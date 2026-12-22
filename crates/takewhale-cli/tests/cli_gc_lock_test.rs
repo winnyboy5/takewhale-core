@@ -273,3 +273,77 @@ fn gc_lock_is_held_for_the_whole_run() {
         .try_lock()
         .expect("gc.lock still held after the gc ended");
 }
+
+/// #7: a writer that must wait for the gc sweep says so, on stderr only, and
+/// stays silent under `--quiet` and `--machine`.
+#[test]
+fn a_writer_waiting_for_the_sweep_says_so() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let d = TempDir::new().unwrap();
+    repo_with_commit(d.path());
+    let spawn = |args: &[&str], name: &str| {
+        std::fs::write(d.path().join(name), name).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_takewhale"))
+            .args(args)
+            .args(["add", name])
+            .current_dir(d.path())
+            .env("TAKEWHALE_NO_KEYRING", "1")
+            .env("TAKEWHALE_NO_AUTO_GC", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let sweep = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(d.path().join(".takewhale").join("chunks.lock"))
+        .unwrap();
+
+    sweep.lock().unwrap();
+    let started = Instant::now();
+    let mut child = spawn(&[], "b.txt");
+    let stderr = BufReader::new(child.stderr.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in stderr.lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let said = std::iter::from_fn(|| {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()
+    })
+    .any(|line| line.contains("waiting for gc"));
+    // How long a writer takes to reach the lock on this machine.
+    let to_lock = started.elapsed();
+    sweep.unlock().unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    reader.join().unwrap();
+    assert!(said, "no notice while the sweep held the lock");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("waiting for gc"));
+
+    for (flag, name) in [("--quiet", "c.txt"), ("--machine", "d.txt")] {
+        sweep.lock().unwrap();
+        let mut child = spawn(&[flag], name);
+        std::thread::sleep(to_lock * 3 + Duration::from_secs(2));
+        // Nothing is printed to wait for: still running long after it must have
+        // reached the lock shows it was held there.
+        let early = child.try_wait().unwrap();
+        sweep.unlock().unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(early.is_none(), "{flag}: did not wait for the sweep");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{flag}: {text}");
+        assert!(!text.contains("waiting for gc"), "{flag}: {text}");
+    }
+}

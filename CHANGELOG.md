@@ -251,6 +251,15 @@ server bugs with cloud packs and adds size and load limits on the server.
   does not match. Before, the wrong bytes were kept and blocked the real pack.
 - **An S3, B2 or Spaces reply without an object size is an error**, not size 0,
   so a healthy pack is no longer taken for a truncated one.
+- **Waiting for gc is visible.** A command that has to wait says "waiting for gc
+  to finish" instead of appearing hung.
+- **`fsck --max-objects` is reliable.** It limits delta objects too and reads the
+  same objects on every run. A run cut short says so and does not report
+  PERFECT. The check after `--repair` always reads everything.
+- **`gc --repack` follows long version histories once** instead of once per
+  object.
+- **`fetch` and `pull` update the list of branches that are not downloaded once,
+  under a lock.** `fetch --prune` removes a pruned branch from it.
 
 ## [v0.8.0-rc.1] - 2026-12-01
 

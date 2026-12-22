@@ -1283,3 +1283,95 @@ async fn test_fsck_unborn_head_with_unreadable_data_is_an_error() {
         head.message
     );
 }
+
+/// #10: `max_objects` bounds the blob-delta reads too, in key order. The cheap
+/// "payload without .meta" check stays unlimited.
+#[tokio::test]
+async fn test_fsck_max_objects_bounds_blob_deltas() {
+    let (_temp_dir, storage, _odb) = setup_test_repo().await;
+    let mut oids: Vec<Oid> = (0..8u8).map(|i| Oid::hash(&[i])).collect();
+    oids.sort_by_key(|o| o.to_hex());
+    for oid in &oids {
+        let key = format!("deltas/{}", oid.to_hex());
+        storage.put(&key, b"junk").await.unwrap();
+        storage.put(&format!("{key}.meta"), b"junk").await.unwrap();
+    }
+    let orphan = Oid::hash(b"no meta");
+    storage
+        .put(&format!("deltas/{}", orphan.to_hex()), b"junk")
+        .await
+        .unwrap();
+
+    let report = FsckChecker::new(storage)
+        .check(FsckOptions {
+            max_objects: 3,
+            check_connectivity: false,
+            check_refs: false,
+            check_dangling: false,
+            ..FsckOptions::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(report.objects_checked, 3);
+    let failed: Vec<Oid> = report
+        .issues
+        .iter()
+        .filter(|i| i.category == IssueCategory::ChecksumMismatch)
+        .filter_map(|i| i.oid)
+        .collect();
+    assert_eq!(failed, oids[..3]);
+    assert!(
+        report.issues.iter().any(|i| i.oid == Some(orphan)),
+        "payload without .meta must still be reported"
+    );
+}
+
+/// #10: a limited run always reads the same objects, bare and delta alike, and
+/// says that it did not read them all.
+#[tokio::test]
+async fn test_fsck_max_objects_reads_the_same_objects_each_time() {
+    let (_temp_dir, storage, _odb) = setup_test_repo().await;
+    let mut oids: Vec<Oid> = (0..24u8).map(|i| Oid::hash(&[i])).collect();
+    let bare: Vec<Oid> = oids.iter().copied().step_by(2).collect();
+    for oid in &oids {
+        if bare.contains(oid) {
+            storage.put(&oid.to_hex(), b"junk").await.unwrap();
+        } else {
+            let key = format!("deltas/{}", oid.to_hex());
+            storage.put(&key, b"junk").await.unwrap();
+            storage.put(&format!("{key}.meta"), b"junk").await.unwrap();
+        }
+    }
+    oids.sort();
+    // The bare ones among the first three, then deltas in order fill the budget.
+    let mut expected: Vec<Oid> = oids[..3]
+        .iter()
+        .copied()
+        .filter(|o| bare.contains(o))
+        .collect();
+    let left = 3 - expected.len();
+    expected.extend(oids.iter().filter(|o| !bare.contains(o)).take(left));
+    expected.sort();
+
+    let report = FsckChecker::new(storage)
+        .check(FsckOptions {
+            max_objects: 3,
+            check_connectivity: false,
+            check_refs: false,
+            check_dangling: false,
+            ..FsckOptions::default()
+        })
+        .await
+        .unwrap();
+
+    let mut failed: Vec<Oid> = report
+        .issues
+        .iter()
+        .filter(|i| i.severity == IssueSeverity::Error)
+        .filter_map(|i| i.oid)
+        .collect();
+    failed.sort();
+    failed.dedup();
+    assert_eq!(failed, expected);
+}

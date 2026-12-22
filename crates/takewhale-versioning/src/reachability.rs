@@ -241,6 +241,44 @@ fn enqueue(
     }
 }
 
+/// One memoised pass over a version-chain map. For every key of `next`: the
+/// number of links from it to the end of its chain, following only targets
+/// `keep` accepts, or `None` when the chain runs into a loop. An oid that is not
+/// a key is zero links from the end. Each link is followed once.
+pub fn chain_steps(
+    next: &HashMap<Oid, Oid>,
+    keep: impl Fn(&Oid) -> bool,
+) -> HashMap<Oid, Option<usize>> {
+    let mut done: HashMap<Oid, Option<usize>> = HashMap::with_capacity(next.len());
+    let mut path = Vec::new();
+    for &start in next.keys() {
+        let mut cur = start;
+        let end = loop {
+            if let Some(&known) = done.get(&cur) {
+                break known;
+            }
+            match next.get(&cur).filter(|n| keep(n)) {
+                Some(&n) => {
+                    // `None` while on the path: meeting it again is a loop.
+                    done.insert(cur, None);
+                    path.push(cur);
+                    cur = n;
+                }
+                None => {
+                    done.insert(cur, Some(0));
+                    break Some(0);
+                }
+            }
+        };
+        let mut steps = end;
+        for oid in path.drain(..).rev() {
+            steps = steps.map(|s| s + 1);
+            done.insert(oid, steps);
+        }
+    }
+    done
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,5 +665,68 @@ mod tests {
             .unwrap();
         assert!(bitmap.to_oid_set().contains(&blob));
         assert_eq!(counting.gets_of(&format!("deltas/{}", blob.to_hex())), 0);
+    }
+
+    /// The walk `chain_steps` memoises: links from `start`, `None` on a loop.
+    fn naive_steps(
+        next: &HashMap<Oid, Oid>,
+        keep: &dyn Fn(&Oid) -> bool,
+        start: Oid,
+    ) -> Option<usize> {
+        let mut seen = HashSet::from([start]);
+        let (mut cur, mut steps) = (start, 0);
+        while let Some(&n) = next.get(&cur).filter(|n| keep(n)) {
+            if !seen.insert(n) {
+                return None;
+            }
+            steps += 1;
+            cur = n;
+        }
+        Some(steps)
+    }
+
+    fn id(i: u32) -> Oid {
+        Oid::hash(&i.to_le_bytes())
+    }
+
+    #[test]
+    fn chain_steps_equals_the_naive_walk() {
+        // A plain chain, a self loop, a two-cycle, and a long tail into a loop.
+        let mut links: Vec<(u32, u32)> = (0..50).map(|i| (i, i + 1)).collect();
+        links.extend([(100, 100), (101, 102), (102, 101), (103, 101)]);
+        links.extend((200..500).map(|i| (i, i + 1)));
+        links.push((500, 450));
+        let next: HashMap<Oid, Oid> = links.iter().map(|&(a, b)| (id(a), id(b))).collect();
+        let cut: HashSet<Oid> = [id(20), id(102), id(470)].into();
+        let keeps: [&dyn Fn(&Oid) -> bool; 2] = [&|_| true, &|t| !cut.contains(t)];
+        for keep in keeps {
+            let got = chain_steps(&next, keep);
+            assert_eq!(
+                got.keys().filter(|k| next.contains_key(k)).count(),
+                next.len()
+            );
+            for &start in next.keys() {
+                assert_eq!(got[&start], naive_steps(&next, keep, start));
+            }
+        }
+    }
+
+    /// Work, not time: each link is followed once, however long the chains are.
+    #[test]
+    fn chain_steps_follows_each_link_once() {
+        let mut next: HashMap<Oid, Oid> = (0..3000).map(|i| (id(i), id(i + 1))).collect();
+        next.insert(id(3000), id(2900));
+        let followed = std::cell::Cell::new(0usize);
+        let got = chain_steps(&next, |_| {
+            followed.set(followed.get() + 1);
+            true
+        });
+        assert_eq!(got[&id(0)], None);
+        assert!(
+            followed.get() <= next.len(),
+            "{} links followed for {} links",
+            followed.get(),
+            next.len()
+        );
     }
 }

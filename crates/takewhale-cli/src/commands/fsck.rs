@@ -526,8 +526,11 @@ impl FsckCmd {
                     Some(RefDatabase::new(&takewhale_dir)),
                 )
                 .with_repo_root(&repo_path);
+                // In full: what `--max-objects` skipped must not pass for repaired.
+                let mut options = self.build_options();
+                options.max_objects = 0;
                 let recheck = fresh
-                    .check(self.build_options())
+                    .check(options)
                     .await
                     .context("Failed to re-check after repair")?;
                 done.confirm_against(&recheck);
@@ -896,6 +899,17 @@ impl FsckCmd {
             println!();
         }
 
+        // Always worth a line: the run did not read everything.
+        let cut_short = |i: &&takewhale_versioning::FsckIssue| {
+            i.category == takewhale_versioning::IssueCategory::LimitReached
+        };
+        if !self.quiet() {
+            for issue in info.iter().copied().filter(cut_short) {
+                println!("{} {}", style("ℹ").blue().bold(), issue.message);
+                println!();
+            }
+        }
+
         // Branches a clone left on the server on purpose: always worth a line.
         let not_downloaded: Vec<_> = info
             .iter()
@@ -912,6 +926,7 @@ impl FsckCmd {
         let info: Vec<_> = info
             .into_iter()
             .filter(|i| i.category != takewhale_versioning::IssueCategory::NotDownloaded)
+            .filter(|i| !cut_short(i))
             .collect();
         if !info.is_empty() && (self.verbose || self.lost_found) {
             println!("{} Information:", style("ℹ").blue().bold());

@@ -285,6 +285,8 @@ impl FetchCmd {
         // does. `branch switch` then downloads one on use. Listed in the
         // "not downloaded" file so fsck reports Info, not a broken ref.
         if self.branch.is_none() && !self.all {
+            let mut listed = Vec::new();
+            let mut new_branches = Vec::new();
             for r in &remote_branches {
                 let name = r.name.strip_prefix("refs/heads/").unwrap_or(&r.name);
                 let tracking = format!("refs/remotes/{remote}/{name}");
@@ -301,8 +303,14 @@ impl FetchCmd {
                 if existing.is_some_and(|e| e != oid) {
                     continue;
                 }
-                crate::repo::write_tracking_ref(&refdb, &repo_root, &odb, &tracking, oid).await?;
-                if existing.is_none() && !self.quiet() {
+                listed.push((tracking, oid));
+                if existing.is_none() {
+                    new_branches.push(name);
+                }
+            }
+            crate::repo::write_tracking_refs(&refdb, &repo_root, &odb, &listed).await?;
+            if !self.quiet() {
+                for name in new_branches {
                     println!("  {} New branch on server: {name}", style("+").green());
                 }
             }
@@ -626,7 +634,7 @@ impl FetchCmd {
         let mut pruned = 0;
         if self.prune {
             let stale_count = self
-                .prune_stale_refs(&refdb, remote, &remote_branches)
+                .prune_stale_refs(&refdb, &repo_root, remote, &remote_branches)
                 .await?;
             pruned = stale_count;
             if stale_count > 0 && !self.quiet() {
@@ -677,6 +685,7 @@ impl FetchCmd {
     async fn prune_stale_refs(
         &self,
         refdb: &RefDatabase,
+        repo_root: &std::path::Path,
         remote: &str,
         remote_branches: &[&takewhale_protocol::RefInfo],
     ) -> Result<usize> {
@@ -699,6 +708,9 @@ impl FetchCmd {
                     println!("  Pruning stale ref: {}", tracking_ref);
                 }
                 refdb.delete(&tracking_ref).await?;
+                if let Err(e) = takewhale_versioning::lazy_refs::forget(repo_root, &tracking_ref) {
+                    tracing::warn!("lazy-refs not updated: {e}");
+                }
                 pruned += 1;
             }
         }

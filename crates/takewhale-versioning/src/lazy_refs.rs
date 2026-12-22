@@ -56,33 +56,53 @@ pub fn save(repo_root: &Path, refs: &LazyRefs) -> std::io::Result<()> {
     crate::atomic_write::write_atomic(&path, text.as_bytes())
 }
 
-/// Drop one entry (the tracking ref was deleted).
-pub fn forget(repo_root: &Path, ref_name: &str) -> std::io::Result<()> {
+/// Change the list under `.takewhale/lazy-refs.lock`, so two commands at once
+/// cannot drop each other's entries. Saves only a list that changed. `change`
+/// runs with the lock held: no network I/O in it.
+pub fn update(repo_root: &Path, change: impl FnOnce(&mut LazyRefs)) -> std::io::Result<()> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(repo_root.join(".takewhale").join("lazy-refs.lock"))?;
+    lock.lock()?;
     let mut refs = load(repo_root);
-    if refs.remove(ref_name).is_none() {
+    let before = refs.clone();
+    change(&mut refs);
+    if refs == before {
         return Ok(());
     }
     save(repo_root, &refs)
 }
 
+/// Drop one entry (the tracking ref was deleted).
+pub fn forget(repo_root: &Path, ref_name: &str) -> std::io::Result<()> {
+    update(repo_root, |refs| {
+        refs.remove(ref_name);
+    })
+}
+
 /// Drop entries whose commit is now in the store. A failed probe keeps the
 /// entry (it can only make `fsck` stricter, never looser).
 pub async fn prune_present(repo_root: &Path, odb: &ObjectDatabase) -> std::io::Result<()> {
-    let mut refs = load(repo_root);
-    let before = refs.len();
+    // Probed before the lock: the store may be remote.
     let mut present = Vec::new();
-    for (name, oid) in &refs {
-        if matches!(odb.exists(oid).await, Ok(true)) {
-            present.push(name.clone());
+    for (name, oid) in load(repo_root) {
+        if matches!(odb.exists(&oid).await, Ok(true)) {
+            present.push((name, oid));
         }
     }
-    for name in present {
-        refs.remove(&name);
-    }
-    if refs.len() == before {
+    if present.is_empty() {
         return Ok(());
     }
-    save(repo_root, &refs)
+    update(repo_root, |refs| {
+        for (name, oid) in present {
+            // Unless another command listed a new commit meanwhile.
+            if refs.get(&name) == Some(&oid) {
+                refs.remove(&name);
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -109,5 +129,30 @@ mod tests {
 
         save(dir.path(), &LazyRefs::new()).unwrap();
         assert!(!path.exists(), "empty list removes the file");
+    }
+
+    /// Two commands must not rewrite the list at once.
+    #[test]
+    fn a_change_waits_for_the_list_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join(".takewhale")).unwrap();
+        let mut refs = LazyRefs::new();
+        refs.insert("refs/remotes/origin/a".to_string(), Oid::hash(b"a"));
+        save(&root, &refs).unwrap();
+
+        let held = std::fs::File::create(root.join(".takewhale").join("lazy-refs.lock")).unwrap();
+        held.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = root.clone();
+        let t = std::thread::spawn(move || {
+            forget(&other, "refs/remotes/origin/a").unwrap();
+            tx.send(()).unwrap();
+        });
+        let early = rx.recv_timeout(std::time::Duration::from_millis(500));
+        held.unlock().unwrap();
+        t.join().unwrap();
+        assert!(early.is_err(), "the list was rewritten while it was locked");
+        assert!(load(&root).is_empty());
     }
 }

@@ -35,6 +35,7 @@ pub const MACHINE_CONTRACT_VERSION: u32 = 1;
 
 static MACHINE_MODE: AtomicBool = AtomicBool::new(false);
 static VERBOSE: AtomicBool = AtomicBool::new(false);
+static QUIET: AtomicBool = AtomicBool::new(false);
 
 /// The global `-v` (main sets it once). Commands with a local `-v` OR theirs in.
 pub fn set_verbose(on: bool) {
@@ -43,6 +44,15 @@ pub fn set_verbose(on: bool) {
 
 pub fn verbose() -> bool {
     VERBOSE.load(Ordering::Relaxed)
+}
+
+/// The global `-q`, for code shared by commands that has no flag of its own.
+pub fn set_quiet(on: bool) {
+    QUIET.store(on, Ordering::Relaxed);
+}
+
+pub fn quiet() -> bool {
+    QUIET.load(Ordering::Relaxed)
 }
 
 /// #216: how a label names an id: 7 hex digits, the full id with `-v`. An id

@@ -30,7 +30,7 @@ takewhale fsck [OPTIONS]
 | `--dry-run` | Show what `--repair` or `--purge-quarantine` would do. Changes nothing. | off |
 | `--purge-quarantine` | Delete every copy in `.takewhale/quarantine`. Asks first. Runs no check. | off |
 | `--yes` | Do not ask, with `--purge-quarantine`. Required with `--machine`. | off |
-| `--max-objects <N>` | Check at most this many objects. `0` means no limit. | `0` |
+| `--max-objects <N>` | Check at most this many objects, in the same order every time. A run cut short says so. The check after `--repair` always reads everything. `--quick` ignores this option. `0` means no limit. | `0` |
 | `-q`, `--quiet` | Print only errors. | off |
 | `-v`, `--verbose` | Print the check settings and more detail for each issue. | off |
 
