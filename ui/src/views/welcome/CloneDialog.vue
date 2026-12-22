@@ -62,24 +62,32 @@ async function submit() {
   if (running.value || !url.value || !dest.value || urlError.value || branchError.value) return
   error.value = null
   const target = dest.value
+  // Fixed now: a Retry clones what was asked, not what the form says by then.
+  const from = url.value
+  const first = branch.value.trim() || undefined
   let id = ''
-  try {
-    await ops.track(
-      { kind: 'clone', bannered: true, label: `Clone ${baseName(url.value)}`, cancel: () => api.cancelOp(id) },
+  const clone = (): Promise<unknown> =>
+    ops.track(
+      { kind: 'clone', bannered: true, label: `Clone ${baseName(from)}`, cancel: () => api.cancelOp(id), retry: () => { if (!running.value) void finish().catch(() => {}) } },
       (report, opIdent) => {
         id = opIdent
         opId.value = opIdent
-        return api.clone(url.value, target, opIdent, report, branch.value.trim() || undefined)
+        return api.clone(from, target, opIdent, report, first)
       },
       () => `Cloned into ${target}`,
     )
+  const finish = async () => {
+    await clone()
+    error.value = null
+    open.value = false
+    await openPath(target)
+  }
+  try {
+    await finish()
   } catch (e) {
     const err = toApiError(e)
     if (err.code !== 'cancelled') error.value = err
-    return
   }
-  open.value = false
-  await openPath(target)
 }
 </script>
 

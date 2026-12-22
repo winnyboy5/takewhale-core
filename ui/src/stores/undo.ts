@@ -60,19 +60,13 @@ export const useUndoStore = defineStore('undo', () => {
   async function confirm() {
     const p = pending.value
     if (!p) return false
-    // Discard, hard reset and restore overwrite files: trying again goes through the dialog.
-    const destroys = p.kind === 'discard' || p.kind === 'restore' || (p.kind === 'reset' && p.mode === 'hard')
-    retry.value = sameRepo(useRepoStore().path ?? '', () => {
-      if (destroys) return ask(p)
-      pending.value = p
-      void confirm()
-    })
+    // Every one of these was asked in a dialog, so trying again asks again.
+    retry.value = sameRepo(useRepoStore().path ?? '', () => ask(p))
     open.value = false
     if (p.kind === 'reset') {
       const { mode } = p
       const was = seen
-      // Checked inside the run: it is busy meanwhile, the checked repository is the one reset, and the
-      // activity list's Retry (soft and mixed only) checks again.
+      // Checked inside the run: it is busy meanwhile and the checked repository is the one reset.
       // ponytail: the CLI reset takes no expected HEAD, so a command-line commit between this check and the
       // reset can still move the wrong tip (recoverable from the reflog).
       const check = async (root: string) => {
@@ -89,8 +83,6 @@ export const useUndoStore = defineStore('undo', () => {
           latest ? 'Discard unsaved changes' : `Go back to ${shortOid(p.rev)} and replace files`,
           async (root, report) => (await check(root), api.resetHard(root, p.rev, true, report)),
           () => (latest ? 'Discarded unsaved changes. Files match the latest version.' : 'Files now match that version'),
-          undefined,
-          true,
         )
         return !!r
       }
@@ -139,24 +131,23 @@ export const useUndoStore = defineStore('undo', () => {
         both,
         (x) => (x.failed.length ? `${x.failed.length} of ${paths.length} could not be discarded` : `Discarded ${paths.length === 1 ? paths[0] : `${paths.length} files`}`),
         (x) => x.failed.length > 0,
-        true,
       )
       discardFailed.value = r?.value.failed ?? []
       await useRepoStore().refresh()
       return !!r
     }
-    const r = await run(`Restore ${p.path}`, (root) => api.restoreFile(root, p.rev, p.path), () => `Restored from ${shortOid(p.rev)}`, undefined, true)
+    const r = await run(`Restore ${p.path}`, (root) => api.restoreFile(root, p.rev, p.path), () => `Restored from ${shortOid(p.rev)}`)
     return !!r
   }
 
-  async function revertControl(action: 'continue' | 'abort' | 'skip') {
-    retry.value = action === 'abort' ? undefined : sameRepo(useRepoStore().path ?? '', () => void revertControl(action))
+  async function revertControl(action: 'continue' | 'abort' | 'skip'): Promise<boolean> {
+    retry.value = action !== 'continue' ? undefined : sameRepo(useRepoStore().path ?? '', () => void revertControl(action))
     const r = await run(
       action === 'abort' ? 'Abandon undo' : 'Continue undo',
       (root) => api.revertControl(root, action),
       (x) => (x.status === 'conflict' ? 'Still stopped' : 'Done'),
       (x) => x.status === 'conflict',
-      action === 'abort',
+      action === 'continue' && (() => revertControl(action)),
     )
     if (r) revertConflicts.value = r.value.status === 'conflict' ? r.value.conflicts : []
     return !!r

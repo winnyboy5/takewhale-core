@@ -14,7 +14,6 @@ import {
 import { useAction } from './action'
 import { useHistoryStore } from './history'
 import { useRepoStore } from './repo'
-import { sameRepo } from '@/lib/sameRepo'
 
 /** What the tag detail dialog shows: the tag's own data and, once asked, its signature check. */
 export interface TagDetail {
@@ -76,26 +75,27 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
     if (mine === token) loading.value = false
   }
 
-  const { busy, error: actionError, running, run } = useAction(async () => {
+  const { busy, error: actionError, running, retry, run } = useAction(async () => {
     // The version pills come from the history refs, so a tag change must refresh them too.
     if (history.loaded) void history.refreshRefs()
     await refresh()
   })
 
-  /** Repeats the failed tag, for the button that fixes the error (such as the missing author). */
-  const retry = ref<(() => void) | undefined>()
-  const createTag = (name: string, options: TagOptions = {}) => {
-    retry.value = options.force ? undefined : sameRepo(repo.path ?? '', () => void createTag(name, options))
-    return run(
+  /** `done`: what the view does once the tag exists; here so that a Retry does it too. */
+  const createTag = (name: string, options: TagOptions = {}, done?: () => void) =>
+    run(
       `Create tag ${name}`,
-      (root) => api.tagCreate(root, name, { ...options, message: options.message?.trim() || null }),
+      (root) =>
+        api.tagCreate(root, name, { ...options, message: options.message?.trim() || null }).then((r) => {
+          done?.()
+          return r
+        }),
       () => (options.force ? `Replaced tag ${name}` : options.commit ? `Tagged ${name}` : `Tagged the latest version ${name}`),
       undefined,
-      options.force,
+      !options.force,
     )
-  }
   const deleteTag = (name: string) =>
-    run(`Delete tag ${name}`, (root) => api.tagDelete(root, name), (r) => (r.missing.length ? 'Tag was already gone' : `Deleted tag ${name}`), undefined, true)
+    run(`Delete tag ${name}`, (root) => api.tagDelete(root, name), (r) => (r.missing.length ? 'Tag was already gone' : `Deleted tag ${name}`))
 
   async function showTag(name: string) {
     const root = repo.path
@@ -136,8 +136,8 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
     run(`Apply stash ${i}`, (root, report) => api.stashApply(root, i, opts, report), (r) => `Applied to ${r.files_updated ?? 0} files`)
   const pop = (i: number, opts: StashRestore = {}) =>
     run(`Pop stash ${i}`, (root, report) => api.stashPop(root, i, opts, report), (r) => `Applied to ${r.files_updated ?? 0} files and removed`)
-  const drop = (i: number) => run(`Drop stash ${i}`, (root) => api.stashDrop(root, i), () => 'Stash removed', undefined, true)
-  const clear = () => run('Clear all stashes', (root) => api.stashClear(root), () => 'All stashes removed', undefined, true)
+  const drop = (i: number) => run(`Drop stash ${i}`, (root) => api.stashDrop(root, i), () => 'Stash removed')
+  const clear = () => run('Clear all stashes', (root) => api.stashClear(root), () => 'All stashes removed')
 
   /** One entry's own details (`stash show`). */
   async function showStash(i: number): Promise<StashEntryReport | null> {

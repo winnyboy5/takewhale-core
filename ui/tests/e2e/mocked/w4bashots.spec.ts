@@ -156,7 +156,7 @@ for (const { w, h } of SIZES) {
     test(name('settings-dirty'), async ({ page }) => {
       await go(page, '/#/settings')
       const r = page.getByTestId('config').locator('[data-key="performance.upload_concurrency"]')
-      await r.getByLabel('Files sent at once').fill('3')
+      await r.getByLabel('Files sent at once', { exact: true }).fill('3')
       await expect(r).toContainText('Not saved')
       await r.scrollIntoViewIfNeeded()
       await shot(page, 'settings-dirty', theme, w)

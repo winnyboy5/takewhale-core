@@ -60,10 +60,11 @@ export interface OpSpec {
   label: string
   /** Backend cancel hook; only honoured for CANCELLABLE kinds. */
   cancel?: Op['cancel']
-  /** Store-level action Retry runs (keeps its busy guard and refresh); defaults to re-running `fn`. */
+  /**
+   * What Retry runs. Opt-in: without it a failed op has no Retry. Give it only to an action that is
+   * safe to repeat later without a question, and that keeps no secret.
+   */
   retry?: () => void
-  /** The call carries a secret, or throws work away: keep no closure that could re-run it. */
-  noRetry?: boolean
   /** The view shows the result itself: no toast on finish. */
   quiet?: boolean
   /** The view shows a failure in its own banner (with the same action button): no error toast. */
@@ -231,7 +232,7 @@ export const useOpsStore = defineStore('ops', () => {
     await op.cancel()
   }
 
-  /** Run `fn` as a tracked op: progress in, summary or error out; failed ops get `retry`. */
+  /** Run `fn` as a tracked op: progress in, summary or error out; failed ops get the spec's `retry`. */
   async function track<T>(
     spec: OpSpec,
     fn: (report: (p: Progress) => void, id: string) => Promise<T>,
@@ -246,13 +247,7 @@ export const useOpsStore = defineStore('ops', () => {
     } catch (e) {
       fail(id, toApiError(e))
       const op = get(id)
-      if (op && op.status === 'failed' && !spec.noRetry) {
-        op.retry =
-          spec.retry ??
-          (() => {
-            track(spec, fn, summarize, warn).catch(() => {})
-          })
-      }
+      if (op && op.status === 'failed') op.retry = spec.retry
       throw e
     }
   }

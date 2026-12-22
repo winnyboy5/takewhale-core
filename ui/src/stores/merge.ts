@@ -5,13 +5,12 @@ import { mergeSummary, toConflicts, type Conflict, type Side } from '@/lib/merge
 import { useAction } from './action'
 import { useBranchesStore } from './branches'
 import { useRepoStore } from './repo'
-import { sameRepo } from '@/lib/sameRepo'
 
 /** Merge & conflicts: start a merge, choose a version per conflicted file, continue or abort. */
 export const useMergeStore = defineStore('merge', () => {
   const repo = useRepoStore()
   const branches = useBranchesStore()
-  const { busy, error, running, run } = useAction(() => branches.refresh())
+  const { busy, error, running, retry, run } = useAction(() => branches.refresh())
 
   /** A merge stopped on conflicts and is waiting for decisions. */
   const active = ref(false)
@@ -48,11 +47,7 @@ export const useMergeStore = defineStore('merge', () => {
 
   const isStopped = (r: MergeReport) => r.status === 'conflict'
 
-  /** Repeats the failed start or finish, for the button that fixes the error (such as the missing author). */
-  const retry = ref<(() => void) | undefined>()
-
   async function start(name: string, strategy: MergeStrategy, opts: MergeOpts = {}) {
-    retry.value = sameRepo(repo.path ?? '', () => void start(name, strategy, opts))
     const oid = branches.list.find((b) => b.name === name)?.oid ?? null
     const r = await run(`Merge ${name}`, (root, report) => api.merge(root, name, strategy, opts, report), mergeSummary, isStopped)
     // A squash leaves no MERGE_HEAD, so there is nothing to Finish or Cancel: just show the report.
@@ -74,10 +69,9 @@ export const useMergeStore = defineStore('merge', () => {
     return !!r
   }
 
-  async function control(action: 'continue' | 'abort') {
+  async function control(action: 'continue' | 'abort'): Promise<boolean> {
     const label = action === 'continue' ? 'Finish merge' : 'Cancel merge'
-    retry.value = action === 'abort' ? undefined : sameRepo(repo.path ?? '', () => void control(action))
-    const r = await run(label, (root, report) => api.mergeControl(root, action, report), mergeSummary, isStopped, action === 'abort')
+    const r = await run(label, (root, report) => api.mergeControl(root, action, report), mergeSummary, isStopped, action === 'continue' && (() => control(action)))
     if (r) apply(r.value, null, null)
     return !!r
   }

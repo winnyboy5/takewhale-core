@@ -93,18 +93,20 @@ const canTag = computed(() => !!tagName.value && !tagError.value && !commitError
 const hasNote = computed(() => !!tagNote.value.trim())
 async function doTag(confirmed: boolean) {
   const replacing = replace.value === true
-  const ok = await ts.createTag(tagName.value, {
+  const name = tagName.value
+  await ts.createTag(name, {
     commit: tagCommit.value.trim() || null,
     message: tagNote.value,
     tagger: hasNote.value ? tagger.value.trim() || null : null,
     email: hasNote.value ? taggerEmail.value.trim() || null : null,
     force: replacing,
     confirmed: replacing && confirmed,
-  })
-  if (ok) {
-    tagName.value = tagNote.value = tagCommit.value = tagger.value = taggerEmail.value = ''
-    replace.value = false
-  }
+  }, () => clearTag(name))
+}
+function clearTag(sent: string) {
+  if (tagName.value !== sent) return // a Retry: the form holds another draft by now
+  tagName.value = tagNote.value = tagCommit.value = tagger.value = taggerEmail.value = ''
+  replace.value = false
 }
 function createTag() {
   if (!canTag.value) return

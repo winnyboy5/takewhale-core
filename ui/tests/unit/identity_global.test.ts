@@ -140,17 +140,18 @@ describe('merge and tag errors offer the same button, wired to a retry', () => {
     api.log.mockResolvedValue({ commits: [], refs: [] })
   })
 
-  it('a merge that fails with author_missing retries the same merge after the dialog', async () => {
+  it('a merge that fails with author_missing asks for the name and does not merge again by itself', async () => {
     api.merge.mockRejectedValueOnce(authorMissing).mockResolvedValueOnce({ status: 'merged', conflicts: [] })
     const m = useMergeStore()
     await m.start('dev', 'recursive', {})
     expect(m.error?.code).toBe('author_missing')
     errorAction(m.error!.code, () => m.retry?.())!.run()
     expect(identityRequest.value).not.toBeNull()
+    // A merge starts from a dialog, so it is not repeated without one.
+    expect(m.retry).toBeUndefined()
     identityRequest.value!.retry!()
     await flush()
-    expect(api.merge).toHaveBeenCalledTimes(2)
-    expect(api.merge.mock.calls[1]!.slice(1, 3)).toEqual(['dev', 'recursive'])
+    expect(api.merge).toHaveBeenCalledTimes(1)
   })
 
   it('a tag that fails with author_missing retries the same tag after the dialog', async () => {
@@ -182,13 +183,16 @@ describe('revert, lock and sync errors offer the same button with a retry', () =
     await flush()
   }
 
-  it('a revert that fails with author_missing is repeated after the dialog', async () => {
+  it('a revert that fails with author_missing asks again after the dialog, then repeats', async () => {
     api.revert.mockRejectedValueOnce(authorMissing).mockResolvedValueOnce({ status: 'committed', conflicts: [] })
     const u = useUndoStore()
     u.ask({ kind: 'revert', rev: 'abc1234' } as never)
     await u.confirm()
     expect(u.error?.code).toBe('author_missing')
     await viaDialog(u.error!.code, u.retry)
+    expect(u.open).toBe(true)
+    expect(api.revert).toHaveBeenCalledTimes(1)
+    await u.confirm()
     expect(api.revert).toHaveBeenCalledTimes(2)
   })
 

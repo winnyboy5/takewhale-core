@@ -51,36 +51,27 @@ server bugs with cloud packs and adds size and load limits on the server.
 - **Desktop error buttons:** **Set name and email**, **Publish branch** and
   **Add remote**. The top bar shows bytes, speed and time left for push, pull
   and fetch.
+- **Desktop: Undo after a save and after a branch switch (#231).** The success
+  message has an **Undo** button. After a save it removes that version and keeps
+  its changes included. After a switch it switches back. It is not offered for
+  the first version, a version sent straight away or a forced switch. It does
+  nothing, and says so, if the repository has changed since or the version may
+  already have been sent.
 - `--machine` error codes `no_upstream`, `remote_missing`, `branch_not_found`
   and `gc_running`.
 - `--machine` envelope field `gc_due` (only present when true).
 
-### Changed
+### Changed (breaking)
+- **MediaGit is now Takewhale.** The rename has no fallback. It covers the
+  `takewhale`, `takewhale-server` and `takewhale-desktop` programs, the
+  `.takewhale/` folder, `.takewhaleignore`, `~/.takewhaleconfig`, all
+  `TAKEWHALE_*` variables, `X-Takewhale-*` headers, the `takewhale-*` crates and
+  the app id `com.takewhale.desktop`. Takewhale does not read repositories,
+  settings or saved logins made by MediaGit. Entries for v0.8.0-rc.1 and earlier
+  keep the old name.
 - **The desktop app no longer imports the one-server layout.** A server set up
   before the app listed several (`server-location.json`, or the app's own `server`
   folder) is not added by itself. Add its folder by hand.
-- **Large files show progress and size (#220).** `commit --include` shows a byte
-  bar (NDJSON progress with `--machine`) once its files reach 8 MiB, like `add`,
-  and `add` ends with the bytes it staged: "Staged 2 file(s) (48.20 MiB)".
-- **One style for "Created …" lines (#216).** `commit`, `cherry-pick`, `branch
-  create` and `tag create` print a ✅ line with a 7-digit id (the full id with
-  `-v`). Short ids work anywhere a version is asked for. The other commands and
-  listings that name a version use the same 7 digits (full with `-v`). An id in a
-  command to paste (the reset and branch delete undo lines) and in "(was …)"
-  after a delete is always the full id.
-  `gc` prints one summary line ("✅ gc: checked N objects, removed M, freed X");
-  its steps and the statistics table show with `-v`.
-- **Subcommand help leads with its own options (#219).** The options every
-  command shares (`--verbose`, `--color`, `-C`, `--log-format`, `--machine`,
-  `--secret-stdin`) now sit under a "Global options" heading after them.
-- **push and pull check the remote first (#217).** With no such remote they fail
-  before printing "Preparing to …", and `lock` gives the same "Add it with:
-  takewhale remote add" error (code `remote_missing` with `--machine`). A switch
-  blocked by unsaved changes now says "before you switch branches".
-- **Deleting a branch or tag says what it pointed to (#218).** `branch delete`
-  prints `(was <id>)` and the `branch create` command that brings it back;
-  `tag delete` prints `(was <id>)`. `tag create` now takes a short id or `HEAD~N`
-  as its commit, like `branch create`.
 - **A bare name after `tag` or `lock` makes nothing (#211).** `takewhale tag v2`
   and `takewhale lock <path>` used to create; now they stop, like `branch v2`,
   and print the `create` form. Type `tag create` / `lock create`.
@@ -92,25 +83,48 @@ server bugs with cloud packs and adds size and load limits on the server.
   `reset` and `reset --hard` there say how many entries they unstaged (also as
   `unstaged` in `--machine` output); `reset --soft` no longer clears the staged
   list. Files stay on disk.
+- **`reset --hard` asks before it throws away unsaved work (#208).** It lists up to
+  10 edited or staged files and asks y/N. With no terminal it refuses and says to
+  pass the new `-y`/`--yes`; machine mode answers `needs_input`. A clean tree, or a
+  file that already matches the target, is not asked about. The desktop app
+  already asks, so it passes `--yes`.
+- **Commands show 7-character commit ids (#216).** This covers the lines and
+  listings that name a commit, including `status`, `diff`, `stash show`, `tag
+  show` and `branch show`. `-v` shows the full id, and short ids work wherever a
+  version is asked for. A script that reads a full id from this output must add
+  `-v` or use `--machine`. Ids in commands to paste and in "(was …)" after a
+  delete are always full.
+
+### Changed
+- **Large files show progress and size (#220).** `commit --include` shows a byte
+  bar (NDJSON progress with `--machine`) once its files reach 8 MiB, like `add`,
+  and `add` ends with the bytes it staged: "Staged 2 file(s) (48.20 MiB)".
+- **One style for "Created …" lines (#216).** `commit`, `cherry-pick`, `branch
+  create` and `tag create` print a ✅ line. `gc` prints one summary line ("✅ gc:
+  checked N objects, removed M, freed X"); its steps and the statistics table
+  show with `-v`.
+- **Subcommand help leads with its own options (#219).** The options every
+  command shares (`--verbose`, `--color`, `-C`, `--log-format`, `--machine`,
+  `--secret-stdin`) now sit under a "Global options" heading after them.
+- **A missing remote is reported first, the same way everywhere (#217).** `push`,
+  `pull`, `fetch`, `download`, `lock`, `remote ls-tree` and `remote repos` check
+  the remote before they announce any work, and say "Add it with: takewhale
+  remote add <name> <url>" (code `remote_missing` with `--machine`; `fetch`,
+  `download` and `remote` answered `error` before). A branch switch blocked by
+  unsaved changes now says "before you switch branches".
+- **Deleting a branch or tag says what it pointed to (#218).** `branch delete`
+  prints `(was <id>)` and the `branch create` command that brings it back;
+  `tag delete` prints `(was <id>)`. `tag create` now takes a short id or `HEAD~N`
+  as its commit, like `branch create`.
 - **`status -s` is short (#214).** It prints only the `XY path` lines, the same as
   `--porcelain`, with no header, titles or hints. `-sb` adds one `## <branch>`
   line first.
 - **Empty lists say so (#215).** `tag`, `remote` and `lock list` with nothing to
   show print one line with the next step (`No tags. Create one: …`, `No remotes.
   Add one: …`, `No locks. Lock a file: …`); a tag pattern that matches nothing
-  says `No tags match <pattern>`. Machine output is unchanged.
-- **`reset --hard` asks before it throws away unsaved work (#208).** It lists up to
-  10 edited or staged files and asks y/N. With no terminal it refuses and says to
-  pass the new `-y`/`--yes`; machine mode answers `needs_input`. A clean tree, or a
-  file that already matches the target, is not asked about. The desktop app
-  already asks, so it passes `--yes`.
-- **MediaGit is now Takewhale.** The rename has no fallback. It covers the
-  `takewhale`, `takewhale-server` and `takewhale-desktop` programs, the
-  `.takewhale/` folder, `.takewhaleignore`, `~/.takewhaleconfig`, all
-  `TAKEWHALE_*` variables, `X-Takewhale-*` headers, the `takewhale-*` crates and
-  the app id `com.takewhale.desktop`. Takewhale does not read repositories,
-  settings or saved logins made by MediaGit. Entries for v0.8.0-rc.1 and earlier
-  keep the old name.
+  says `No tags match <pattern>`. With `--quiet`, `remote list`, `lock list`,
+  `tag list`, `stash list` and `reflog show --all` print nothing for an empty
+  list. Machine output is unchanged.
 - **New tagline (#190):** "Version control for media and large files". The old
   "Git for Media Files" line is gone.
 - **The desktop app uses one set of words (#198, #199, #195, #204, #206).** It
@@ -140,7 +154,6 @@ server bugs with cloud packs and adds size and load limits on the server.
   over that size and caps how far it decompresses.
 - **Upload size caps (#184).** `PUT` of a chunk or chunk delta takes at most one
   pack entry. `PUT` of a manifest takes at most 256 MiB. Bigger bodies get 413.
-  Pack uploads keep the 2 GiB limit.
 - **`HOME` and `USERPROFILE` count only when they are absolute paths (#157).**
   The MSI and NSIS installers refuse an install folder whose name has `;`.
 - **`gc --repack` stores older versions as differences** from the next newer
@@ -169,7 +182,7 @@ server bugs with cloud packs and adds size and load limits on the server.
   records the same files.
 - **Desktop: every error banner offers a way on (#231).** On Sync, Locks and
   Branches, a failed action's banner shows the fix for that error or, if there is
-  none, Retry of the action that failed.
+  none, Retry when the action is safe to repeat.
 - **Desktop: one toast timing (#231).** Plain notices close after 5 seconds
   everywhere; errors and notices with a button stay until you dismiss them.
 - **Desktop: one word for where versions go, and config keys tucked away (#227).**
@@ -177,10 +190,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   remote" like the Sync page, and All settings shows each raw config key and
   environment name only when "Show config keys" is ticked.
 - **Desktop: Clone and Add remote forms check calmly and say what is missing
-  (#225).** An address or name error waits until you pause typing (or press the
-  button). While Clone or Add remote is off, a line beside it says what to fill
-  in. The Clone dialog can't be closed by accident while a clone runs; use
-  Cancel clone.
+  (#225).** An address or name error waits until you pause typing. While Clone
+  or Add remote is off, a line beside it says what to fill in. The Clone dialog
+  can't be closed by accident while a clone runs; use Cancel clone.
 - **Desktop: larger text by default (#228).** Small text is 14px and body text 15px
   in the default density; the Compact density keeps 13px and 14px.
 - **Desktop: selected rows are easier to see (#230).** A selected file, version,
@@ -199,8 +211,10 @@ server bugs with cloud packs and adds size and load limits on the server.
   shortcut (Ctrl+1 to Ctrl+4, Ctrl+, for Settings) on hover and keyboard focus,
   and Settings has a Keyboard shortcuts list.
 - **Desktop: Get latest and Send say why they are off (#221).** With no
-  repository, no server, another step still running or a delete with no branch name, each
-  button gives the reason (tooltip and screen reader) and stays in the tab order.
+  repository open, no remote ("Add a remote first"), a remote being read or
+  changed, a server starting, or a delete with no branch name, a short hint
+  shows under the buttons. The full reason is read by screen readers, and the
+  buttons stay in the tab order.
 - **Desktop: the highlighted menu option is easy to see (#224).** Select and
   menu options now show a 2px ring (3:1 or more in light and dark) on a stronger
   fill when you move through them with the keyboard or the mouse.
@@ -218,12 +232,16 @@ server bugs with cloud packs and adds size and load limits on the server.
   so fsck and verify know which missing files are expected.
 - **Config read race (#188).** A config file is read through one handle.
   `config set` keeps a symlinked config as a link.
-- **Flaky test (#118).** The pack-verify test waits on a 10-second wall clock.
+- **Flaky test (#118).** The pack-verify test now waits up to 10 real seconds, so a busy machine no longer fails it.
 - Repack, gc and ODB fixes for packed old versions, stale staging leftovers and
   chunk-delta files written in the wrong order.
-- **Credentials in remote URLs stay off screen.** The text output of `remote`,
-  `config list` and `config set` no longer shows the user name, password or
-  query string of a URL. `config get` and `--machine` output still give the stored value.
+- **Credentials in URLs stay off screen.** The text output of `remote`,
+  `config list` and `config set`, folder names, download paths, error messages
+  and logs no longer include a password or token from a URL. `config get` and
+  `--machine` output still give the stored value.
+- **`clone` of a URL with no repository path is refused** when you give no folder
+  name.
+- **`reflog show` accepts `-q` after the subcommand.**
 - **A short cloud read no longer drops a healthy pack entry.** The server
   answers with an error and keeps the entry.
 - **A changed `?token=` in a remote URL is not a different server** for the
@@ -252,22 +270,34 @@ server bugs with cloud packs and adds size and load limits on the server.
 - **An S3, B2 or Spaces reply without an object size is an error**, not size 0,
   so a healthy pack is no longer taken for a truncated one.
 - **Waiting for gc is visible.** A command that has to wait says "waiting for gc
-  to finish" instead of appearing hung.
+  to finish" instead of appearing hung (not with `--quiet` or `--machine`).
 - **`fsck --max-objects` is reliable.** It limits delta objects too and reads the
   same objects on every run. A run cut short says so and does not report
   PERFECT. The check after `--repair` always reads everything.
 - **`gc --repack` follows long version histories once** instead of once per
   object.
 - **`fetch` and `pull` update the list of branches that are not downloaded once,
-  under a lock.** `fetch --prune` removes a pruned branch from it.
+  under a lock.** `fetch --prune` removes a pruned branch from it. One branch
+  that cannot be written no longer stops the others.
 - **`reset --hard` says when its undo command cannot bring back the edits** it
   discarded.
 - **A missing author identity on `lock` and `tag`** no longer talks about commit
   authorship.
-- **`--quiet` hides the empty-list hint** of `remote list`, `lock list`,
-  `tag list`, `stash list` and `reflog show --all`.
-- **`status`, `diff`, `stash show`, `tag show` and `branch show` print short
-  commit ids** (the full id with `-v`).
+- **Desktop: Retry is safer.** It never throws away unsaved work without asking
+  again, and it never acts on another repository than the one the action started
+  in.
+- **Desktop: a reset from History or the undo log is refused when the branch has
+  moved.** The app checks the repository, branch and latest version again before
+  it runs, also on Retry: "Nothing was changed: the current branch or its latest
+  version has changed, or could not be read."
+- **Desktop: an action started while another runs says "Still working on the
+  last action"** instead of doing nothing.
+- **Desktop: a refused server stop keeps you signed in.**
+- **Two commands on one computer no longer share temporary files**, in the
+  object store or for downloaded chunks. Two clones could use the same download
+  file, so one could store a cut-off chunk.
+- **Data that needs too much memory to decompress is reported as too large**,
+  not handed on still compressed.
 
 ## [v0.8.0-rc.1] - 2026-12-01
 

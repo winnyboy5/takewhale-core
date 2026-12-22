@@ -58,20 +58,20 @@ test('T-01 + T-02 + T-03 Settings form, unsaved-change guard, appearance and nam
   rec.check(/^\d+$/.test(after) && Number(after) >= 1 && Number(after) < 4096, 'no bad number reached the config file', after)
   const fs = await rec.cli(repo, ['fsck', '--quick'], { quietFrame: true })
   rec.check(fs.code === 0, 'the CLI still runs with the saved config', flat(fs.stdout + fs.stderr).slice(-200))
-  await rec.step(`Reset ${num}`, async () => { await row(page, num).locator('input').fill(''); await row(page, num).getByRole('button', { name: `Reset ${num}` }).click(); await page.waitForTimeout(2000) })
+  await rec.step(`Reset ${num}`, async () => { await row(page, num).locator('input').fill(''); await row(page, num).getByRole('button', { name: /^Reset / }).click(); await page.waitForTimeout(2000) })
   rec.check(/unset|not set|^$/i.test(await cfg(rec, repo, num)) || (await cfg(rec, repo, num)) !== '3', 'Reset removes the value', await cfg(rec, repo, num))
 
   const bool = keys.find((k) => k.endsWith(':bool'))!.split(':')[0]!
   const b0 = await cfg(rec, repo, bool)
   await rec.step(`Bool: toggle ${bool}`, async () => { await row(page, bool).scrollIntoViewIfNeeded(); await row(page, bool).getByRole('checkbox').click(); await page.waitForTimeout(300); const s = row(page, bool).getByRole('button', { name: 'Save' }); if (await s.isEnabled()) await s.click(); await page.waitForTimeout(2000) })
   rec.check((await cfg(rec, repo, bool)) !== b0, 'the bool changed in `config get`', `${b0} to ${await cfg(rec, repo, bool)}`)
-  await row(page, bool).getByRole('button', { name: `Reset ${bool}` }).click().catch(() => {}); await page.waitForTimeout(1500)
+  await row(page, bool).getByRole('button', { name: /^Reset / }).click().catch(() => {}); await page.waitForTimeout(1500)
   const en = keys.find((k) => k.endsWith(':enum'))?.split(':')[0]
   if (en) {
     await rec.step(`Enum: ${en}`, async () => { await row(page, en).scrollIntoViewIfNeeded(); await row(page, en).locator('.trigger').click(); await page.waitForTimeout(400); const opts = await page.getByRole('option').allInnerTexts(); rec.note(`options of ${en}: ${JSON.stringify(opts)}`); await page.getByRole('option').last().click(); await page.waitForTimeout(400); const s = row(page, en).getByRole('button', { name: 'Save' }); if (await s.isEnabled()) await s.click(); await page.waitForTimeout(2000) })
     rec.note(`enum ${en} now: ${await cfg(rec, repo, en)} | alerts ${await alerts(page)}`)
     rec.check((await rec.cli(repo, ['status'], { quietFrame: true })).code === 0, 'the CLI still runs after the enum change')
-    await row(page, en).getByRole('button', { name: `Reset ${en}` }).click().catch(() => {}); await page.waitForTimeout(1500)
+    await row(page, en).getByRole('button', { name: /^Reset / }).click().catch(() => {}); await page.waitForTimeout(1500)
   }
   const secret = 'storage.secret_access_key'
   const SECRET = 'qa-live-secret-value-ZZ99'
@@ -82,7 +82,7 @@ test('T-01 + T-02 + T-03 Settings form, unsaved-change guard, appearance and nam
   const l2 = await rec.cli(repo, ['config', 'list'], { quietFrame: true })
   rec.note(`config get secret: exit ${g.code} "${flat(g.stdout + g.stderr).slice(0, 80).replace(SECRET, '<SECRET IN CLEAR>')}" | in config list: ${l2.stdout.includes(SECRET) ? 'IN CLEAR' : 'masked or absent'} | in config.toml: ${readFileSync(join(repo, '.takewhale', 'config.toml'), 'utf8').includes(SECRET) ? 'clear text' : 'not in clear text'}`)
   rec.check(!l2.stdout.includes(SECRET), '`config list` does not print the secret')
-  await row(page, secret).getByRole('button', { name: `Reset ${secret}` }).click().catch(() => {}); await page.waitForTimeout(1500)
+  await row(page, secret).getByRole('button', { name: /^Reset / }).click().catch(() => {}); await page.waitForTimeout(1500)
   rec.check(!readFileSync(join(repo, '.takewhale', 'config.toml'), 'utf8').includes(SECRET), 'Reset removes the secret from config.toml')
 
   const text = 'storage.region'

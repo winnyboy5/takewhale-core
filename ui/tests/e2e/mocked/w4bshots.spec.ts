@@ -62,7 +62,7 @@ const cases: [string, string, string, Record<string, unknown>, Step?][] = [
   ['settings', 'settings-form', 'Settings', settings, async (p) => void (await p.getByTestId('config').scrollIntoViewIfNeeded())],
   ['settings', 'settings-invalid', 'Settings', settings, async (p) => {
     const row = p.locator('[data-key="performance.download_concurrency"]')
-    await row.getByLabel('Files received at once').fill('0')
+    await row.getByLabel('Files received at once', { exact: true }).fill('0')
     await row.scrollIntoViewIfNeeded()
   }],
   ['tags', 'tags-more', 'Tags & Stash', tags, async (p) => {

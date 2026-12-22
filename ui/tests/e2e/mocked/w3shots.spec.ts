@@ -280,7 +280,7 @@ for (const { w, h } of SIZES) {
     // V15 Settings
     T('V15 populated', async (page, t) => {
       await open(page, '/settings', 'General')
-      await expect(page.getByTestId('config').getByLabel('Files sent at once')).toHaveValue('8')
+      await expect(page.getByTestId('config').getByLabel('Files sent at once', { exact: true })).toHaveValue('8')
       await shot(page, 'V15-settings-populated', t, w)
     })
     T('V15 loading', async (page, t) => {
@@ -290,7 +290,7 @@ for (const { w, h } of SIZES) {
     })
     T('V15 empty', async (page, t) => {
       await open(page, '/settings', 'General', { commands: { config_list: fixture('config_empty'), sparse_list: fixture('sparse_off') } })
-      await expect(page.getByTestId('config').getByLabel('Files sent at once')).toHaveValue('')
+      await expect(page.getByTestId('config').getByLabel('Files sent at once', { exact: true })).toHaveValue('')
       await shot(page, 'V15-settings-empty', t, w)
     })
     T('V15 error', async (page, t) => {

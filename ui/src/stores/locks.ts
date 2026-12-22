@@ -58,18 +58,20 @@ export const useLocksStore = defineStore('locks', () => {
     }
   }
 
-  async function act(key: string, label: string, run: (root: string) => Promise<unknown>, done: string, again?: () => void, noRetry = false) {
+  /** `safe`: offer Retry, which repeats `run` as it is (its values were fixed by the caller). */
+  async function act(key: string, label: string, run: (root: string) => Promise<unknown>, done: string, safe = false) {
     if (!repo.path || busy.value) return false
     const root = repo.path
     busy.value = key
     actionError.value = null
+    const again = safe ? sameRepo(root, () => void act(key, label, run, done, safe)) : undefined
     try {
-      await ops.track({ kind: 'other', label, bannered: true, noRetry }, () => run(root), () => done)
+      await ops.track({ kind: 'other', label, bannered: true, retry: again }, () => run(root), () => done)
       return true
     } catch (e) {
       actionError.value = toApiError(e)
       // #231: set only on failure, so a refused or later call never replaces it.
-      retry.value = again && sameRepo(root, again)
+      retry.value = again
       return false
     } finally {
       busy.value = null
@@ -81,15 +83,16 @@ export const useLocksStore = defineStore('locks', () => {
   const retry = ref<(() => void) | undefined>()
 
   async function lock(path: string, owner?: string) {
+    const to = remote.value ?? undefined
     return act(`lock:${path}`, `Lock ${path}`, async (root) => {
-      const made = await api.lockCreate(root, path, owner?.trim() || undefined, remote.value ?? undefined)
+      const made = await api.lockCreate(root, path, owner?.trim() || undefined, to)
       me.value = made.owner
       save(OWNER_KEY, made.owner)
-    }, `Locked ${path}`, () => void lock(path, owner))
+    }, `Locked ${path}`, true)
   }
 
   const unlock = (l: LockReport, force: boolean) => {
-    return act(`unlock:${l.lock_id}`, `${force ? 'Force unlock' : 'Unlock'} ${l.path}`, (root) => api.lockUnlock(root, l.lock_id, force, remote.value ?? undefined), `Unlocked ${l.path}`, force ? undefined : () => void unlock(l, force), force)
+    return act(`unlock:${l.lock_id}`, `${force ? 'Force unlock' : 'Unlock'} ${l.path}`, (root) => api.lockUnlock(root, l.lock_id, force, remote.value ?? undefined), `Unlocked ${l.path}`)
   }
 
   watch(

@@ -54,31 +54,33 @@ export const useMaintenanceStore = defineStore('maintenance', () => {
     save(KEY, last.value)
   }
 
-  async function exec<T>(t: Task, label: string, fn: Parameters<typeof run<T>>[1], summarize: (r: T) => string, warn: (r: T) => boolean, noRetry = false) {
+  async function exec<T>(t: Task, label: string, fn: Parameters<typeof run<T>>[1], summarize: (r: T) => string, warn: (r: T) => boolean, safe: false | (() => unknown)) {
     if (busy.value) return null
     task.value = t
-    const r = await run(label, fn, summarize, warn, noRetry, true)
+    const r = await run(label, fn, summarize, warn, safe, true)
     task.value = null
     if (r) stamp(t)
     return r
   }
 
   /** `dryRun` reports what would go; a real run must be `confirmed`. */
-  async function runGc(dryRun: boolean, confirmed: boolean, options: GcOptions = {}) {
+  async function runGc(dryRun: boolean, confirmed: boolean, options: GcOptions = {}): Promise<boolean> {
+    options = { ...options } // a Retry repeats what was asked
     const r = await exec(
       'gc',
       dryRun ? 'Preview clean-up' : 'Clean up storage',
       (root, report) => unlock.withUnlock((p) => api.gc(root, dryRun, confirmed, options, p, report)),
       (g) => (g.errors.length ? `Finished with ${g.errors.length} errors` : `${g.objects_deleted} objects ${dryRun ? 'could go' : 'removed'}`),
       (g) => g.errors.length > 0,
-      !dryRun,
+      dryRun && (() => runGc(dryRun, confirmed, options)), // only a preview may be repeated without asking
     )
     if (r) gc.value = { report: r.value, at: Date.now(), preview: dryRun }
     return !!r
   }
 
   /** A repair changes the repository: the caller sets `options.confirmed` once the person agreed. */
-  async function runFsck(options: FsckOptions = {}) {
+  async function runFsck(options: FsckOptions = {}): Promise<boolean> {
+    options = { ...options }
     const root = repo.path
     const r = await exec(
       'fsck',
@@ -86,7 +88,7 @@ export const useMaintenanceStore = defineStore('maintenance', () => {
       (root, report) => unlock.withUnlock((p) => api.fsck(root, options, p, report)),
       (x) => (x.healthy ? `${x.objects_checked} objects checked, no problems` : 'Problems found'),
       (x) => !x.healthy,
-      !!options.repair && !options.dryRun,
+      (!options.repair || !!options.dryRun) && (() => runFsck(options)),
     )
     // A result that lands after the person switched repository belongs to the old one: drop it.
     if (r && root === repo.path) {
@@ -124,7 +126,7 @@ export const useMaintenanceStore = defineStore('maintenance', () => {
       (root, report) => unlock.withUnlock((p) => api.purgeQuarantine(root, p, report)),
       (x) => `${x.deleted_count} quarantined copies deleted`,
       (x) => x.unrestorable_files.length > 0,
-      true,
+      false,
     )
     if (r && fsck.value) {
       purged.value = r.value
@@ -134,13 +136,15 @@ export const useMaintenanceStore = defineStore('maintenance', () => {
   }
 
   /** The whole repository, or one version or range (`options.commit` / `start` / `end`). */
-  async function runVerify(options: VerifyOptions = {}) {
+  async function runVerify(options: VerifyOptions = {}): Promise<boolean> {
+    options = { ...options }
     const r = await exec<FsckCliReport | VerifyRangeReport>(
       'verify',
       'Verify repository',
       (root, report) => unlock.withUnlock((p) => api.verify(root, options, p, report)),
       (x) => (isRange(x) ? (x.errors ? 'Problems found' : 'Every version verified') : x.healthy ? 'Every object verified' : 'Problems found'),
       (x) => (isRange(x) ? x.errors > 0 : !x.healthy),
+      () => runVerify(options),
     )
     if (r) {
       const at = Date.now()

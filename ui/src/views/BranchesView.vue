@@ -18,6 +18,7 @@ import TextField from '@/components/TextField.vue'
 import { shortOid } from '@/lib/history'
 import { refNameError } from '@/lib/inspect'
 import { primaryBar } from '@/stores/ops'
+import type { BranchCreateOpts } from '@/api'
 import { useSyncStore } from '@/stores/sync'
 import { useBranchesStore } from '@/stores/branches'
 
@@ -29,8 +30,7 @@ onMounted(() => {
 })
 // Fetch records the server's new branches; then the list shows them.
 async function getFromServer() {
-  await sync.run('fetch')
-  await branches.refresh()
+  await sync.run('fetch', false, undefined, { after: () => branches.refresh() })
 }
 
 const firstLoad = computed(() => !branches.loaded && !branches.error)
@@ -73,11 +73,16 @@ async function create(thenSwitch: boolean) {
     setUpstream: upstream.value.trim() || undefined,
     tracking: tracking.value === 'auto' ? undefined : (tracking.value as 'track' | 'none'),
   }
-  if (!(await branches.create(name, opts))) return
+  await createThen(name, opts, thenSwitch)
+}
+// Everything asked for, fixed at the first press: this is also what Retry repeats. Once created,
+// a failed switch is an ordinary one (doSwitch), so it never creates again.
+async function createThen(name: string, opts: BranchCreateOpts, thenSwitch: boolean): Promise<void> {
+  if (!(await branches.create(name, opts, () => void createThen(name, opts, thenSwitch)))) return
   createOpen.value = false
   newName.value = startPoint.value = upstream.value = ''
   tracking.value = 'auto'
-  if (thenSwitch) await branches.switchTo(name)
+  if (thenSwitch) await doSwitch(name)
 }
 
 // Switch -------------------------------------------------------------------
@@ -109,6 +114,7 @@ const forgetOpen = ref(false)
 // Details ---------------------------------------------------------------------
 const detailOpen = ref(false)
 function openDetails(name: string) {
+  blocked.value = null // a failure shown from here on is not the switch's
   detailOpen.value = true
   void branches.show(name)
 }

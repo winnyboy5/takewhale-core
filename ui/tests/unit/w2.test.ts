@@ -565,7 +565,7 @@ describe('a reset confirmed after the repository moved', () => {
     expect(api.reset).not.toHaveBeenCalled()
   })
 
-  it('Retry in the activity list checks again before it resets', async () => {
+  it('a failed reset has no Retry in the activity list; its banner asks again', async () => {
     open()
     at('main', 'aa')
     api.reset.mockRejectedValueOnce({ code: 'error', message: 'index is locked' })
@@ -573,10 +573,11 @@ describe('a reset confirmed after the repository moved', () => {
     u.ask({ kind: 'reset', mode: 'soft', rev: 'abcd' })
     expect(await u.confirm()).toBe(false)
     at('main', 'cc')
-    useOpsStore().ops.find((o) => o.status === 'failed')!.retry!()
+    expect(useOpsStore().ops.find((o) => o.status === 'failed')!.retry).toBeUndefined()
+    u.retry!()
     await settled()
+    expect(u.open).toBe(true)
     expect(api.reset).toHaveBeenCalledTimes(1)
-    expect(u.error?.message).toBe(REFUSED)
   })
 
   it('a second action while one runs says so, once however often it is clicked', async () => {

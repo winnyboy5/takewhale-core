@@ -111,13 +111,16 @@ async function add() {
   addNameLate.now()
   addUrlLate.now()
   if (!canAdd.value) return
-  if (await sync.addRemote(name.value, url.value, { fetch: fetchNow.value, token: token.value, create: addCreates.value })) {
-    addOpen.value = false
-    url.value = ''
-    name.value = ''
-    token.value = ''
-    fetchNow.value = false
-  }
+  const sent = { name: name.value, url: url.value }
+  await sync.addRemote(sent.name, sent.url, { fetch: fetchNow.value, token: token.value, create: addCreates.value }, () => closeAdd(sent))
+}
+function closeAdd(sent: { name: string; url: string }) {
+  if (name.value !== sent.name || url.value !== sent.url) return // a Retry: the form holds something else by now
+  addOpen.value = false
+  url.value = ''
+  name.value = ''
+  token.value = ''
+  fetchNow.value = false
 }
 
 // `removing` outlives the dialog: the confirm click closes it before our handler runs.

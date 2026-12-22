@@ -17,6 +17,8 @@ export function useAction(after: () => Promise<unknown>) {
   const busy = ref(false)
   const error = ref<ApiError | null>(null)
   const opId = ref<string | null>(null)
+  /** What Retry runs for the last failure, for the view's banner; unset when the action may not be repeated. */
+  const retry = ref<(() => void) | undefined>()
   const running = computed(() => ops.ops.find((o) => o.id === opId.value && o.status === 'running'))
 
   async function run<T>(
@@ -24,8 +26,12 @@ export function useAction(after: () => Promise<unknown>) {
     fn: (root: string, report: (p: Progress) => void) => Promise<T>,
     summarize: (r: T) => string | undefined,
     warn?: (r: T) => boolean,
-    /** No Retry: the call carries a secret (no closure may keep it alive) or throws work away (ask again first). */
-    noRetry = false,
+    /**
+     * Offer Retry. Only for an action that cannot overwrite or remove anything when repeated later
+     * without a question, carries no secret, and acts only on values fixed now. A function is what
+     * Retry repeats: give the caller's own when it does something with the result.
+     */
+    safe: boolean | (() => unknown) = false,
     /** The view shows the result itself: no toast. */
     quiet = false,
   ): Promise<{ value: T } | null> {
@@ -38,9 +44,11 @@ export function useAction(after: () => Promise<unknown>) {
     const root = repo.path
     busy.value = true
     error.value = null
+    retry.value = undefined
+    const again = safe ? sameRepo(root, typeof safe === 'function' ? () => void safe() : () => void run(label, fn, summarize, warn, safe, quiet)) : undefined
     try {
       const value = await ops.track(
-        { kind: 'other', label, retry: noRetry ? undefined : sameRepo(root, () => void run(label, fn, summarize, warn, false, quiet)), noRetry, quiet, bannered: true },
+        { kind: 'other', label, retry: again, quiet, bannered: true },
         (report, id) => {
           opId.value = id
           return fn(root, report)
@@ -51,6 +59,7 @@ export function useAction(after: () => Promise<unknown>) {
       return { value }
     } catch (e) {
       error.value = toApiError(e)
+      retry.value = again
       return null
     } finally {
       busy.value = false
@@ -59,5 +68,5 @@ export function useAction(after: () => Promise<unknown>) {
     }
   }
 
-  return { busy, error, running, run }
+  return { busy, error, running, retry, run }
 }

@@ -181,7 +181,8 @@ export const useChangesStore = defineStore('changes', () => {
 
   const adding = computed(() => ops.running.find((o) => o.kind === 'add'))
 
-  async function stagePaths(paths: string[], label: string) {
+  /** `opts`: the add choices; a Retry passes those of the first start. */
+  async function stagePaths(paths: string[], label: string, opts = { ...addOpts }) {
     if (!repo.path || busy.value || !paths.length) return
     const root = repo.path
     busy.value = 'add'
@@ -192,20 +193,20 @@ export const useChangesStore = defineStore('changes', () => {
     let id = ''
     try {
       await ops.track(
-        { kind: 'add', label, bannered: true, retry: sameRepo(root, () => void stagePaths(paths, label)), cancel: () => api.cancelOp(id) },
+        { kind: 'add', label, bannered: true, retry: sameRepo(root, () => void stagePaths(paths, label, opts)), cancel: () => api.cancelOp(id) },
         async (report, opId) => {
           id = opId
           const join = new ProgressJoin()
           for (const batch of batchPaths(paths)) {
-            const r = await api.add(root, batch, { ...addOpts }, (p) => report(join.map(p)), opId)
+            const r = await api.add(root, batch, { ...opts }, (p) => report(join.map(p)), opId)
             join.next()
             done += batch.length
-            if (addOpts.dryRun) dry += r.added + r.modified + r.deleted
+            if (opts.dryRun) dry += r.added + r.modified + r.deleted
           }
         },
-        () => (addOpts.dryRun ? `Preview: ${plural(dry, 'file')} would be included` : label.replace(/^Including/, 'Included')),
+        () => (opts.dryRun ? `Preview: ${plural(dry, 'file')} would be included` : label.replace(/^Including/, 'Included')),
       )
-      if (addOpts.dryRun) preview.value = `Preview only: ${dry} ${dry === 1 ? 'file' : 'files'} would be included. Nothing changed.`
+      if (opts.dryRun) preview.value = `Preview only: ${dry} ${dry === 1 ? 'file' : 'files'} would be included. Nothing changed.`
       else clearSelection()
     } catch (e) {
       const err = toApiError(e)
@@ -259,8 +260,9 @@ export const useChangesStore = defineStore('changes', () => {
   /** Something to save: included files. Never while an operation is stopped: it has its own way to finish. */
   const canSave = computed(() => !stopped.value && counts.value.staged > 0)
 
-  async function commit() {
-    const text = message.value.trim()
+  /** `asked`: a Retry saves under the message it was first given, whatever the draft says now. */
+  async function commit(asked?: string) {
+    const text = asked ?? message.value.trim()
     if (!repo.path || busy.value || !text || !canSave.value) return
     const root = repo.path
     busy.value = 'commit'
@@ -272,7 +274,7 @@ export const useChangesStore = defineStore('changes', () => {
     const undo = undoCommit(root, label)
     try {
       await ops.track(
-        { kind: 'commit', bannered: true, label, retry: sameRepo(root, () => void commit()), action: undo.action },
+        { kind: 'commit', bannered: true, label, retry: sameRepo(root, () => void commit(text)), action: undo.action },
         async () => {
           // No Undo for the first version, or for one that is about to be published.
           const before = repo.status?.branch.has_commits && !isPendingPublish(root) ? await headOid(root) : undefined
@@ -282,7 +284,7 @@ export const useChangesStore = defineStore('changes', () => {
         },
         () => plural(counts.value.staged, 'file') + ' saved',
       )
-      message.value = ''
+      if (message.value.trim() === text) message.value = ''
       clearSelection()
       publishNow = takePendingPublish(root)
     } catch (e) {

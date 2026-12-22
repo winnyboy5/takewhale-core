@@ -1,12 +1,13 @@
 import { useToast } from '@/components/useToast'
 import { useRepoStore } from '@/stores/repo'
 
-/** A Retry for something started in `root`: with another repository open it only says so. */
+/** A Retry for something started in `root`: with another repository or branch open it only says so. */
 export function sameRepo(root: string, retry: () => void): () => void {
   const repo = useRepoStore()
   const toast = useToast()
+  const branch = repo.status?.branch?.name
   return () => {
-    if (repo.path === root) retry()
-    else toast.push({ kind: 'warning', title: 'Nothing was done', description: `That was started in ${root}. Open it again to retry it there.` })
+    if (repo.path === root && (!branch || repo.status?.branch?.name === branch)) retry()
+    else toast.push({ kind: 'warning', title: 'Nothing was done', description: `That was started in ${root}${branch ? ` on branch ${branch}` : ''}. Open it there again to retry.` })
   }
 }

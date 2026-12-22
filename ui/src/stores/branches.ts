@@ -60,17 +60,21 @@ export const useBranchesStore = defineStore('branches', () => {
     isSwitch = false,
     /** `action`: the success toast's Undo. `again`: this is the Undo itself, and this repeats it. */
     undo: { action?: () => ToastItem['action']; again?: () => void } = {},
-    /** Throws work away: no Retry, the person has to ask (and be asked) again. */
-    noRetry = false,
+    /**
+     * Offer Retry: only when repeating it later without a question can overwrite or remove nothing.
+     * A function is what Retry repeats, for a caller that has more to do afterwards.
+     */
+    safe: boolean | (() => unknown) = false,
   ) {
     if (!repo.path || busy.value) return false
     const root = repo.path
     busy.value = true
     actionError.value = null
-    const again = noRetry ? undefined : (undo.again ?? sameRepo(root, () => void act(label, run, done, isSwitch, undo)))
+    // The Undo's own repeat checks again that nothing has moved on.
+    const again = undo.again ?? (safe ? sameRepo(root, typeof safe === 'function' ? () => void safe() : () => void act(label, run, done, isSwitch, undo, safe)) : undefined)
     try {
       // A failed Undo gets the error toast too: the person may not be on this page.
-      await ops.track({ kind: 'other', label, bannered: !undo.again, retry: again, noRetry, action: undo.action }, (report, id) => {
+      await ops.track({ kind: 'other', label, bannered: !undo.again, retry: again, action: undo.action }, (report, id) => {
         if (isSwitch) switchOpId.value = id
         return run(root, report)
       }, () => done)
@@ -86,15 +90,17 @@ export const useBranchesStore = defineStore('branches', () => {
     }
   }
 
-  const create = (name: string, opts?: BranchCreateOpts) => act(`Create branch ${name}`, (root) => api.branchCreate(root, name, opts), `Created branch ${name}`)
+  /** `again`: what Retry repeats when the caller goes on after creating. */
+  const create = (name: string, opts?: BranchCreateOpts, again?: () => unknown) =>
+    act(`Create branch ${name}`, (root) => api.branchCreate(root, name, opts), `Created branch ${name}`, false, {}, again ?? true)
   /** Switch, and offer to switch back: not from a detached HEAD, nor after unsaved changes were thrown away. */
-  function switchTo(name: string, opts?: BranchSwitchOpts) {
+  function switchTo(name: string, opts?: BranchSwitchOpts, safe = true) {
     const root = repo.path
     const label = `Switch to ${name}`
     const run = (r: string, report: (p: Progress) => void) => api.branchSwitch(r, name, report, opts)
     if (!root || busy.value) return Promise.resolve(false)
     expireUndo()
-    if (opts?.force) return act(label, run, `Switched to ${name}`, true, {}, true)
+    if (opts?.force) return act(label, run, `Switched to ${name}`, true)
 
     /** The checked-out branch with its newest version, or undefined (detached, no versions, unreadable). */
     const at = () =>
@@ -123,16 +129,17 @@ export const useBranchesStore = defineStore('branches', () => {
       `Switched to ${name}`,
       true,
       { action: () => (from && to && from.name !== to.name ? offer() : undefined) },
+      safe,
     )
   }
   /** Make a local branch that follows a remote-tracking one (`origin/feature`) and switch to it. */
   const checkoutRemote = (remoteName: string) => switchTo(remoteName, { create: true, track: true })
   const remove = (name: string, opts?: BranchDeleteOpts) =>
-    act(`Delete branch ${name}`, (root) => api.branchDelete(root, name, opts), `Deleted branch ${name}`, false, {}, opts?.force)
+    act(`Delete branch ${name}`, (root) => api.branchDelete(root, name, opts), `Deleted branch ${name}`)
   /** Forget a remote-tracking branch on this computer; nothing changes on the server. */
   const forgetRemote = (name: string) => remove(name, { remote: true })
   const rename = (from: string, to: string, overwrite = false) =>
-    act(`Rename ${from}`, (root) => api.branchRename(root, from, to, overwrite), `Renamed ${from} to ${to}`, false, {}, overwrite)
+    act(`Rename ${from}`, (root) => api.branchRename(root, from, to, overwrite), `Renamed ${from} to ${to}`)
   const protect = (name: string) =>
     act(`Protect ${name}`, (root) => api.branchProtect(root, name, false), `Protected ${name}`)
   const unprotect = (name: string) => act(`Remove protection from ${name}`, (root) => api.branchProtect(root, name, true), `${name} is no longer protected`)

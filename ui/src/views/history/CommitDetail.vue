@@ -82,7 +82,11 @@ function openTag() {
 async function doTag() {
   const c = commit.value
   if (!c || !tagName.value || tagError.value) return
-  if (await tags.createTag(tagName.value, { commit: c.oid, message: '', tagger: null, email: null, force: false, confirmed: false })) tagOpen.value = false
+  const name = tagName.value
+  // A Retry leaves the dialog open when it holds another name by now.
+  await tags.createTag(name, { commit: c.oid, message: '', tagger: null, email: null, force: false, confirmed: false }, () => {
+    if (tagName.value === name) tagOpen.value = false
+  })
 }
 
 // Copy this version to a branch ----------------------------------------------
@@ -127,7 +131,8 @@ async function switchAndCopy() {
   const c = commit.value
   const b = clashOn.value
   if (!c || !b) return
-  if (!(await branches.switchTo(b))) return
+  // No Retry: it would switch and leave out the copy, which was asked in a dialog.
+  if (!(await branches.switchTo(b, undefined, false))) return
   copyOpen.value = false
   await pickStore.start(c.oid)
   if (pickStore.active) void router.push('/settings/advanced')

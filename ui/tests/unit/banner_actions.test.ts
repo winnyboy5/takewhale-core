@@ -40,13 +40,12 @@ describe('#231 error banners offer Retry or an action', () => {
   it('Retry repeats the action that failed, set only when it fails', async () => {
     useRepoStore().path = '/r'
     const locks = useLocksStore()
-    api.lockUnlock.mockRejectedValueOnce(new Error('server down'))
-    const l = { lock_id: 'L1', path: 'hero.psd' } as never
-    expect(await locks.unlock(l, false)).toBe(false)
+    api.lockCreate.mockRejectedValueOnce(new Error('server down'))
+    expect(await locks.lock('hero.psd')).toBe(false)
     expect(locks.retry).toBeTypeOf('function')
-    api.lockUnlock.mockResolvedValueOnce({})
+    api.lockCreate.mockResolvedValueOnce({ owner: 'Mira' })
     locks.retry!()
-    await vi.waitFor(() => expect(api.lockUnlock).toHaveBeenCalledTimes(2))
-    expect(api.lockUnlock.mock.calls[1]!.slice(1, 3)).toEqual(['L1', false])
+    await vi.waitFor(() => expect(api.lockCreate).toHaveBeenCalledTimes(2))
+    expect(api.lockCreate.mock.calls[1]![1]).toBe('hero.psd')
   })
 })
