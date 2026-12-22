@@ -90,6 +90,8 @@ export const useSyncStore = defineStore('sync', () => {
       const r = await ops.track({ kind: 'other', label, bannered: true }, () => run(root))
       token++ // a refresh still in flight must not put back an older list
       remotes.value = r.remotes
+      loaded.value = true
+      error.value = null
       return true
     } catch (e) {
       actionError.value = toApiError(e)

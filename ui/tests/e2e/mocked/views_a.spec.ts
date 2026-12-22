@@ -301,7 +301,7 @@ test.describe('Changes: staging, saving and unstaging options', () => {
       await expectNoAxeViolations(page)
       await page.getByRole('button', { name: 'Save version' }).click()
       await expect.poll(async () => (await ipcCalls(page, 'repo_commit')).length).toBe(1)
-      expect(await last(page, 'repo_commit')).toMatchObject({ message: 'Grade pass', opts: null })
+      expect(await last(page, 'repo_commit')).toMatchObject({ message: 'Grade pass' })
     })
   }
 

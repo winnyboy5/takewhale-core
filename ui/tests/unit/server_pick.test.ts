@@ -256,8 +256,8 @@ describe('port change', () => {
     await s.init()
     const r = await s.changePort('a1', 4200)
     expect(api.serverLocalSetPort).toHaveBeenCalledWith('a1', 4200)
-    expect(r).toEqual({ ok: true, repos: ['/repos/hero'], from: URL_, to: 'http://127.0.0.1:4200' })
-    expect(await s.retarget(['/repos/hero'], r.ok ? r.from : '', r.ok ? r.to : '')).toBe(1)
+    expect(r).toEqual({ ok: true, repos: ['/repos/hero'], unread: [], from: URL_, to: 'http://127.0.0.1:4200' })
+    expect(await s.retarget(['/repos/hero'], r.ok ? r.from : '', r.ok ? r.to : '')).toEqual({ changed: 1, failed: [] })
     expect(api.remoteSetUrl).toHaveBeenCalledTimes(1)
     expect(api.remoteSetUrl).toHaveBeenCalledWith('/repos/hero', 'origin', 'http://127.0.0.1:4200/team/hero', false)
   })
@@ -298,6 +298,81 @@ describe('review fixes', () => {
     await s.retarget(['/r'], URL_, 'http://127.0.0.1:4200')
     expect(api.remoteSetUrl).toHaveBeenCalledWith('/r', 'origin', 'http://127.0.0.1:4200/t/h', false)
     expect(api.remoteSetUrl).toHaveBeenCalledWith('/r', 'origin', 'http://127.0.0.1:4200/t/h', true)
+  })
+
+  it('retarget: one failed address does not skip the rest, and the repository is named', async () => {
+    api.remoteList.mockImplementation(async (p: string) => {
+      if (p === '/gone') throw { code: 'error', message: 'no such folder' }
+      return { remotes: [{ name: 'origin', url: 'http://localhost:4100/a' }, { name: 'b', url: 'http://localhost:4100/b' }] }
+    })
+    api.remoteSetUrl.mockRejectedValueOnce({ code: 'error', message: 'locked' })
+    const s = useServerStore()
+    expect(await s.retarget(['/r', '/gone', '/s'], URL_, 'http://127.0.0.1:4200')).toEqual({ changed: 3, failed: ['/r', '/gone'] })
+    expect(api.remoteSetUrl).toHaveBeenCalledTimes(4)
+  })
+
+  it('the Update button runs one retarget on a double click, and warns about the repositories that failed', async () => {
+    const { mount, flushPromises } = await import('@vue/test-utils')
+    const ChangePortDialog = (await import('@/shell/ChangePortDialog.vue')).default
+    const toast = (await import('@/components/useToast')).useToast()
+    const s = useServerStore()
+    vi.spyOn(s, 'changePort').mockResolvedValue({ ok: true, repos: ['/repos/hero'], unread: [], from: URL_,to: 'http://127.0.0.1:4200' })
+    let done!: (r: { changed: number; failed: string[] }) => void
+    const retarget = vi.spyOn(s, 'retarget').mockReturnValue(new Promise((r) => (done = r)) as never)
+    const w = mount(ChangePortDialog, { attachTo: document.body })
+    s.askPort('a1')
+    await flushPromises()
+    const input = document.querySelector('input')!
+    input.value = '4200'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    const update = [...document.querySelectorAll('button')].find((b) => /Update 1/.test(b.textContent!))!
+    update.click()
+    update.click()
+    await flushPromises()
+    expect(retarget).toHaveBeenCalledTimes(1)
+    done({ changed: 0, failed: ['/repos/hero'] })
+    await flushPromises()
+    expect(toast.items.value.at(-1)).toMatchObject({ kind: 'warning', title: 'Updated 0 addresses', description: 'Could not change: hero. Change the address on its Sync page.' })
+    w.unmount()
+  })
+
+  it('a repository whose remotes cannot be read is named after a port change', async () => {
+    const { mount, flushPromises } = await import('@vue/test-utils')
+    const ChangePortDialog = (await import('@/shell/ChangePortDialog.vue')).default
+    const toast = (await import('@/components/useToast')).useToast()
+    const repo = (await import('@/stores/repo')).useRepoStore()
+    repo.path = '/repos/gone'
+    api.serverLocalList.mockResolvedValue([status({ state: 'stopped', url: null })])
+    api.serverLocalSetPort.mockResolvedValue(status({ state: 'stopped', url: null, port: 4200 }))
+    api.remoteList.mockRejectedValue({ code: 'error', message: 'no such folder' })
+    const s = useServerStore()
+    await s.init()
+    const w = mount(ChangePortDialog, { attachTo: document.body })
+    s.askPort('a1')
+    await flushPromises()
+    const input = document.querySelector('input')!
+    input.value = '4200'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(toast.items.value.at(-1)).toMatchObject({ kind: 'warning', title: 'Some repositories could not be checked', description: 'Could not read: gone. If one uses the old address, change it on its Sync page.' })
+    w.unmount()
+  })
+
+  it('an edit of the remotes marks them read and drops an earlier read error', async () => {
+    const { useRepoStore } = await import('@/stores/repo')
+    const { useSyncStore } = await import('@/stores/sync')
+    useRepoStore().path = '/r'
+    api.remoteList.mockResolvedValue({ remotes: [{ name: 'origin', url: 'https://up.example/h', push_url: null }] })
+    const sy = useSyncStore()
+    sy.error = { code: 'error', message: 'boom' } as never
+    expect(await sy.setRemoteUrl('origin', 'https://up.example/h2', false)).toBe(true)
+    expect(sy.loaded).toBe(true)
+    expect(sy.error).toBeNull()
   })
 
   it('preflight loads the server list first when it has not loaded', async () => {

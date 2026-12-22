@@ -12,6 +12,7 @@ async function boot(page: Page, route: string, heading: string, commands: Record
   await mockIpc(page, {
     commands: healthy({
       repo_log: fixture('log_graph'),
+      branch_list: fixture('branches'),
       repo_extract: { path: '/tmp/p.png', size: 1363148 },
       repo_reset: fixture('reset_ok'),
       repo_reset_hard: { mode: 'hard', oid: SECOND, unstaged: null },

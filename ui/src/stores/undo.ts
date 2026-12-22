@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api, toApiError, type RestoreFailure, type RestoreReport } from '@/api'
 import { shortOid } from '@/lib/history'
+import { headBranch } from '@/lib/undoOffer'
 import { useAction } from './action'
 import { useHistoryStore } from './history'
 import { useRepoStore } from './repo'
@@ -36,8 +37,18 @@ export const useUndoStore = defineStore('undo', () => {
   /** Files the last discard could not touch (for example, open in another program). */
   const discardFailed = ref<RestoreFailure[]>([])
 
+  /** The repository, branch and newest version, to tell whether a reset still means what the dialog said. */
+  async function headNow(root = useRepoStore().path!) {
+    const [head, log] = await Promise.all([headBranch(root), api.log(root, 0, 1, false)])
+    return `${root}\n${head.current}\n${log.commits[0]?.oid}`
+  }
+  /** `headNow` as the open reset dialog was asked for; null when it could not be read. */
+  let seen: Promise<string | null> | undefined
+
   function ask(p: Pending) {
     error.value = null
+    // "Discard" (rev HEAD) throws away unsaved files and moves no branch.
+    seen = p.kind === 'reset' && p.rev !== 'HEAD' ? headNow().catch(() => null) : undefined
     pending.value = p
     open.value = true
   }
@@ -52,17 +63,29 @@ export const useUndoStore = defineStore('undo', () => {
     open.value = false
     if (p.kind === 'reset') {
       const { mode } = p
+      const was = seen
+      // Checked inside the run: it is busy meanwhile, the checked repository is the one reset, and the
+      // activity list's Retry checks again.
+      // ponytail: the CLI reset takes no expected HEAD, so a command-line commit between this check and the
+      // reset can still move the wrong tip (recoverable from the reflog).
+      const check = async (root: string) => {
+        if (!was) return
+        const now = await headNow(root).catch(() => undefined)
+        if ((await was) !== now || useRepoStore().path !== root) {
+          throw { code: 'error', message: 'Nothing was changed: the current branch or its latest version has changed, or could not be read.' }
+        }
+      }
       if (mode === 'hard') {
         // HEAD is git jargon: the Changes view's "Discard" goes back to the latest version.
         const latest = p.rev === 'HEAD'
         const r = await run(
           latest ? 'Discard unsaved changes' : `Go back to ${shortOid(p.rev)} and replace files`,
-          (root, report) => api.resetHard(root, p.rev, true, report),
+          async (root, report) => (await check(root), api.resetHard(root, p.rev, true, report)),
           () => (latest ? 'Discarded unsaved changes. Files match the latest version.' : 'Files now match that version'),
         )
         return !!r
       }
-      const r = await run(`Move branch back to ${shortOid(p.rev)}`, (root) => api.reset(root, p.rev, mode), () => 'Branch moved; your files were not touched')
+      const r = await run(`Move branch back to ${shortOid(p.rev)}`, async (root) => (await check(root), api.reset(root, p.rev, mode)), () => 'Branch moved; your files were not touched')
       return !!r
     }
     if (p.kind === 'revert') {

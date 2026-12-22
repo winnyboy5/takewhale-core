@@ -52,7 +52,7 @@ test.describe('Sync: states', () => {
   })
 
   for (const density of ['comfortable', 'compact']) {
-    test(`the longest header hint fits the header at 1024x768 and never moves the buttons, ${density} (#221)`, async ({ page }) => {
+    test(`the delete-a-branch hint fits the header at 1024x768 and never moves the buttons, ${density} (#221)`, async ({ page }) => {
       await page.setViewportSize({ width: 1024, height: 768 })
       await boot(page, {}, {}, { 'tw.density': JSON.stringify(density) })
       const share = page.getByRole('group', { name: 'Share work' })

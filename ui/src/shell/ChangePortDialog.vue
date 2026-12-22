@@ -37,17 +37,23 @@ async function change() {
   if (!ok.value || !server.portFor) return
   const r = await server.changePort(server.portFor, n.value)
   if (!r.ok) return
+  if (r.unread.length) toast.push({ kind: 'warning', title: 'Some repositories could not be checked', description: `Could not read: ${r.unread.map(baseName).join(', ')}. If one uses the old address, change it on its Sync page.` })
   if (r.repos.length) found.value = { repos: r.repos, from: r.from, to: r.to }
   else open.value = false
 }
+const updating = ref(false)
 async function update() {
-  if (!found.value) return
+  if (!found.value || updating.value) return
+  updating.value = true
   const f = found.value
-  const done = await server.retarget(f.repos, f.from, f.to)
+  const { changed, failed } = await server.retarget(f.repos, f.from, f.to)
   // The open repo's remote list and the old "port is used" banner are stale now.
   sync.actionError = null
   if (repo.path && f.repos.includes(repo.path)) await sync.refresh()
-  toast.push({ kind: 'success', title: `Updated ${done} ${done === 1 ? 'address' : 'addresses'}` })
+  const title = `Updated ${changed} ${changed === 1 ? 'address' : 'addresses'}`
+  if (failed.length) toast.push({ kind: 'warning', title, description: `Could not change: ${failed.map(baseName).join(', ')}. Change the address on its Sync page.` })
+  else toast.push({ kind: 'success', title })
+  updating.value = false
   open.value = false
 }
 </script>
@@ -73,7 +79,7 @@ async function update() {
       </template>
       <template v-else>
         <Button @click="open = false">Not now</Button>
-        <Button variant="primary" @click="update">Update {{ found.repos.length }} {{ found.repos.length === 1 ? 'repository' : 'repositories' }}</Button>
+        <Button variant="primary" :loading="updating" @click="update">Update {{ found.repos.length }} {{ found.repos.length === 1 ? 'repository' : 'repositories' }}</Button>
       </template>
     </template>
   </Dialog>

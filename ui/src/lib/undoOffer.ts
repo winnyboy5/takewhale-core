@@ -40,7 +40,7 @@ export function undoOffer(root: string, title: string, unchanged: () => Promise<
       const ok = !stale() && !busy() && (await unchanged())
       // Asked again: something may have started while the repository was being read.
       if (!stale() && busy()) toast.push({ kind: 'warning', title, description: 'Wait for the current operation to finish, then try again.', action })
-      else if (!ok || stale()) toast.push({ kind: 'warning', title, description: 'Nothing was undone: the repository has changed since then.' })
+      else if (!ok || stale()) toast.push({ kind: 'warning', title, description: 'Nothing was undone: the repository has changed, or this version may already have been sent.' })
       else await undo(() => void click())
     } catch (e) {
       toast.push({ kind: 'error', title, description: toApiError(e).message })

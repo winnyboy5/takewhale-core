@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { toApiError, type ApiError, type Progress } from '@/api'
+import { useToast } from '@/components/useToast'
 import { useOpsStore } from './ops'
 import { useRepoStore } from './repo'
 
@@ -11,6 +12,7 @@ import { useRepoStore } from './repo'
 export function useAction(after: () => Promise<unknown>) {
   const repo = useRepoStore()
   const ops = useOpsStore()
+  const toast = useToast()
   const busy = ref(false)
   const error = ref<ApiError | null>(null)
   const opId = ref<string | null>(null)
@@ -26,7 +28,12 @@ export function useAction(after: () => Promise<unknown>) {
     /** The view shows the result itself: no toast. */
     quiet = false,
   ): Promise<{ value: T } | null> {
-    if (!repo.path || busy.value) return null
+    if (busy.value) {
+      const title = 'Still working on the last action'
+      if (!toast.items.value.some((t) => t.title === title)) toast.push({ kind: 'info', title })
+      return null
+    }
+    if (!repo.path) return null
     const root = repo.path
     busy.value = true
     error.value = null

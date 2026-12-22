@@ -173,7 +173,7 @@ describe('Undo after saving a version', () => {
     await save()
     move()
     click()
-    await vi.waitFor(() => expect(titles().join()).toContain('Nothing was undone'))
+    await vi.waitFor(() => expect(useToast().items.value.map((t) => t.description)).toContain('Nothing was undone: the repository has changed, or this version may already have been sent.'))
     expect(api.reset).not.toHaveBeenCalled()
   })
 

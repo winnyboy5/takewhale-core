@@ -294,7 +294,7 @@ test('G-01c A branch that exists only on the server: Fetch finds it, Start worki
 
   await rec.step('Open Branches', () => open(page, a.repo, 'branches/branches'))
   rec.check((await page.locator('[data-remote="origin/review-new"]').count()) === 0, 'before Fetch the app does not list origin/review-new')
-  await rec.step('Get branches from server', async () => { await page.getByRole('button', { name: 'Get branches from server' }).click(); await page.waitForTimeout(1500); await idle(page); await page.waitForTimeout(2000) })
+  await rec.step('Get branches from remote', async () => { await page.getByRole('button', { name: 'Get branches from remote' }).click(); await page.waitForTimeout(1500); await idle(page); await page.waitForTimeout(2000) })
   const row = page.locator('[data-remote="origin/review-new"]')
   rec.check(await row.isVisible().catch(() => false), 'after Fetch the server branch is listed with its own row', await alerts(page))
   rec.check(!existsSync(join(a.repo, 'review', 'talk2.jpeg')), 'Fetch changed no files')

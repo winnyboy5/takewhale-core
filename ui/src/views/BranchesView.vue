@@ -202,7 +202,7 @@ function doDelete() {
         <h2 class="pt sr-only">Branches</h2>
       </div>
       <div class="tools">
-        <Button variant="secondary" :disabled="branches.busy || sync.busy || !sync.remote" @click="getFromServer">Get branches from server</Button>
+        <Button variant="secondary" :disabled="branches.busy || sync.busy || !sync.remote" @click="getFromServer">Get branches from remote</Button>
         <Button variant="secondary" :disabled="branches.busy" @click="openCreate"><Plus :size="16" aria-hidden="true" /> New branch</Button>
       </div>
     </header>
@@ -249,7 +249,7 @@ function doDelete() {
       </ul>
 
       <section v-if="branches.remotes.length" class="remotes" aria-labelledby="remote-h">
-        <h2 id="remote-h">On the server <span class="muted">as of your last fetch</span></h2>
+        <h2 id="remote-h">On the remote <span class="muted">as of your last fetch</span></h2>
         <ul class="rows" aria-label="Remote branches">
           <li v-for="r in branches.remotes" :key="r.name" class="row remote" :data-remote="r.name">
             <GitBranch :size="18" class="gi" aria-hidden="true" />
@@ -284,7 +284,7 @@ function doDelete() {
         <TextField v-model="newName" label="Branch name" placeholder="e.g. grade-pass" :error="newError" hint="Letters, numbers, dashes and slashes" mono />
         <MoreOptions>
           <TextField v-model="startPoint" label="Start from" placeholder="e.g. main, v1.0 or a version id" hint="Leave blank to start from where you are." flag="--start-point" :error="startError" mono />
-          <TextField v-model="upstream" label="Follow this server branch" placeholder="e.g. origin/main" hint="Pull and push will use this branch by default." flag="--set-upstream" :error="upstreamError" mono />
+          <TextField v-model="upstream" label="Follow this remote branch" placeholder="e.g. origin/main" hint="Pull and push will use this branch by default." flag="--set-upstream" :error="upstreamError" mono />
           <Select v-model="tracking" label="Following" :options="TRACKING" />
         </MoreOptions>
         <p v-if="branches.actionError && createOpen" class="derr" role="alert">{{ branches.actionError.message }}</p>
@@ -341,7 +341,7 @@ function doDelete() {
     <AlertDialog
       v-model:open="forgetOpen"
       :title="`Forget ${forgetting ?? ''}?`"
-      description="Only the copy on this computer is removed. The branch stays on the server and comes back the next time you fetch."
+      description="Only the copy on this computer is removed. The branch stays on the remote and comes back the next time you fetch."
       confirm-label="Forget branch"
       @confirm="forgetting && branches.forgetRemote(forgetting)"
     />

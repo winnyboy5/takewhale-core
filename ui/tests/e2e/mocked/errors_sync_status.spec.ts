@@ -187,7 +187,7 @@ test.describe('Section tabs while a transfer shows', () => {
   })
 })
 
-test.describe('Branches: get branches from server', () => {
+test.describe('Branches: get branches from remote', () => {
   test('the button fetches, then a new server branch appears with its switch button', async ({ page }) => {
     const local = JSON.stringify(fixture<{ current: string; branches: { remote: boolean }[] }>('branches').branches.filter((b) => !b.remote))
     const handler = `(a, calls) => a.remote
@@ -197,7 +197,7 @@ test.describe('Branches: get branches from server', () => {
     await page.goto('/#/branches', { waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('heading', { name: 'Branches', level: 2 })).toBeAttached()
     await expect(page.locator('[data-remote="origin/review/new"]')).toHaveCount(0)
-    await page.getByRole('button', { name: 'Get branches from server' }).click()
+    await page.getByRole('button', { name: 'Get branches from remote' }).click()
     const row = page.locator('[data-remote="origin/review/new"]')
     await expect(row).toBeVisible()
     await expect(row.getByRole('button', { name: 'Start working on it' })).toBeEnabled()

@@ -116,6 +116,25 @@ describe('#221 visible hint and every off reason', () => {
     }
   })
 
+  it('a second check right after a short one waits its own full time before the hint shows', async () => {
+    vi.useFakeTimers()
+    try {
+      const { w } = setup('/a', origin)
+      const check = async (on: boolean, ms = 0) => {
+        useSyncStore().preflighting = on
+        await w.vm.$nextTick()
+        vi.advanceTimersByTime(ms)
+        await w.vm.$nextTick()
+      }
+      await check(true, BAR_DELAY_MS / 2)
+      await check(false)
+      await check(true, BAR_DELAY_MS - 1)
+      expect(hint(w).exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('while the remotes load: it says so to screen readers, with no visible hint', async () => {
     const { w, run } = setup('/a', [], false)
     expect(reasonOf(w, /Get latest/)).toBe('Reading the remotes…')

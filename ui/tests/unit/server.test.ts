@@ -503,3 +503,86 @@ describe('several local servers (T11)', () => {
     expect(await s.reposUsing(null)).toEqual([])
   })
 })
+
+describe('a busy or stopped server', () => {
+  const held = <T>() => {
+    let go!: (v: T) => void
+    return { promise: new Promise<T>((r) => (go = r)), go: (v: T) => go(v) }
+  }
+
+  it('says so when a second action is asked for while one runs', async () => {
+    api.serverLocalList.mockResolvedValue([status({ state: 'stopped', url: null })])
+    const first = held<LocalServer>()
+    api.serverLocalStart.mockReturnValue(first.promise)
+    const s = useServerStore()
+    await s.init()
+    const running = s.start()
+    await s.setNetwork(true)
+    expect(api.serverLocalSetNetwork).not.toHaveBeenCalled()
+    expect(useToast().items.value.map((t) => [t.kind, t.title])).toContainEqual(['info', 'Still working on the last action'])
+    first.go(status())
+    await running
+  })
+
+  it('a who-am-I answer that arrives after Stop does not bring the identity back', async () => {
+    api.serverLocalList.mockResolvedValue([status()])
+    const slow = held<ReturnType<typeof who>>()
+    api.serverWhoami.mockReturnValue(slow.promise)
+    api.serverLocalStop.mockResolvedValue(status({ state: 'stopped', url: null }))
+    const s = useServerStore()
+    const started = s.init()
+    await vi.waitFor(() => expect(api.serverWhoami).toHaveBeenCalled())
+    await s.stop()
+    slow.go(who('admin'))
+    await started
+    expect(s.me).toBeNull()
+  })
+
+  it('a Stop refused as busy or failed keeps who is signed in', async () => {
+    api.serverLocalList.mockResolvedValue([status()])
+    api.serverWhoami.mockResolvedValue(who('admin'))
+    const s = useServerStore()
+    await s.init()
+    const slow = held<LocalServer>()
+    api.serverLocalSetNetwork.mockReturnValue(slow.promise)
+    const running = s.setNetwork(true)
+    await s.stop()
+    expect(api.serverLocalStop).not.toHaveBeenCalled()
+    expect(s.me?.identity?.role).toBe('admin')
+    slow.go(status())
+    await running
+    api.serverLocalStop.mockRejectedValue({ code: 'error', message: 'no' })
+    await s.stop()
+    expect(s.me?.identity?.role).toBe('admin')
+  })
+
+  it('a refused network change reads the server state again', async () => {
+    api.serverLocalList.mockResolvedValue([status({ state: 'stopped', url: null })])
+    api.serverLocalSetNetwork.mockRejectedValue({ code: 'error', message: 'no' })
+    const s = useServerStore()
+    await s.init()
+    const before = api.serverLocalList.mock.calls.length
+    await s.setNetwork(true)
+    expect(api.serverLocalList.mock.calls.length).toBe(before + 1)
+  })
+})
+
+describe('removing a server', () => {
+  it('names a repository whose remotes cannot be read', async () => {
+    const { mount, flushPromises } = await import('@vue/test-utils')
+    const RemoveServerDialog = (await import('@/views/server/RemoveServerDialog.vue')).default
+    const repo = (await import('@/stores/repo')).useRepoStore()
+    repo.path = '/repos/locked'
+    api.serverLocalList.mockResolvedValue([status()])
+    api.serverWhoami.mockResolvedValue(who('admin'))
+    api.serverLocalInfo.mockResolvedValue({ folder: '/data/server', storage: 'filesystem', repo_count: 1, size_bytes: 10, outside: [] })
+    api.remoteList.mockRejectedValue({ code: 'error', message: 'locked' })
+    const s = useServerStore()
+    await s.init()
+    const w = mount(RemoveServerDialog, { attachTo: document.body, props: { open: false } })
+    await w.setProps({ open: true })
+    await flushPromises()
+    expect(document.querySelector('[data-testid="remove-unread"]')?.textContent?.trim()).toBe('Could not check these repositories: locked. If one of them sends to this server, it cannot push or pull after the removal until you point it at another server.')
+    w.unmount()
+  })
+})
