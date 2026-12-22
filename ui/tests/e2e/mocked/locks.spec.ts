@@ -43,8 +43,8 @@ test.describe('Locks: states', () => {
   })
 
   test('error: code + message and Retry', async ({ page }) => {
-    await boot(page, { lock_list: { __error: { code: 'error', message: 'No remote configured.' } } })
-    await expect(page.getByRole('alert')).toContainText('No remote configured')
+    await boot(page, { lock_list: { __error: { code: 'remote_missing', message: "Remote 'origin' not found in configuration.\n\nAdd it with: takewhale remote add <name> <url>" } } })
+    await expect(page.getByRole('alert')).toContainText('This repository has no server to send to yet')
     await expectNoAxeViolations(page)
     await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0)
     await page.getByRole('button', { name: 'Add remote' }).click()

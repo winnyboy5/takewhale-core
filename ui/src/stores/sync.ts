@@ -238,5 +238,5 @@ export const useSyncStore = defineStore('sync', () => {
     },
   )
 
-  return { remotes, remote, mainUrl, sendUrl, chosen, loaded, loading, error, actionError, retry, stopped, active, busy, last, refresh, form, detail, pushNeedsConfirm, confirmPushOpen, pushDeleteNeedsName, addRemote, removeRemote, renameRemote, setRemoteUrl, showRemote, run, publish }
+  return { remotes, remote, mainUrl, sendUrl, chosen, loaded, loading, error, actionError, retry, stopped, active, busy, editing, preflighting, last, refresh, form, detail, pushNeedsConfirm, confirmPushOpen, pushDeleteNeedsName, addRemote, removeRemote, renameRemote, setRemoteUrl, showRemote, run, publish }
 })

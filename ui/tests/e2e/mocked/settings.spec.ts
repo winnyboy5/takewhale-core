@@ -24,6 +24,9 @@ test.describe('Settings: states', () => {
     // Every schema key is a field; a set one shows its value, an unset one is empty (default shown as hint).
     await expect(card(page, 'config').getByLabel('Files sent at once')).toHaveValue('8')
     await expect(card(page, 'config').getByLabel('Files received at once')).toHaveValue('')
+    // #227: raw keys show only once "Show config keys" is on.
+    await expect(card(page, 'config')).not.toContainText('performance.download_concurrency')
+    await page.getByRole('checkbox', { name: 'Show config keys' }).click()
     await expect(card(page, 'config')).toContainText('performance.download_concurrency')
     await expect(card(page, 'config')).not.toContainText('author.name')
     await expect(card(page, 'sparse')).toContainText('Off: every file is on disk')

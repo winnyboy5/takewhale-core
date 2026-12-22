@@ -187,7 +187,7 @@ test.describe('Changes: include and save', () => {
     await expect(save).toBeEnabled()
     await page.getByLabel('Message').press('Control+Enter')
     await expect.poll(async () => (await ipcCalls(page, 'repo_commit')).length).toBe(1)
-    expect((await ipcCalls(page, 'repo_commit'))[0]!.args).toEqual({ repo: '/repos/hero-film', message: 'Grade pass on shot_010', opts: {} })
+    expect((await ipcCalls(page, 'repo_commit'))[0]!.args).toEqual({ repo: '/repos/hero-film', message: 'Grade pass on shot_010', opts: null })
     await expect(page.getByLabel('Message')).toHaveValue('')
   })
 

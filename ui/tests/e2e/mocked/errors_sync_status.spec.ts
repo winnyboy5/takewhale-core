@@ -18,7 +18,7 @@ test.describe('GUI error messages with actions', () => {
   test('author_missing: the page banner offers the form; it saves name and email and retries the save', async ({ page }) => {
     // The first save fails, the retry succeeds.
     await mockIpc(page, {
-      commands: healthy({ remote_list: fixture('remotes'), config_list: fixture('config_empty'), config_set: fixture('config_list') }),
+      commands: healthy({ remote_list: fixture('remotes'), config_list: fixture('config_empty'), config_set_global: fixture('config_list') }),
       handlers: { repo_commit: `(a, calls) => { if (calls.filter((c) => c.cmd === 'repo_commit').length <= 1) throw { code: 'author_missing', message: 'Author identity is not configured.' }; return { oid: 'abc' } }` },
       storage: REPO,
     })
@@ -31,7 +31,7 @@ test.describe('GUI error messages with actions', () => {
     await dlg.getByLabel('Name').fill('Ada Lovelace')
     await dlg.getByLabel('Email').fill('ada@example.com')
     await dlg.getByRole('button', { name: 'Save and continue' }).click()
-    await expect.poll(async () => (await ipcCalls(page, 'config_set')).map((c) => `${c.args.key}=${c.args.value}`)).toEqual(['author.name=Ada Lovelace', 'author.email=ada@example.com'])
+    await expect.poll(async () => (await ipcCalls(page, 'config_set_global')).map((c) => `${c.args.key}=${c.args.value}`)).toEqual(['author.name=Ada Lovelace', 'author.email=ada@example.com'])
     await expect.poll(async () => (await ipcCalls(page, 'repo_commit')).length).toBe(2)
   })
 

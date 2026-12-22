@@ -6,8 +6,8 @@ const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECEN
 const toggle = (page: Page) => page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Activity/ })
 const run = (page: Page) => page.getByTestId('transfer-progress')
 
-async function boot(page: Page, commands: Record<string, unknown> = {}, scripts: Record<string, unknown[]> = {}) {
-  await mockIpc(page, { commands: healthy({ remote_list: fixture('remotes'), ...commands }), storage: REPO, scripts: scripts as never })
+async function boot(page: Page, commands: Record<string, unknown> = {}, scripts: Record<string, unknown[]> = {}, storage: Record<string, string> = {}) {
+  await mockIpc(page, { commands: healthy({ remote_list: fixture('remotes'), ...commands }), storage: { ...REPO, ...storage }, scripts: scripts as never })
   await page.goto('/#/sync', { waitUntil: 'domcontentloaded' })
   await expect(page.getByRole('heading', { name: 'Sync', level: 2, exact: true })).toBeVisible()
 }
@@ -26,6 +26,58 @@ test.describe('Sync: states', () => {
     await expect(page.locator('[data-remote="origin"]')).toContainText('https://takewhale.studio.example/hero-film')
     await expectNoAxeViolations(page)
   })
+
+  test('no remote: the header says why Get latest and Send are off, keeps them focusable, and fits at 1024x768 (#221)', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 })
+    await boot(page, { remote_list: { remotes: [] } })
+    const share = page.getByRole('group', { name: 'Share work' })
+    // The visible hint itself: the screen-reader sentence also contains these words.
+    await expect(share.locator('.why')).toBeVisible()
+    await expect(share.locator('.why')).toHaveText('Add a remote first')
+    await expect(share.getByRole('button', { name: /^Get latest( \d+)?$/ })).toBeVisible()
+    await expect(share.getByRole('button', { name: /^(Send|Publish branch)( \d+)?$/ })).toBeVisible()
+    for (const b of await share.getByRole('button').all()) {
+      await expect(b).toHaveAttribute('aria-disabled', 'true')
+      await expect(b).not.toHaveAttribute('disabled', /.*/)
+      await expect(b).toBeVisible()
+      await b.focus()
+      await expect(b).toBeFocused()
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    const box = await share.boundingBox()
+    expect(box!.x + box!.width).toBeLessThanOrEqual(1024)
+    // The way out the hint names must not be squeezed under the buttons by the hint.
+    const publish = (await page.getByTestId('server-chip').getByRole('button', { name: 'Publish…' }).boundingBox())!
+    expect(publish.x + publish.width).toBeLessThanOrEqual(box!.x)
+  })
+
+  for (const density of ['comfortable', 'compact']) {
+    test(`the longest header hint fits the header at 1024x768 and never moves the buttons, ${density} (#221)`, async ({ page }) => {
+      await page.setViewportSize({ width: 1024, height: 768 })
+      await boot(page, {}, {}, { 'tw.density': JSON.stringify(density) })
+      const share = page.getByRole('group', { name: 'Share work' })
+      const send = share.getByRole('button', { name: 'Send 3', exact: true })
+      await expect(send).toBeVisible()
+      const why = share.locator('.why')
+      await expect(why).toHaveCount(0)
+      const before = (await send.boundingBox())!
+      await page.getByTestId('sync-more').getByText('More options').click()
+      await page.getByRole('checkbox', { name: 'Delete these branches on the remote', exact: true }).check()
+      await expect(why).toHaveText('Name branches to delete')
+      await expect(why).toBeVisible()
+      await expect(send).toHaveAttribute('aria-disabled', 'true')
+      expect(await send.boundingBox()).toEqual(before)
+      // The reason is read in full: not cut by an ellipsis, inside the header and on screen.
+      expect(await why.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
+      const wb = (await why.boundingBox())!
+      const head = (await page.locator('.hubhead').boundingBox())!
+      expect(wb.x).toBeGreaterThanOrEqual(0)
+      expect(wb.x + wb.width).toBeLessThanOrEqual(1024)
+      expect(wb.y + wb.height).toBeLessThanOrEqual(head.y + head.height)
+      expect(before.x + before.width).toBeLessThanOrEqual(1024)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    })
+  }
 
   test('never-fetched upstream shows -- instead of inventing a count', async ({ page }) => {
     const s = fixture<{ branch: { upstream: object } }>('status_populated')

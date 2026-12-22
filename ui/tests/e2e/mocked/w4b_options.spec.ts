@@ -171,7 +171,7 @@ test.describe('Stash: options', () => {
     await page.getByRole('button', { name: 'Options for stash 0' }).click()
     const dlg = page.getByRole('dialog', { name: 'Stash 0' })
     await expect(dlg.getByTestId('stash-detail')).toContainText('WIP lighting')
-    await dlg.getByRole('checkbox', { name: /Also restore what was staged/ }).click()
+    await dlg.getByRole('checkbox', { name: /Also restore what was included for saving/ }).click()
     await expectNoAxeViolations(page)
     await dlg.getByRole('button', { name: 'Apply', exact: true }).click()
     await polled(page, 'stash_apply').toBe(1)

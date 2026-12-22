@@ -86,6 +86,13 @@ watch(current, showActive)
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
+/* At the smallest window the section tabs need the room more than the gaps do. */
+@media (max-width: 1100px) {
+  .hubhead {
+    gap: var(--space-3);
+    padding: 0 var(--space-4);
+  }
+}
 h1 {
   flex: none;
   margin: 0;
