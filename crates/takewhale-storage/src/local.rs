@@ -1830,7 +1830,9 @@ mod tests {
 #[cfg(test)]
 mod modified_at_tests {
     use crate::{LocalBackend, StorageBackend};
+    use std::path::Path;
     use std::time::{Duration, SystemTime};
+    use tempfile::TempDir;
 
     #[tokio::test]
     async fn reports_a_plausible_mtime_for_an_existing_object() {
@@ -1925,12 +1927,16 @@ mod modified_at_tests {
         let foreign = dir.path().join("lost+found");
         std::fs::create_dir(&foreign).unwrap();
         set_listable(&foreign, false);
-        let denied = std::fs::read_dir(&foreign).is_err();
+        if std::fs::read_dir(&foreign).is_ok() {
+            // Root, or a file system without permissions: nothing to prove.
+            set_listable(&foreign, true);
+            eprintln!("skipped: this user can list a folder it may not read");
+            return;
+        }
         let under = backend.list_objects("repoA/").await;
         let all = backend.list_objects("").await;
         set_listable(&foreign, true);
 
-        assert!(denied, "fixture: the folder is still listable");
         assert_eq!(under.unwrap(), ["repoA/chunks/abcdef"]);
         assert!(all.is_err(), "the whole store includes that folder");
     }
