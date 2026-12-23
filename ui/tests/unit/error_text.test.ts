@@ -163,3 +163,11 @@ describe('ErrorState actions follow the code and the raw text', () => {
     expect(v.details).toContain('wip.psd')
   })
 })
+
+describe('a download into a folder that has the file', () => {
+  it('says so and offers no Retry, which would hit the same file', () => {
+    const v = plainError('file_exists', 'Error: refusing to overwrite x.psd; pass --force to replace it')
+    expect(v.text).toBe('A file with this name is already in that folder. Choose another folder.')
+    expect(v.retry).toBe(false)
+  })
+})

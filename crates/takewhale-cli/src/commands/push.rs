@@ -343,11 +343,18 @@ impl PushCmd {
         if let Some(key) =
             crate::encryption::verify_remote_key_compatible(&repo_root, &client).await?
         {
-            client.put_encryption_key(&key).await?;
+            if !self.dry_run {
+                client.put_encryption_key(&key).await?;
+            }
             if !self.quiet() {
                 println!(
-                    "{} Escrowed this repository's encryption key with {}",
+                    "{} {} this repository's encryption key with {}",
                     style("🔑").cyan(),
+                    if self.dry_run {
+                        "Would escrow"
+                    } else {
+                        "Escrowed"
+                    },
                     style(remote).yellow()
                 );
             }
@@ -367,7 +374,7 @@ impl PushCmd {
                 anyhow::bail!("push --delete requires at least one branch name");
             }
 
-            if !self.quiet() {
+            if !self.quiet() && !self.dry_run {
                 println!(
                     "{} Deleting remote branch(es): {}",
                     style("🗑️").red().bold(),
@@ -454,8 +461,28 @@ impl PushCmd {
                 if output::machine_mode() {
                     return output::emit_ok(&PushReport {
                         remote: remote.to_string(),
-                        result: "deleted".to_string(),
+                        result: if self.dry_run { "dry_run" } else { "deleted" }.to_string(),
                         ref_updates: Vec::new(),
+                        skipped_up_to_date: 0,
+                        bytes_uploaded: 0,
+                        objects_sent: 0,
+                    });
+                }
+                return Ok(());
+            }
+
+            if self.dry_run {
+                if !self.quiet() {
+                    for update in &updates {
+                        println!("  Would delete remote ref '{}'", update.name);
+                    }
+                    println!("{} Dry run complete (no changes made)", style("ℹ").blue());
+                }
+                if output::machine_mode() {
+                    return output::emit_ok(&PushReport {
+                        remote: remote.to_string(),
+                        result: "dry_run".to_string(),
+                        ref_updates: updates.iter().map(update_report).collect(),
                         skipped_up_to_date: 0,
                         bytes_uploaded: 0,
                         objects_sent: 0,
@@ -489,22 +516,26 @@ impl PushCmd {
                         );
                     }
 
-                    // Clean up local remote-tracking ref
-                    let tracking_ref = result
-                        .ref_name
-                        .replace("refs/heads/", &format!("refs/remotes/{}/", remote));
-                    if refdb.read(&tracking_ref).await.is_ok() {
-                        match refdb.delete(&tracking_ref).await {
-                            Err(e) => {
-                                tracing::warn!(
-                                    "Failed to delete local tracking ref {}: {}",
-                                    tracking_ref,
-                                    e
-                                );
-                            }
-                            _ => {
-                                if self.verbose() {
-                                    println!("  Cleaned up local tracking ref: {}", tracking_ref);
+                    // Clean up the remote-tracking ref. Only a branch has
+                    // one: any other name is this repository's own ref.
+                    if let Some(branch) = result.ref_name.strip_prefix("refs/heads/") {
+                        let tracking_ref = format!("refs/remotes/{remote}/{branch}");
+                        if refdb.read(&tracking_ref).await.is_ok() {
+                            match refdb.delete(&tracking_ref).await {
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "Failed to delete local tracking ref {}: {}",
+                                        tracking_ref,
+                                        e
+                                    );
+                                }
+                                _ => {
+                                    if self.verbose() {
+                                        println!(
+                                            "  Cleaned up local tracking ref: {}",
+                                            tracking_ref
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -781,9 +812,18 @@ impl PushCmd {
         // are already up to date - that's exactly the poisoned-remote scenario
         // (BUG-RM-3), since ordinary push dedup never re-checks content once the
         // server claims to already have a chunk. What could not be repaired
-        // fails the command, after everything else is done.
+        // fails the command, after everything else is done. A dry run only
+        // says what it would do: no server delete, no upload.
         let mut unrepaired = None;
-        if self.repair {
+        if self.repair && self.dry_run {
+            if !self.quiet() {
+                println!(
+                    "{} Would verify the remote's chunks for {} ref(s) and re-upload damaged ones",
+                    style("ℹ").blue(),
+                    repair_commit_oids.len()
+                );
+            }
+        } else if self.repair {
             if !self.quiet() {
                 println!("{} Verifying remote chunk integrity...", style("🔧").cyan());
             }

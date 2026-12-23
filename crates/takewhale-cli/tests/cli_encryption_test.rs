@@ -50,6 +50,57 @@ fn init_repo(dir: &Path) {
         .success();
 }
 
+/// Give a fresh repository the storage layout a clone has: no `[storage]`
+/// override, so objects live under `.takewhale/<namespace>/`.
+fn use_clone_layout(repo: &Path) {
+    let path = repo.join(".takewhale").join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let changed = config.replace("\".takewhale/objects\"", "\"./data\"");
+    assert_ne!(config, changed, "init no longer writes this base_path");
+    fs::write(&path, changed).unwrap();
+}
+
+#[test]
+fn key_init_refuses_on_a_clone_layout_that_has_objects() {
+    let dir = TempDir::new().unwrap();
+    let keyfile = write_keyfile(dir.path(), 0x11);
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    use_clone_layout(&repo);
+
+    fs::write(repo.join("old.txt"), "written in the clear ".repeat(50)).unwrap();
+    takewhale(None)
+        .args(["add", "old.txt"])
+        .current_dir(&repo)
+        .assert()
+        .success();
+
+    takewhale(Some(&keyfile))
+        .args(["key", "init"])
+        .current_dir(&repo)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already contains objects"));
+}
+
+/// Guard: the layout marker alone does not make a repository non-empty.
+#[test]
+fn key_init_succeeds_on_an_empty_clone_layout() {
+    let dir = TempDir::new().unwrap();
+    let keyfile = write_keyfile(dir.path(), 0x11);
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    use_clone_layout(&repo);
+
+    takewhale(Some(&keyfile))
+        .args(["key", "init"])
+        .current_dir(&repo)
+        .assert()
+        .success();
+}
+
 /// Every regular file under `.takewhale/objects`, so a test can look at what
 /// was actually written rather than trusting the command's own report.
 fn object_files(repo: &Path) -> Vec<PathBuf> {
