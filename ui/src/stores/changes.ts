@@ -121,7 +121,6 @@ export const useChangesStore = defineStore('changes', () => {
     () => {
       error.value = null
       preview.value = null
-      marked.value = null
     },
   )
 
@@ -207,24 +206,8 @@ export const useChangesStore = defineStore('changes', () => {
 
   const adding = computed(() => ops.running.find((o) => o.kind === 'add'))
 
-  /** An undecided text file picked on its own that still has, or may have, clash markers: ask first. */
-  const marked = shallowRef<{ path: string; include: () => unknown } | null>(null)
-
-  /** Whether `path` may still hold clash markers: the working file against HEAD, as Compare reads it. */
-  async function mayBeMarked(root: string, path: string): Promise<boolean> {
-    try {
-      const file = (await api.diffFile(root, null, null, false, path))?.files.find((f) => f.path === path)
-      // No difference from HEAD: nothing was written into it. Media is never written into.
-      if (!file || file.binary || file.text?.kind === 'binary') return false
-      if (!file.text || file.text.kind !== 'text' || file.text.truncated) return true
-      return file.text.hunks.some((h) => h.lines.some((l) => l.kind === '+' && /^(<{7}|>{7})( |$)/.test(l.text)))
-    } catch {
-      return true
-    }
-  }
-
   /** `opts`: the add choices; a Retry passes those of the first start. */
-  async function stagePaths(paths: string[], label: string, opts = { ...addOpts }, checked = false) {
+  async function stagePaths(paths: string[], label: string, opts = { ...addOpts }) {
     if (!repo.path || busy.value || !paths.length) return
     const root = repo.path
     // Only a file picked on its own is decided: a folder or a bulk action leaves it, and says so.
@@ -239,11 +222,6 @@ export const useChangesStore = defineStore('changes', () => {
     const title = left ? 'Including files' : label
     if (!send.length) return void useToast().push({ kind: 'info', title: 'Nothing was included', description: left ? waiting : 'There is nothing new to include.' })
     busy.value = 'add'
-    if (single && !checked && !opts.dryRun && (await mayBeMarked(root, send[0]!))) {
-      busy.value = null
-      if (stillOpen(root)) marked.value = { path: send[0]!, include: () => stagePaths(paths, label, opts, true) }
-      return
-    }
     error.value = null
     preview.value = null
     let dry = 0
@@ -466,7 +444,6 @@ export const useChangesStore = defineStore('changes', () => {
 
   return {
     stopped,
-    marked,
     mode,
     addOpts,
     preview,

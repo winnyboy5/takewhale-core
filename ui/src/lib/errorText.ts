@@ -68,6 +68,7 @@ const TABLE: Record<string, Entry> = {
   running: { text: 'This server is running. Stop it first, then try again.', retry: false },
   not_found: { text: 'That server is not in the list any more. Close this and look again.', retry: false },
   list_unreadable: { text: 'The list of local servers could not be read. Restart the app; if it keeps happening, send the details to support.', retry: true },
+  conflict_markers: { text: 'Some files still have marked places where the two versions clash (lines starting with <<<<<<<). Details names them. Repair those places, then include the files again.', retry: false },
   file_exists: { text: 'A file with this name is already in that folder. Choose another folder.', retry: false },
   cancelled: { text: 'Stopped.', retry: false },
   error: { text: GENERIC, retry: true, own: true },

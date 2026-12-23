@@ -9,7 +9,6 @@ vi.mock('@/api', async (orig) => ({ ...(await orig<typeof import('@/api')>()), a
 import TagsStashView from '@/views/TagsStashView.vue'
 import AdvancedView from '@/views/AdvancedView.vue'
 import UndoDialogs from '@/views/history/UndoDialogs.vue'
-import SaveDock from '@/views/changes/SaveDock.vue'
 import OpRow from '@/shell/OpRow.vue'
 import { useOpsStore } from '@/stores/ops'
 import { useToast } from '@/components/useToast'
@@ -597,21 +596,19 @@ describe('a stopped undo', () => {
     stopped()
     await useChangesStore().toggleInclude('art/bin.psd')
     expect(added()).toEqual([['art/bin.psd']])
-    expect(useChangesStore().marked).toBeNull()
+    expect(useChangesStore().error).toBeNull()
   })
 
-  it.each([
-    ['holds markers', () => lines('<<<<<<< ours')],
-    ['is too long to read', () => ({ text: { kind: 'too_large', truncated: false, hunks: [] } })],
-  ])('a text file that %s is asked about first', async (_name, file) => {
+  // The engine refuses a file that still holds markers (code conflict_markers); the app no longer
+  // guesses first, so a question it asked could never be answered with "include anyway".
+  it('a text file that holds markers goes to the engine, and its refusal is shown', async () => {
     stopped()
-    api.diffFile = vi.fn().mockResolvedValue(diff('art/notes.txt', file()))
+    api.diffFile = vi.fn().mockResolvedValue(diff('art/notes.txt', lines('<<<<<<< ours')))
+    api.add = vi.fn().mockRejectedValue({ code: 'conflict_markers', message: 'art/notes.txt still holds conflict markers' })
     const c = useChangesStore()
     await c.toggleInclude('art/notes.txt')
-    expect(added()).toEqual([])
-    expect(c.marked?.path).toBe('art/notes.txt')
-    await c.marked!.include()
     expect(added()).toEqual([['art/notes.txt']])
+    expect(c.error?.code).toBe('conflict_markers')
   })
 
   it.each([
@@ -622,19 +619,6 @@ describe('a stopped undo', () => {
     api.diffFile = vi.fn().mockResolvedValue(answer())
     await useChangesStore().toggleInclude('art/notes.txt')
     expect(added()).toEqual([['art/notes.txt']])
-  })
-
-  it('the question has an answer that includes the file', async () => {
-    stopped()
-    const w = mount(SaveDock, { attachTo: document.body })
-    await useChangesStore().toggleInclude('art/notes.txt')
-    await flushPromises()
-    const dialog = document.querySelector('[role="alertdialog"]')!
-    expect(dialog.textContent).toContain('art/notes.txt')
-    ;[...dialog.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Include anyway')!.click()
-    await flushPromises()
-    expect(added()).toEqual([['art/notes.txt']])
-    w.unmount()
   })
 
   it.each([

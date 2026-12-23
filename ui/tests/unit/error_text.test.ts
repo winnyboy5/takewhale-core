@@ -171,3 +171,11 @@ describe('a download into a folder that has the file', () => {
     expect(v.retry).toBe(false)
   })
 })
+
+describe('a file that still holds clash markers', () => {
+  it('says what to repair, in plain words, with no Retry', () => {
+    const v = plainError('conflict_markers', '1 file(s) still hold conflict markers and were not staged: a.txt')
+    expect(v.text).toBe('Some files still have marked places where the two versions clash (lines starting with <<<<<<<). Details names them. Repair those places, then include the files again.')
+    expect(v.retry).toBe(false)
+  })
+})
