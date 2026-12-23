@@ -8,7 +8,7 @@ pub async fn get_refs(
     Path(repo): Path<String>,
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
-) -> Result<Json<RefsResponse>, StatusCode> {
+) -> axum::response::Result<Json<RefsResponse>> {
     tracing::info!("GET /{}/info/refs", repo);
 
     // Validate repository name to prevent path traversal
@@ -29,7 +29,7 @@ pub async fn get_refs(
     let repo_path = state.repos_dir.join(&repo);
     if !repo_path.exists() {
         tracing::warn!("Repository not found: {}", repo);
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into());
     }
 
     // Initialize storage and refdb
@@ -40,8 +40,15 @@ pub async fn get_refs(
     let refs_dir = repo_path.join(".takewhale/refs");
     let mut ref_infos = Vec::new();
 
+    // A missing ref is left out; a broken one fails the request, so that it is
+    // never reported to a client as "no such branch". The body names it.
+    let broken = |e: anyhow::Error| {
+        tracing::error!("GET /{}/info/refs: {:#}", repo, e);
+        axum::response::ErrorResponse::from((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    };
+
     // Read HEAD
-    if let Ok(head) = refdb.read("HEAD").await {
+    if let Some(head) = refdb.read_if_exists("HEAD").await.map_err(broken)? {
         ref_infos.push(RefInfo {
             name: "HEAD".to_string(),
             oid: head.oid.map(|o| o.to_hex()).unwrap_or_default(),
@@ -55,32 +62,47 @@ pub async fn get_refs(
         let mut dirs_to_visit = vec![refs_dir.clone()];
 
         while let Some(current_dir) = dirs_to_visit.pop() {
-            if let Ok(entries) = std::fs::read_dir(&current_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        // Add subdirectory to visit (for nested refs like feature/branch or remotes/origin/main)
-                        dirs_to_visit.push(path);
-                    } else if path.is_file() {
-                        // Skip .meta sidecar files (annotated tag metadata)
-                        if path.extension().and_then(|e| e.to_str()) == Some("meta") {
-                            continue;
-                        }
-                        // Construct ref name relative to refs_dir
-                        // e.g., refs/heads/main, refs/heads/feature/branch, refs/remotes/origin/main
-                        if let Ok(relative_path) = path.strip_prefix(&refs_dir) {
-                            let ref_name = format!(
-                                "refs/{}",
-                                relative_path.to_string_lossy().replace('\\', "/")
-                            );
+            // A folder that cannot be listed is not "no branches".
+            let unlisted = |e: std::io::Error| {
+                let name = current_dir
+                    .strip_prefix(&refs_dir)
+                    .unwrap_or(&current_dir)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                broken(anyhow::anyhow!("cannot list refs/{name}: {e}"))
+            };
+            for entry in std::fs::read_dir(&current_dir).map_err(unlisted)? {
+                let path = entry.map_err(unlisted)?.path();
+                if path.is_dir() {
+                    // Add subdirectory to visit (for nested refs like feature/branch or remotes/origin/main)
+                    dirs_to_visit.push(path);
+                } else if path.is_file() {
+                    // Skip .meta sidecar files (annotated tag metadata), the
+                    // temp file of a ref write in progress, and the files a
+                    // file manager leaves in a folder it showed.
+                    if matches!(
+                        path.extension().and_then(|e| e.to_str()),
+                        Some("meta" | "mgtmp")
+                    ) || matches!(
+                        path.file_name().and_then(|n| n.to_str()),
+                        Some(".DS_Store" | "desktop.ini" | "Thumbs.db")
+                    ) {
+                        continue;
+                    }
+                    // Construct ref name relative to refs_dir
+                    // e.g., refs/heads/main, refs/heads/feature/branch, refs/remotes/origin/main
+                    if let Ok(relative_path) = path.strip_prefix(&refs_dir) {
+                        let ref_name = format!(
+                            "refs/{}",
+                            relative_path.to_string_lossy().replace('\\', "/")
+                        );
 
-                            if let Ok(r) = refdb.read(&ref_name).await {
-                                ref_infos.push(RefInfo {
-                                    name: ref_name,
-                                    oid: r.oid.map(|o| o.to_hex()).unwrap_or_default(),
-                                    target: r.target,
-                                });
-                            }
+                        if let Some(r) = refdb.read_if_exists(&ref_name).await.map_err(broken)? {
+                            ref_infos.push(RefInfo {
+                                name: ref_name,
+                                oid: r.oid.map(|o| o.to_hex()).unwrap_or_default(),
+                                target: r.target,
+                            });
                         }
                     }
                 }
@@ -502,14 +524,14 @@ async fn download_pack_inner(
         stop_at.len()
     );
 
-    // Chunked blobs are transferred separately (`X-Chunked-Objects`); the
+    // Chunked blobs are transferred separately (listed ahead of the pack); the
     // rest go in the pack. The walk already probed every object (one backend
     // HEAD each on cloud storage), so this only buckets its answers.
     //
     // With the `large` filter (#154), a chunked blob or a sized difference
     // that the client did not name as a want is left out of both. The walk
     // never collects anything in `stop_at`, so no have-pruning is needed here.
-    let mut chunked_objects: Vec<String> = Vec::new();
+    let mut chunked_objects: Vec<Oid> = Vec::new();
     let mut non_chunked_objects: Vec<Oid> = Vec::new();
     let mut filtered_out = 0usize;
     for oid in &objects_to_pack {
@@ -524,7 +546,7 @@ async fn download_pack_inner(
         }
         if chunked {
             tracing::debug!(oid = %oid, "Chunked blob — separate transfer");
-            chunked_objects.push(oid.to_hex());
+            chunked_objects.push(*oid);
         } else {
             non_chunked_objects.push(*oid);
         }
@@ -556,10 +578,21 @@ async fn download_pack_inner(
         "Starting streaming pack generation"
     );
 
+    // The body starts with the ids of the chunked blobs: a version byte (1), a
+    // u32 little-endian count, then the raw 32-byte ids. A header cannot hold
+    // them: HTTP limits its size. The pack follows.
+    let mut prefix = vec![1u8];
+    prefix.extend_from_slice(&(chunked_objects.len() as u32).to_le_bytes());
+    for oid in &chunked_objects {
+        prefix.extend_from_slice(oid.as_bytes());
+    }
+
     // Spawn background task to write pack to channel
     tokio::spawn(async move {
         let temp_dir = std::env::temp_dir();
         let result: Result<(), anyhow::Error> = async {
+            let mut writer = writer;
+            tokio::io::AsyncWriteExt::write_all(&mut writer, &prefix).await?;
             let mut pack_writer = StreamingPackWriter::new(writer, object_count, &temp_dir)
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to create streaming pack writer: {}", e))?;
@@ -593,19 +626,9 @@ async fn download_pack_inner(
     let body = axum::body::Body::from_stream(stream);
 
     // Build response (chunked transfer encoding, no Content-Length)
-    let mut response_builder = Response::builder()
+    Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/octet-stream");
-
-    if !chunked_objects.is_empty() {
-        response_builder = response_builder.header("X-Chunked-Objects", chunked_objects.join(","));
-        tracing::info!(
-            "Including {} chunked objects in header for separate transfer",
-            chunked_objects.len()
-        );
-    }
-
-    response_builder
+        .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(body)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
@@ -679,6 +702,15 @@ fn ref_update_lock(repo_path: &std::path::Path) -> Arc<tokio::sync::Mutex<()>> {
     Arc::clone(map.entry(key).or_default())
 }
 
+/// Do two ref names mean the same file? Windows and macOS ignore case.
+fn same_ref_file(a: &str, b: &str) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        a.to_lowercase() == b.to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 /// True when the client's expected old value forbids this update.
 /// Lease: the ref must be exactly where the client last saw it (including
 /// absent). Force: no check. Otherwise: only when both sides exist and differ.
@@ -705,13 +737,29 @@ async fn validate_ref_update(
     update: &takewhale_protocol::RefUpdate,
     pusher: Option<&str>,
 ) -> Result<Option<String>, StatusCode> {
-    let current = refdb.read(&update.name).await.ok().and_then(|r| r.oid);
+    if let Err(e) = takewhale_versioning::check_ref_name(&update.name) {
+        return Ok(Some(e.to_string()));
+    }
+    // Only a missing ref counts as "no current value": taking a broken one for
+    // new would skip the old-id and fast-forward checks.
+    let existing = match refdb.read_if_exists(&update.name).await {
+        Ok(existing) => existing,
+        Err(e) => {
+            tracing::error!("Push to '{}' refused: {:#}", repo, e);
+            return Ok(Some(e.to_string()));
+        }
+    };
+    let exists = existing.is_some();
+    let current = existing.and_then(|r| r.oid);
     let current_hex = current.map(|o| o.to_hex());
 
     if update.delete {
         // HEAD protection: prevent deleting the currently active branch
         if let Ok(head) = refdb.read("HEAD").await
-            && head.target.as_deref() == Some(&update.name)
+            && head
+                .target
+                .as_deref()
+                .is_some_and(|current| same_ref_file(current, &update.name))
         {
             return Ok(Some(format!(
                 "refusing to delete the current branch: '{}'",
@@ -721,7 +769,7 @@ async fn validate_ref_update(
         if old_oid_mismatch(req, update.old_oid.as_deref(), current_hex.as_deref()) {
             return Ok(Some("ref changed since last fetch".to_string()));
         }
-        if refdb.read(&update.name).await.is_err() {
+        if !exists {
             return Ok(Some(format!("ref '{}' does not exist", update.name)));
         }
         return Ok(None);

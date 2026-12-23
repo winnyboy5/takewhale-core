@@ -130,7 +130,7 @@ pub use pack::{
 };
 pub use reachability::{chain_steps, next_newer_versions, walk_reachable};
 pub use reflog::{Reflog, ReflogEntry};
-pub use refs::{Ref, RefDatabase, RefType, normalize_ref_name};
+pub use refs::{Ref, RefDatabase, RefType, check_ref_name, normalize_ref_name};
 pub use revision::{RevRange, resolve_revision, split_range};
 pub use similarity::{ObjectMetadata, SimilarityDetector, SimilarityScore};
 pub use sparse::{SparseFilter, SparseMode};

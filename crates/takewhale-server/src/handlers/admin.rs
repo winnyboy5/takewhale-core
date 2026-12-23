@@ -21,6 +21,7 @@
 
 use super::*;
 use serde::{Deserialize, Serialize};
+use takewhale_security::auth::middleware::AuthMethod;
 use takewhale_security::auth::{
     ApiKey, User, user::Role, validate_password_strength, validate_registration_input,
 };
@@ -197,6 +198,14 @@ pub async fn upsert_grant(
         &state.grants,
         "",
     )?;
+    let right = match req.level {
+        GrantLevel::Read => "repo:read",
+        GrantLevel::Write => "repo:write",
+        GrantLevel::Admin => "repo:admin",
+    };
+    if !may_hand_out(auth_user.as_deref(), right) {
+        return Err(StatusCode::FORBIDDEN);
+    }
     // AU-6: refuse grants that reference something which does not exist.
     //
     // Both were previously accepted. A mistyped user id recorded a grant for
@@ -216,6 +225,7 @@ pub async fn upsert_grant(
         tracing::warn!(repo = %req.repo, "grant refused: invalid repository name: {}", e);
         StatusCode::BAD_REQUEST
     })?;
+    crate::security::refuse_other_spelling(&state.repos_dir, &req.repo).await?;
     let repo_path = state.repos_dir.join(&req.repo);
     if !repo_path.is_dir() {
         tracing::warn!(repo = %req.repo, "grant refused: no such repository");
@@ -277,6 +287,46 @@ pub async fn list_keys(
     Ok(Json(keys.into_iter().map(AdminKeyInfo::from).collect()))
 }
 
+/// An API key hands out only rights it holds itself. Sign-ins are not limited
+/// here, and there is no caller when auth is off.
+fn may_hand_out(caller: Option<&AuthUser>, right: &str) -> bool {
+    caller.is_none_or(|c| !matches!(c.auth_method, AuthMethod::ApiKey) || c.has_permission(right))
+}
+
+/// Refuse a role that carries a right the calling key lacks.
+fn check_role(caller: Option<&AuthUser>, role: Role) -> Result<(), StatusCode> {
+    let rights: &[&str] = match role {
+        Role::Read => &["repo:read"],
+        Role::Write => &["repo:read", "repo:write"],
+        Role::Admin => &["repo:read", "repo:write", "repo:admin", "user:manage"],
+    };
+    if rights.iter().all(|r| may_hand_out(caller, r)) {
+        Ok(())
+    } else {
+        Err(StatusCode::FORBIDDEN)
+    }
+}
+
+/// An API key with fewer rights than its owner may not change how the account
+/// signs in: passwords and keys.
+async fn refuse_narrow_key(state: &AppState, caller: &AuthUser) -> Result<(), StatusCode> {
+    if !matches!(caller.auth_method, AuthMethod::ApiKey) {
+        return Ok(());
+    }
+    let owner = state
+        .auth_service()
+        .ok_or(StatusCode::NOT_FOUND)?
+        .credentials_store
+        .get_user(&caller.user_id)
+        .await
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    if owner.permissions().iter().all(|p| caller.has_permission(p)) {
+        Ok(())
+    } else {
+        Err(StatusCode::FORBIDDEN)
+    }
+}
+
 /// DELETE /auth/keys/{id} — revoke an API key. An admin (`user:manage`) may
 /// revoke any key; any other authenticated user may only revoke a key they
 /// own themselves.
@@ -287,6 +337,7 @@ pub async fn revoke_key(
 ) -> Result<StatusCode, StatusCode> {
     let caller = auth_user.as_deref().ok_or(StatusCode::UNAUTHORIZED)?;
     let auth_layer = state.auth().ok_or(StatusCode::NOT_FOUND)?;
+    refuse_narrow_key(&state, caller).await?;
 
     let is_admin = caller.permissions.contains(&"user:manage".to_string());
     if !is_admin {
@@ -337,6 +388,7 @@ pub struct CreateKeyResponse {
 /// the key owner's own role permissions, so a non-admin caller cannot mint a
 /// key with broader access than their own account has, and an admin cannot
 /// mint a key for someone else that exceeds that other user's role either.
+/// A caller using an API key can pass on only that key's own rights.
 pub async fn create_key(
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
@@ -370,6 +422,7 @@ pub async fn create_key(
     let granted: Vec<String> = requested
         .into_iter()
         .filter(|p| owner_permissions.contains(p))
+        .filter(|p| may_hand_out(Some(caller), p))
         .collect();
 
     let auth_layer = state.auth().ok_or(StatusCode::NOT_FOUND)?;
@@ -455,6 +508,7 @@ pub async fn set_role(
         &state.grants,
         "",
     )?;
+    check_role(auth_user.as_deref(), req.role)?;
     let auth_service = state.auth_service().ok_or(StatusCode::NOT_FOUND)?;
 
     let target = auth_service
@@ -571,6 +625,7 @@ pub async fn change_password(
 ) -> Result<Json<ChangePasswordResponse>, ApiError> {
     let caller = auth_user.as_deref().ok_or(StatusCode::UNAUTHORIZED)?;
     let auth_service = state.auth_service().ok_or(StatusCode::NOT_FOUND)?;
+    refuse_narrow_key(&state, caller).await?;
 
     validate_password_strength(&req.new_password)
         .map_err(|m| ApiError::bad_request("password_invalid", m))?;
@@ -615,6 +670,9 @@ pub async fn reset_password(
         &state.grants,
         "",
     )?;
+    if let Some(caller) = auth_user.as_deref() {
+        refuse_narrow_key(&state, caller).await?;
+    }
     validate_password_strength(&req.new_password)
         .map_err(|m| ApiError::bad_request("password_invalid", m))?;
 
@@ -650,6 +708,7 @@ pub async fn create_user(
         &state.grants,
         "",
     )?;
+    check_role(auth_user.as_deref(), req.role)?;
     validate_registration_input(&req.username, &req.email, &req.password)
         .map_err(|m| ApiError::bad_request("registration_invalid", m))?;
 
@@ -708,7 +767,8 @@ pub async fn whoami(
         .into_iter()
         .map(|(repo, level)| GrantInfo { repo, level })
         .collect();
-    let permissions = user.permissions();
+    // What this caller can do, which for an API key is less than its owner.
+    let permissions = caller.permissions.clone();
 
     Ok(Json(WhoAmIResponse {
         id: user.id,

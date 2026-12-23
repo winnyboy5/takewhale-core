@@ -35,6 +35,38 @@ const CHUNK_GET_MAX_RETRIES: u32 = 3;
 /// `TAKEWHALE_PULL_DEADLINE_SECS` that still bounds the download as a whole.
 const CHUNK_GET_SEND_MAX_RETRIES: u32 = 8;
 
+/// Most ids [`read_chunked_prefix`] accepts.
+const MAX_CHUNKED_OBJECTS: u32 = 10_000_000;
+
+/// Read the list of chunked objects that starts a `GET /objects/pack` body: a
+/// version byte (1), a u32 little-endian count, then the raw 32-byte ids. The
+/// ids are read one at a time, so the count never sizes an allocation.
+async fn read_chunked_prefix<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> Result<Vec<Oid>> {
+    use tokio::io::AsyncReadExt;
+
+    const CUT_SHORT: &str = "the pack response ended inside its list of large files";
+    let version = reader.read_u8().await.context(CUT_SHORT)?;
+    if version != 1 {
+        anyhow::bail!(
+            "the server and client versions differ: unknown pack response version {version}; \
+             update both to the same release"
+        );
+    }
+    let count = reader.read_u32_le().await.context(CUT_SHORT)?;
+    // Far more than any project has; without a limit a bad server could keep
+    // the list growing.
+    if count > MAX_CHUNKED_OBJECTS {
+        anyhow::bail!("the server lists {count} large files, more than {MAX_CHUNKED_OBJECTS}");
+    }
+    let mut oids = Vec::new();
+    for _ in 0..count {
+        let mut id = [0u8; 32];
+        reader.read_exact(&mut id).await.context(CUT_SHORT)?;
+        oids.push(Oid::from_bytes(id));
+    }
+    Ok(oids)
+}
+
 /// Upper bound on the exponential floor, so a larger budget cannot turn into an
 /// unbounded wait. A no-op for the 5xx arm, whose budget of 3 tops out at
 /// 2000ms and never reaches this.
@@ -463,16 +495,9 @@ impl ProtocolClient {
         // insert sweeps it, admin delete_repo answers 409 repo_busy (server state.rs mentions_repo has no expiry check).
         let response = self.request_pack(&want_url, &want_req).await?;
 
-        let chunked_oids: Vec<Oid> = response
-            .headers()
-            .get("X-Chunked-Objects")
-            .and_then(|h| h.to_str().ok())
-            .map(|s| {
-                s.split(',')
-                    .filter_map(|oid_str| Oid::from_hex(oid_str.trim()).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let body = response.bytes().await.context("Failed to read pack data")?;
+        let mut pack = &body[..];
+        let chunked_oids = read_chunked_prefix(&mut pack).await?;
 
         if !chunked_oids.is_empty() {
             tracing::info!(
@@ -482,9 +507,7 @@ impl ProtocolClient {
             );
         }
 
-        let pack_data = response.bytes().await.context("Failed to read pack data")?;
-
-        Ok((pack_data.to_vec(), chunked_oids))
+        Ok((pack.to_vec(), chunked_oids))
     }
 
     /// POST the want, then GET its pack: the response, ready to read.
@@ -724,16 +747,15 @@ impl ProtocolClient {
         // insert sweeps it, admin delete_repo answers 409 repo_busy (server state.rs mentions_repo has no expiry check).
         let response = self.request_pack(&want_url, &want_req).await?;
 
-        let chunked_oids: Vec<Oid> = response
-            .headers()
-            .get("X-Chunked-Objects")
-            .and_then(|h| h.to_str().ok())
-            .map(|s| {
-                s.split(',')
-                    .filter_map(|oid_str| Oid::from_hex(oid_str.trim()).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Stream response body and write objects via ODB (ensures proper compression)
+        use futures::stream::TryStreamExt;
+        use tokio_util::io::StreamReader;
+
+        let stream = response.bytes_stream().map_err(std::io::Error::other);
+
+        let mut stream_reader = StreamReader::new(stream);
+
+        let chunked_oids = read_chunked_prefix(&mut stream_reader).await?;
 
         if !chunked_oids.is_empty() {
             tracing::info!(
@@ -742,14 +764,6 @@ impl ProtocolClient {
                 chunked_oids.len()
             );
         }
-
-        // Stream response body and write objects via ODB (ensures proper compression)
-        use futures::stream::TryStreamExt;
-        use tokio_util::io::StreamReader;
-
-        let stream = response.bytes_stream().map_err(std::io::Error::other);
-
-        let stream_reader = StreamReader::new(stream);
 
         let mut reader = takewhale_versioning::StreamingPackReader::new(stream_reader)
             .await
@@ -2368,5 +2382,43 @@ mod busy_pack_tests {
             .expect("the pack arrives once the server is free");
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         assert_eq!(seen.lock().unwrap().len(), 4, "one want, three GETs");
+    }
+}
+
+#[cfg(test)]
+mod chunked_prefix_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reads_ten_thousand_ids_and_leaves_the_pack() {
+        let ids: Vec<Oid> = (0..10_000u32)
+            .map(|i| Oid::hash(&i.to_le_bytes()))
+            .collect();
+        let mut body = vec![1u8];
+        body.extend_from_slice(&10_000u32.to_le_bytes());
+        for id in &ids {
+            body.extend_from_slice(id.as_bytes());
+        }
+        body.extend_from_slice(b"pack");
+        let mut rest = &body[..];
+        assert_eq!(read_chunked_prefix(&mut rest).await.unwrap(), ids);
+        assert_eq!(rest, b"pack");
+    }
+
+    #[tokio::test]
+    async fn wrong_version_and_short_list_are_errors() {
+        let err = read_chunked_prefix(&mut &b"PACK"[..]).await.unwrap_err();
+        assert!(err.to_string().contains("versions differ"), "{err}");
+        // A count above what follows fails at the end of the body.
+        assert!(
+            read_chunked_prefix(&mut &[1u8, 2, 0, 0, 0, 0][..])
+                .await
+                .is_err()
+        );
+        // A count above the limit is refused before any id is read.
+        let mut body = vec![1u8];
+        body.extend_from_slice(&10_000_001u32.to_le_bytes());
+        let err = read_chunked_prefix(&mut &body[..]).await.unwrap_err();
+        assert!(err.to_string().contains("10000001 large files"), "{err}");
     }
 }

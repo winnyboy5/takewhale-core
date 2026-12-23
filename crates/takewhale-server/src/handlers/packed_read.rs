@@ -143,6 +143,10 @@ impl ChunkSource for CloudPackChunkSource {
             );
         }
 
+        if super::sealed_without_key(&self.compressor, &compressed) {
+            anyhow::bail!("could not check chunk {id_hex}: it is sealed and no key is here");
+        }
+
         let compressor = Arc::clone(&self.compressor);
         // #114: bytes that decode past the chunk cap cannot be this chunk.
         let joined = tokio::task::spawn_blocking(move || {

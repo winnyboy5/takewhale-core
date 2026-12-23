@@ -566,6 +566,12 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
         // below so they still get the same auth/rate-limit/security stack.
         .merge(small_body_routes(Arc::clone(&state)));
 
+    // Added before auth, so it runs after it.
+    git_router = git_router.route_layer(middleware::from_fn_with_state(
+        Arc::clone(&state),
+        security::repo_spelling_middleware,
+    ));
+
     // Apply authentication middleware to Git routes if enabled
     if let Some(auth_layer) = &state.auth_layer {
         let auth_layer = Arc::clone(auth_layer);

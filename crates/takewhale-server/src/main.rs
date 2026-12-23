@@ -320,6 +320,8 @@ async fn main() -> Result<()> {
             metrics_registry.clone(),
         ));
 
+        takewhale_server::security::warn_misspelled_grants(&state.repos_dir, &state.grants);
+
         // AU-3: a server with auth on and no admin cannot be administered.
         //
         // Self-registration deliberately creates Read-role accounts and there

@@ -85,8 +85,14 @@ fn check_permission(
     // If auth is enabled but no user found, reject
     let user = auth_user.ok_or(StatusCode::UNAUTHORIZED)?;
 
-    // Admin role always allowed, regardless of per-repo grants.
-    if user.permissions.contains(&"user:manage".to_string()) {
+    // Admin role always allowed, regardless of per-repo grants. An API key
+    // still needs the required right itself.
+    if user.has_permission("user:manage")
+        && (!matches!(
+            user.auth_method,
+            takewhale_security::auth::middleware::AuthMethod::ApiKey
+        ) || user.has_permission(required_permission))
+    {
         return Ok(());
     }
 
@@ -137,7 +143,16 @@ fn check_permission(
     };
 
     match grants.get(&user.user_id, repo) {
-        Some(level) if level >= required_level => Ok(()),
+        // A grant belongs to the account; an API key still needs the right itself.
+        Some(level)
+            if level >= required_level
+                && (!matches!(
+                    user.auth_method,
+                    takewhale_security::auth::middleware::AuthMethod::ApiKey
+                ) || user.has_permission(required_permission)) =>
+        {
+            Ok(())
+        }
         _ => {
             // The grant-based denial is the other half of DC-8: both refusal
             // paths must emit the event, or the audit stream shows denials only
@@ -310,6 +325,15 @@ pub(crate) fn repo_at_rest_key(
     repo_path: &StdPath,
 ) -> Result<Option<takewhale_compression::EncryptionKey>, StatusCode> {
     let Some(master) = state.encryption_master.as_ref() else {
+        // Encryption switched off for a repository that has a key: its objects
+        // cannot be read, and reading them as plaintext would call them damaged.
+        if crate::encryption::has_escrowed_key(repo_path) {
+            tracing::error!(
+                repo = %repo_path.display(),
+                "This repository has an escrowed key but no server master key is configured"
+            );
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
         return Ok(None);
     };
     crate::encryption::load_repo_key(repo_path, master).map_err(|e| {
@@ -1149,8 +1173,8 @@ impl std::fmt::Display for CollectError {
 /// makes anyway, so the pack handler does not probe each object again.
 pub(crate) struct Collected {
     pub(crate) objects: Vec<Oid>,
-    /// Blobs stored in chunks (a manifest): they travel separately, by the
-    /// `X-Chunked-Objects` header.
+    /// Blobs stored in chunks (a manifest): they travel separately, listed in
+    /// the pack response's prefix.
     pub(crate) chunked: std::collections::HashSet<Oid>,
     /// Blobs stored as a `deltas/` difference whose meta records `:size:`
     /// (#154), found only when the walk skips large blobs (and never a want
@@ -1229,15 +1253,9 @@ async fn collect_objects_bfs(
         }))
         .buffer_unordered(parallelism);
 
-        // Re-collect results so output order is deterministic-ish (stable
-        // wrt the order they entered the frontier — for a clone we sort
-        // before pack generation anyway, so out-of-order completion is fine).
-        let mut batch_results: Vec<(Oid, Probed)> = Vec::new();
-        while let Some(item) = probe_stream.next().await {
-            batch_results.push(item);
-        }
-
-        for (oid, probed) in batch_results {
+        // Each result is handled as it arrives and its content dropped, so only
+        // the objects in flight are held, however wide the level is.
+        while let Some((oid, probed)) = probe_stream.next().await {
             let obj_data = match probed {
                 Probed::Chunked => {
                     collected.push(oid);
@@ -1403,6 +1421,9 @@ pub(crate) async fn verify_chunk_content(
     chunk_id_hex: &str,
     compressed: Bytes,
 ) -> ChunkVerification {
+    if sealed_without_key(compressor, &compressed) {
+        return ChunkVerification::Unverifiable;
+    }
     let compressor = Arc::clone(compressor);
     // #114: no chunk is larger than MAX_CHUNK_BYTES, so bytes that decode past
     // it cannot be the chunk they claim to be (and must not be decoded to the end).
@@ -1411,6 +1432,12 @@ pub(crate) async fn verify_chunk_content(
     })
     .await;
     classify_chunk_verification(joined, chunk_id_hex)
+}
+
+/// Sealed bytes on a server that holds no key say nothing about their content,
+/// so they are never proof of damage.
+pub(crate) fn sealed_without_key(compressor: &SmartCompressor, data: &[u8]) -> bool {
+    !compressor.is_encrypted() && takewhale_compression::is_sealed(data)
 }
 
 /// Outcome of checking one chunk against its claimed id.
@@ -1473,6 +1500,19 @@ pub(crate) fn classify_chunk_verification<E>(
 #[cfg(test)]
 mod chunk_verification_tests {
     use super::{ChunkVerification, classify_chunk_verification};
+
+    #[tokio::test]
+    async fn sealed_bytes_without_a_key_are_unverifiable_not_corrupt() {
+        let key = takewhale_security::encryption::EncryptionKey::from_bytes(vec![7; 32]).unwrap();
+        let sealed = takewhale_compression::SmartCompressor::new()
+            .with_key(key)
+            .seal_bytes(b"chunk".to_vec())
+            .unwrap();
+        let id = blake3::hash(b"chunk").to_hex().to_string();
+        let keyless = std::sync::Arc::new(takewhale_compression::SmartCompressor::new());
+        let outcome = super::verify_chunk_content(&keyless, &id, sealed.into()).await;
+        assert_eq!(outcome, ChunkVerification::Unverifiable);
+    }
 
     #[tokio::test]
     async fn a_join_error_is_unverifiable_not_corrupt() {

@@ -239,6 +239,14 @@ impl GrantsStore {
         }
     }
 
+    /// Every grant as `(user_id, repo)`.
+    pub fn list_all(&self) -> Vec<(String, String)> {
+        self.snapshot()
+            .into_iter()
+            .map(|g| (g.user_id, g.repo))
+            .collect()
+    }
+
     /// All `(repo, level)` grants held by `user_id`.
     pub fn list_for_user(&self, user_id: &str) -> Vec<(String, Level)> {
         self.grants

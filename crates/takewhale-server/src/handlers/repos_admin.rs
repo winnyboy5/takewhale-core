@@ -287,6 +287,7 @@ pub async fn delete_repo(
             "Type the repository name to confirm deleting it.",
         ));
     }
+    crate::security::refuse_other_spelling(&state.repos_dir, &name).await?;
     let repo_path = state.repos_dir.join(&name);
     if !repo_path.is_dir() {
         return Err(StatusCode::NOT_FOUND.into());
@@ -354,6 +355,7 @@ pub async fn list_repo_grants(
 ) -> Result<Json<Vec<RepoGrantInfo>>, ApiError> {
     admin_gate(&state, auth_user.as_deref())?;
     valid_admin_repo_name(&name)?;
+    crate::security::refuse_other_spelling(&state.repos_dir, &name).await?;
     if !state.repos_dir.join(&name).is_dir() {
         return Err(StatusCode::NOT_FOUND.into());
     }

@@ -161,9 +161,13 @@ impl AuthLayer {
         {
             let key = ApiKeyAuth::extract_from_header(api_key);
             if let Ok(api_key_info) = self.api_key_auth.validate_key(key).await {
-                let permissions = self
-                    .live_permissions(&api_key_info.user_id, api_key_info.permissions)
+                // A key never exceeds what it was minted with, nor what its
+                // owner holds today.
+                let key_rights = api_key_info.permissions;
+                let mut permissions = self
+                    .live_permissions(&api_key_info.user_id, key_rights.clone())
                     .await?;
+                permissions.retain(|p| key_rights.contains(p));
                 return Ok(AuthUser {
                     user_id: api_key_info.user_id,
                     permissions,

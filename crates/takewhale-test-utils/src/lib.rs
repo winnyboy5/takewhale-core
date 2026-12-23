@@ -42,3 +42,75 @@ pub fn set_var<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsStr>>(key: K, val
 pub fn remove_var<K: AsRef<std::ffi::OsStr>>(key: K) {
     unsafe { std::env::remove_var(key) }
 }
+
+/// The system allocator, counting live and peak bytes. A test binary installs
+/// it with `#[global_allocator]` and reads [`PeakAlloc::peak_over`]; keep one
+/// test in that binary, because the counts are process wide.
+pub struct PeakAlloc {
+    current: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+}
+
+impl PeakAlloc {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self {
+            current: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Start a measurement; returns the live bytes now.
+    pub fn reset(&self) -> usize {
+        let now = self.current.load(std::sync::atomic::Ordering::Relaxed);
+        self.peak.store(now, std::sync::atomic::Ordering::Relaxed);
+        now
+    }
+
+    /// Highest use above `start` since [`Self::reset`].
+    pub fn peak_over(&self, start: usize) -> usize {
+        self.peak
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(start)
+    }
+
+    fn grow(&self, bytes: usize) {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        let now = self.current.fetch_add(bytes, order) + bytes;
+        self.peak.fetch_max(now, order);
+    }
+
+    fn shrink(&self, bytes: usize) {
+        self.current
+            .fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+// SAFETY: every call goes to the system allocator with the caller's arguments.
+#[allow(unsafe_code)]
+unsafe impl std::alloc::GlobalAlloc for PeakAlloc {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let ptr = unsafe { std::alloc::System.alloc(layout) };
+        if !ptr.is_null() {
+            self.grow(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) };
+        self.shrink(layout.size());
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new: usize) -> *mut u8 {
+        let moved = unsafe { std::alloc::System.realloc(ptr, layout, new) };
+        if !moved.is_null() {
+            if new >= layout.size() {
+                self.grow(new - layout.size());
+            } else {
+                self.shrink(layout.size() - new);
+            }
+        }
+        moved
+    }
+}

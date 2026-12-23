@@ -3339,13 +3339,19 @@ mod get_retry_tests {
     #[allow(deprecated)]
     async fn objects_want_retries_a_dropped_connection() {
         crate::ensure_crypto_provider();
-        // The same body answers the follow-up GET /objects/pack, which is fine:
-        // 1 dropped want + 1 want + 1 pack GET.
+        // 1 dropped want + 1 want + 1 pack GET. The canned body is not a real
+        // pack, so the transfer itself may fail; only the want count matters.
         let (base, seen) = drop_then("200 OK", br#"{"request_id":"r"}"#).await;
-        ProtocolClient::new(base)
+        let pack = ProtocolClient::new(base)
             .download_pack(vec!["w".to_string()], vec![])
-            .await
-            .expect("retried");
+            .await;
+        // Any other error would mean the want or the GET was not retried.
+        if let Err(e) = pack {
+            assert!(
+                e.to_string().contains("unknown pack response version"),
+                "{e:#}"
+            );
+        }
         assert_eq!(seen.load(Ordering::SeqCst), 3);
     }
 

@@ -62,6 +62,8 @@ async fn download_with(first: FirstGet) -> (anyhow::Result<()>, usize, usize, bo
         .write(ObjectType::Blob, &data)
         .await
         .unwrap();
+    // The body's prefix: version 1, no chunked objects.
+    let mut body = vec![1u8, 0, 0, 0, 0];
     let mut pack = Vec::new();
     let tmp = tempfile::tempdir().unwrap();
     let mut w = StreamingPackWriter::new(&mut pack, 1, tmp.path())
@@ -69,6 +71,7 @@ async fn download_with(first: FirstGet) -> (anyhow::Result<()>, usize, usize, bo
         .unwrap();
     w.write_object(oid, ObjectType::Blob, &data).await.unwrap();
     w.finalize().await.unwrap();
+    body.extend_from_slice(&pack);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -100,10 +103,10 @@ async fn download_with(first: FirstGet) -> (anyhow::Result<()>, usize, usize, bo
                 } else {
                     let mut r = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                        pack.len()
+                        body.len()
                     )
                     .into_bytes();
-                    r.extend_from_slice(&pack);
+                    r.extend_from_slice(&body);
                     r
                 }
             } else {

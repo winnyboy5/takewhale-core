@@ -5,16 +5,19 @@
 //!
 //! Provides rate limiting, request validation, and security headers.
 
+use crate::state::AppState;
 use axum::{
-    extract::{ConnectInfo, Request},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderValue, StatusCode},
     middleware::Next,
     response::Response,
 };
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use takewhale_security::audit;
+use takewhale_security::auth::GrantsStore;
 use tower_governor::{GovernorError, key_extractor::KeyExtractor};
 pub use tower_governor::{
     GovernorLayer,
@@ -401,6 +404,73 @@ pub async fn path_validation_middleware(
     Ok(next.run(request).await)
 }
 
+/// Refuses a project route whose name is spelled other than its folder. It runs
+/// inside authentication, so only a signed-in caller learns anything from it.
+pub async fn repo_spelling_middleware(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if let Some(repo) = request.uri().path().split('/').nth(1) {
+        refuse_other_spelling(&state.repos_dir, repo).await?;
+    }
+    Ok(next.run(request).await)
+}
+
+/// 404 when `repos_dir` opens `repo` although no entry is spelled that way:
+/// other capitals, or any other folding Windows and macOS apply. Per-repo
+/// grants are matched by the exact name. The listing shows link names too, and
+/// a name that opens nothing passes (unknown repos, a missing folder). Any
+/// other listing failure refuses the request.
+pub(crate) async fn refuse_other_spelling(repos_dir: &Path, repo: &str) -> Result<(), StatusCode> {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return Ok(());
+    }
+    let failed = |e: std::io::Error| {
+        tracing::error!("Cannot list the repositories folder: {}", e);
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let mut entries = match tokio::fs::read_dir(repos_dir).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failed(e)),
+    };
+    while let Some(entry) = entries.next_entry().await.map_err(failed)? {
+        if entry.file_name() == *repo {
+            return Ok(());
+        }
+    }
+    match tokio::fs::symlink_metadata(repos_dir.join(repo)).await {
+        Ok(_) => Err(StatusCode::NOT_FOUND),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Grants match a repo name exactly, so one stored under another spelling of a
+/// folder has no effect. Warns once for each and returns how many there are.
+pub fn warn_misspelled_grants(repos_dir: &Path, grants: &GrantsStore) -> usize {
+    let folders: Vec<String> = std::fs::read_dir(repos_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    let mut found = 0;
+    for (user_id, repo) in grants.list_all() {
+        if folders.contains(&repo) {
+            continue;
+        }
+        let wanted = repo.to_lowercase();
+        if let Some(folder) = folders.iter().find(|f| f.to_lowercase() == wanted) {
+            tracing::warn!(
+                "Grant for user {user_id} on '{repo}' has no effect: the repository is '{folder}'"
+            );
+            found += 1;
+        }
+    }
+    found
+}
+
 /// Path traversal prevention
 ///
 /// Checks for path traversal attempts in repository names.
@@ -408,6 +478,11 @@ pub fn validate_repo_name(repo: &str) -> Result<(), &'static str> {
     // Reject paths containing ..
     if repo.contains("..") {
         return Err("Path traversal detected");
+    }
+
+    // Windows drops trailing dots, so `name.` would open `name`
+    if repo.ends_with('.') {
+        return Err("Trailing dot not allowed");
     }
 
     // Reject absolute paths
@@ -440,6 +515,27 @@ pub fn validate_repo_name(repo: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn missing_repos_dir_passes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone");
+        assert_eq!(refuse_other_spelling(&gone, "auth").await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn misspelled_grant_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("studio")).unwrap();
+        let grants = GrantsStore::new();
+        for repo in ["studio", "STUDIO", "gone"] {
+            grants
+                .grant("user", repo, takewhale_security::auth::GrantLevel::Read)
+                .await
+                .unwrap();
+        }
+        assert_eq!(warn_misspelled_grants(tmp.path(), &grants), 1);
+    }
 
     #[test]
     fn test_validate_repo_name_safe() {

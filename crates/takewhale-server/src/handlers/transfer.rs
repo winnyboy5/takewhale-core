@@ -431,9 +431,9 @@ async fn read_and_verify_chunk(
         crate::handlers::ChunkVerification::Unverifiable => {
             tracing::warn!(
                 chunk = %chunk_id_hex,
-                "chunk verification could not be completed (task panicked or runtime \
-                 shutting down); reporting as unverified WITHOUT evicting - this says \
-                 nothing about the bytes"
+                "chunk verification could not be completed (task panicked, runtime \
+                 shutting down, or sealed and no key); reporting as unverified WITHOUT \
+                 evicting - this says nothing about the bytes"
             );
             Err(None)
         }
@@ -583,6 +583,16 @@ pub async fn verify_chunk_integrity(
         &state.grants,
         &repo,
     )?;
+    // Eviction removes stored data.
+    if req.evict_invalid {
+        check_permission(
+            auth_user.as_deref(),
+            "repo:write",
+            state.is_auth_enabled(),
+            &state.grants,
+            &repo,
+        )?;
+    }
 
     if !req.chunk_ids.iter().all(|id| is_valid_hex_id(id)) {
         tracing::warn!(repo = %repo, "Rejecting verify_chunk_integrity: a chunk_id is not a 64-char hex id");
@@ -1303,6 +1313,16 @@ pub async fn verify_object_integrity(
         &state.grants,
         &repo,
     )?;
+    // Eviction removes stored data.
+    if req.evict_invalid {
+        check_permission(
+            auth_user.as_deref(),
+            "repo:write",
+            state.is_auth_enabled(),
+            &state.grants,
+            &repo,
+        )?;
+    }
 
     let repo_path = state.repos_dir.join(&repo);
     if !repo_path.exists() {
@@ -1319,6 +1339,9 @@ pub async fn verify_object_integrity(
     struct Checked {
         oid_hex: String,
         ok: bool,
+        /// The bytes were read in full and have the wrong hash. A failed read
+        /// for any other reason is reported but never leads to a delete.
+        damaged: bool,
         chunked: bool,
         /// Pack entries found corrupt while reading this blob (#112).
         corrupt: Vec<(String, PackLoc)>,
@@ -1336,6 +1359,7 @@ pub async fn verify_object_integrity(
                     return Checked {
                         oid_hex,
                         ok: false,
+                        damaged: false,
                         chunked: false,
                         corrupt: Vec::new(),
                     };
@@ -1362,17 +1386,29 @@ pub async fn verify_object_integrity(
                     return Checked {
                         oid_hex,
                         ok,
+                        damaged: false,
                         chunked: true,
                         corrupt,
                     };
                 }
-                let ok = matches!(
-                    odb.read(&oid).await,
-                    Ok(data) if blake3::hash(&data).to_hex().to_string() == oid_hex
-                );
+                // Ids are compared parsed: the request may spell them in
+                // upper case.
+                let (ok, damaged) = match odb.read(&oid).await {
+                    Ok(data) => {
+                        let ok = takewhale_versioning::Oid::hash(&data) == oid;
+                        (ok, !ok)
+                    }
+                    // `read`'s own hash check, for this object (not for a delta
+                    // base, whose id it would name instead).
+                    Err(e) => {
+                        let wrong_hash = format!("Object integrity check failed: expected {oid},");
+                        (false, e.to_string().starts_with(&wrong_hash))
+                    }
+                };
                 Checked {
                     oid_hex,
                     ok,
+                    damaged,
                     chunked: false,
                     corrupt: Vec::new(),
                 }
@@ -1398,7 +1434,7 @@ pub async fn verify_object_integrity(
     if evict_enabled {
         // Whole objects stored un-chunked: drop the loose copy so the
         // re-push isn't skipped by `odb.write`'s exists()-dedup (QA-013).
-        for c in checked.iter().filter(|c| !c.ok && !c.chunked) {
+        for c in checked.iter().filter(|c| c.damaged) {
             if let Ok(oid) = takewhale_versioning::Oid::from_hex(&c.oid_hex) {
                 match odb.delete_object(&oid).await {
                     Ok(()) => evicted.push(c.oid_hex.clone()),
@@ -2231,10 +2267,9 @@ mod tests {
         let repo = "test-repo".to_string();
         let repo_path = tmp.path().join(&repo);
         tokio::fs::create_dir_all(&repo_path).await.unwrap();
-        let storage = LocalBackend::new(repo_path.join(".takewhale"))
-            .await
-            .expect("local backend");
         let state = Arc::new(AppState::new(tmp.path().to_path_buf()));
+        // The server's own store, below the project's namespace.
+        let storage = get_or_init_storage(&state, &repo_path).await.unwrap();
 
         let good = b"whole object that repair must restore".to_vec();
         let oid = takewhale_versioning::Oid::hash(&good);

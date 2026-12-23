@@ -286,6 +286,27 @@ impl Ref {
     }
 }
 
+/// Check a ref name that comes from a client: it must lie below `refs/`, so it
+/// can never name the repository's config, objects or other files.
+pub fn check_ref_name(name: &str) -> anyhow::Result<()> {
+    takewhale_storage::validate_object_key(name)?;
+    // Windows drops a trailing dot or space, so such a part names another file,
+    // and `:` names a stream of a file. `.meta` and `.mgtmp` files under refs/
+    // are not refs: tag sidecars and writes in progress.
+    let lower = name.to_ascii_lowercase();
+    let ok = !name.contains(['\\', ':'])
+        && !lower.ends_with(".meta")
+        && !lower.ends_with(".mgtmp")
+        && name.strip_prefix("refs/").is_some_and(|rest| {
+            rest.split('/')
+                .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']))
+        });
+    if !ok {
+        anyhow::bail!("invalid ref name '{name}': it must be a name below refs/");
+    }
+    Ok(())
+}
+
 /// Recursively collect all reference files in a directory
 async fn collect_refs_recursive(
     dir_path: &std::path::Path,
@@ -453,6 +474,31 @@ impl RefDatabase {
             Err(_) => {
                 anyhow::bail!("Reference not found: {}", ref_name)
             }
+        }
+    }
+
+    /// Like [`Self::read`], but tells a missing ref apart from a broken one:
+    /// `Ok(None)` means there is no such ref, `Err` means the file is there
+    /// (or could not be looked for) and could not be read or parsed. An empty
+    /// file is an error.
+    pub async fn read_if_exists(&self, ref_name: &str) -> anyhow::Result<Option<Ref>> {
+        use std::io::ErrorKind;
+
+        let path = self.ref_path(ref_name)?;
+        // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- ref name validated by ref_path (A2)
+        match tokio::fs::read(&path).await {
+            Ok(data) => {
+                let mut r = Ref::deserialize(&data)
+                    .map_err(|e| anyhow::anyhow!("broken ref '{ref_name}': {e}"))?;
+                r.name = ref_name.to_string();
+                Ok(Some(r))
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Ok(None)
+            }
+            // A folder of refs (`refs/heads/a` when `a/b` exists) is not a ref.
+            Err(_) if path.is_dir() => Ok(None),
+            Err(e) => Err(anyhow::anyhow!("cannot read ref '{ref_name}': {e}")),
         }
     }
 
@@ -668,6 +714,50 @@ pub fn normalize_ref_name(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn read_if_exists_separates_found_absent_and_broken() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = RefDatabase::new(dir.path());
+        let oid = Oid::hash(b"c");
+        db.write(&Ref::new_direct("refs/heads/a/b".to_string(), oid))
+            .await
+            .unwrap();
+        let found = db.read_if_exists("refs/heads/a/b").await.unwrap().unwrap();
+        assert_eq!(found.oid, Some(oid));
+        // Missing, a folder of refs, and a name below a ref file.
+        for name in ["refs/heads/x", "refs/heads/a", "refs/heads/a/b/c"] {
+            assert!(db.read_if_exists(name).await.unwrap().is_none(), "{name}");
+        }
+        for broken in ["", "not an id\n"] {
+            std::fs::write(dir.path().join("refs/heads/a/b"), broken).unwrap();
+            let err = db.read_if_exists("refs/heads/a/b").await.unwrap_err();
+            assert!(err.to_string().contains("refs/heads/a/b"), "{err}");
+        }
+    }
+
+    #[test]
+    fn check_ref_name_allows_only_names_below_refs() {
+        for ok in ["refs/heads/main", "refs/tags/v1.0", "refs/tag-meta/v1.0"] {
+            check_ref_name(ok).unwrap();
+        }
+        for bad in [
+            "config.toml",
+            "HEAD",
+            "refs",
+            "refs/",
+            "refs//x",
+            "refs/../config.toml",
+            "refs/heads/.. ",
+            "refs\\heads\\x",
+            "objects/ab",
+            "refs/heads/main:stream",
+            "refs/tags/v1.meta",
+            "refs/heads/main.1.MGTMP",
+        ] {
+            assert!(check_ref_name(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn test_ref_direct_creation() {

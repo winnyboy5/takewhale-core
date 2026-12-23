@@ -82,9 +82,12 @@ fn generate_lock_id(path: &str, owner: &str, created_at: u64) -> String {
 
 async fn load_locks_file(path: &Path) -> anyhow::Result<HashMap<String, LockRecord>> {
     // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- repo validated by validate_repo_name middleware; constant file
+    // Only a missing file means "no locks": the next lock change rewrites the
+    // file, so reading a broken one as empty would drop every lock in it.
     let content = match tokio::fs::read_to_string(path).await {
         Ok(c) => c,
-        Err(_) => return Ok(HashMap::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(e) => anyhow::bail!("cannot read locks file {}: {}", path.display(), e),
     };
     let mut map = HashMap::new();
     for (i, line) in content.lines().enumerate() {
@@ -105,9 +108,15 @@ async fn load_locks_file(path: &Path) -> anyhow::Result<HashMap<String, LockReco
             }
             continue;
         }
-        if let Ok(rec) = serde_json::from_str::<LockRecord>(line) {
-            map.insert(rec.path.clone(), rec);
-        }
+        let rec: LockRecord = serde_json::from_str(line).map_err(|e| {
+            anyhow::anyhow!(
+                "corrupt locks file {} line {}: {}",
+                path.display(),
+                i + 1,
+                e
+            )
+        })?;
+        map.insert(rec.path.clone(), rec);
     }
     Ok(map)
 }
@@ -141,6 +150,11 @@ async fn save_locks_file(path: &Path, locks: &HashMap<String, LockRecord>) -> an
     Ok(())
 }
 
+fn log_load_error(e: anyhow::Error) -> StatusCode {
+    tracing::error!("{e:#}");
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
 /// Returns a clone of this repo's lock map, lazily loading it from disk on
 /// first access. Mirrors the `get_or_init_storage` double-checked pattern in
 /// `handlers/mod.rs` — a read-locked fast path covers every call after the
@@ -159,7 +173,7 @@ pub async fn get_repo_locks(
     }
     let loaded = load_locks_file(&locks_file_path(repo_path))
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(log_load_error)?;
     all.insert(repo.to_string(), loaded.clone());
     Ok(loaded)
 }
@@ -180,7 +194,7 @@ where
     if !all.contains_key(repo) {
         let loaded = load_locks_file(&locks_file_path(repo_path))
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(log_load_error)?;
         all.insert(repo.to_string(), loaded);
     }
     let map = all.get_mut(repo).expect("just inserted above");
@@ -529,6 +543,21 @@ mod tests {
     use super::*;
     use takewhale_storage::LocalBackend;
     use takewhale_versioning::{FileMode, Signature, Tree, TreeEntry};
+
+    #[tokio::test]
+    async fn unreadable_lock_line_is_an_error_naming_file_and_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("locks.jsonl");
+        assert!(load_locks_file(&path).await.unwrap().is_empty());
+        std::fs::write(&path, "{\"v\":1}\nnot a lock\n").unwrap();
+        let err = load_locks_file(&path).await.unwrap_err().to_string();
+        assert!(
+            err.contains("locks.jsonl") && err.contains("line 2"),
+            "{err}"
+        );
+        // A file that is there but cannot be read is not "no locks" either.
+        assert!(load_locks_file(tmp.path()).await.is_err());
+    }
 
     async fn new_state_and_repo(
         tmp: &std::path::Path,

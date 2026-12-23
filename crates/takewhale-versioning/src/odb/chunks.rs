@@ -3027,30 +3027,22 @@ impl ObjectDatabase {
 
         // Decompress data with smart decompression if available
         let data = if let Some(smart_comp) = &self.smart_compressor {
-            // Use smart compressor for auto-detection of compression type
-            match decompress_typed_blocking(smart_comp.clone(), storage_data.clone()).await {
-                Ok(decompressed) => {
-                    debug!(
-                        oid = %oid,
-                        storage_size = storage_data.len(),
-                        decompressed_size = decompressed.len(),
-                        "Smart decompressed object"
-                    );
-                    decompressed
-                }
-                Err(e) => {
-                    warn!(
-                        oid = %oid,
-                        error = %e,
-                        "Smart decompression failed, trying fallback"
-                    );
-                    // Fallback to standard decompression
-                    match decompress_blocking(self.compressor.clone(), storage_data.clone()).await {
-                        Ok(d) => d,
-                        Err(_) => storage_data, // Use raw data as last resort
-                    }
-                }
-            }
+            // Use smart compressor for auto-detection of compression type. It
+            // returns bytes that are no codec stream as they are, so it fails
+            // only when a sealed object cannot be opened, or its task fails.
+            // Neither says anything about the content, so neither may reach the
+            // integrity check: `push --repair` deletes on that check's failure.
+            let storage_size = storage_data.len();
+            let decompressed = decompress_typed_blocking(smart_comp.clone(), storage_data)
+                .await
+                .map_err(|e| anyhow::anyhow!("object {oid} could not be decoded: {e}"))?;
+            debug!(
+                oid = %oid,
+                storage_size,
+                decompressed_size = decompressed.len(),
+                "Smart decompressed object"
+            );
+            decompressed
         } else if self.compression_enabled || (storage_data.len() >= 2 && storage_data[0] == 0x78) {
             // Standard decompression path
             match decompress_blocking(self.compressor.clone(), storage_data.clone()).await {
@@ -5935,5 +5927,28 @@ mod unreadable_pack_tests {
             4,
             "each unreadable pack key must be examined once, not on every miss"
         );
+    }
+}
+
+#[cfg(test)]
+mod sealed_read_tests {
+    use crate::{ObjectDatabase, Oid};
+    use std::sync::Arc;
+    use takewhale_compression::{EncryptionKey, SmartCompressor};
+    use takewhale_storage::{StorageBackend, mock::MockBackend};
+
+    #[tokio::test]
+    async fn a_sealed_object_without_a_key_is_not_an_integrity_failure() {
+        let storage = Arc::new(MockBackend::new());
+        let odb = ObjectDatabase::with_smart_compression(storage.clone(), 10);
+        let oid = Oid::hash(b"content");
+        let key = EncryptionKey::from_bytes(vec![7; 32]).unwrap();
+        let sealed = SmartCompressor::new()
+            .with_key(key)
+            .seal_bytes(b"content".to_vec())
+            .unwrap();
+        storage.put(&oid.to_hex(), &sealed).await.unwrap();
+        let err = odb.read(&oid).await.unwrap_err().to_string();
+        assert!(!err.contains("integrity check failed"), "{err}");
     }
 }
