@@ -646,25 +646,6 @@ impl PullCmd {
                     result = "fast_forward";
                     new_head = Some(remote_oid.clone());
                 } else {
-                    // WT-3: refuse before the merge writes anything. The remote
-                    // tip is the target: a conflict writes its added paths, so
-                    // untracked files there must be checked, as `merge` does.
-                    crate::worktree_guard::AtRisk::check(
-                        &repo_root,
-                        &odb,
-                        Some(&head_oid),
-                        Some(&remote_oid_parsed),
-                    )
-                    .await?
-                    .ensure_clean("merge")?;
-                    crate::worktree_guard::ensure_index_clean(
-                        &repo_root,
-                        &odb,
-                        Some(&head_oid),
-                        "merge",
-                    )
-                    .await?;
-
                     let merge_engine = takewhale_versioning::MergeEngine::new(Arc::clone(&odb));
 
                     if self.verbose() {
@@ -690,6 +671,23 @@ impl PullCmd {
 
                     // Conflicts stop here exactly as `merge` does.
                     if !merge_result.conflicts.is_empty() {
+                        // WT-3: the remote tip is the target: a conflict writes
+                        // its added paths, so untracked files there are checked.
+                        crate::worktree_guard::AtRisk::check(
+                            &repo_root,
+                            &odb,
+                            Some(&head_oid),
+                            Some(&remote_oid_parsed),
+                        )
+                        .await?
+                        .ensure_clean("merge")?;
+                        crate::worktree_guard::ensure_index_clean(
+                            &repo_root,
+                            &odb,
+                            Some(&head_oid),
+                            "merge",
+                        )
+                        .await?;
                         return super::merge::stop_for_conflicts(
                             &merge_result,
                             &odb,
@@ -715,6 +713,37 @@ impl PullCmd {
                         );
                         let commit_oid = merge_commit.write(&odb).await?;
 
+                        // D12: checked against the merged version itself, so
+                        // files a stopped checkout already wrote are safe.
+                        crate::worktree_guard::AtRisk::check_exact(
+                            &repo_root,
+                            &odb,
+                            Some(&head_oid),
+                            Some(&commit_oid),
+                        )
+                        .await?
+                        .ensure_clean("merge")?;
+                        crate::worktree_guard::ensure_index_clean(
+                            &repo_root,
+                            &odb,
+                            Some(&head_oid),
+                            "merge",
+                        )
+                        .await?;
+
+                        // Checkout working directory to match merge result,
+                        // bounded to tracked paths so untracked work survives
+                        // the rewrite (WT-1).
+                        let tracked =
+                            crate::worktree_guard::tracked_paths(&repo_root, &odb, Some(&head_oid))
+                                .await?;
+                        let checkout_mgr =
+                            CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+                        let files_count = checkout_mgr.checkout_commit(&commit_oid).await?;
+                        if self.verbose() {
+                            println!("  Checked out {} files", files_count);
+                        }
+
                         // Update HEAD to merge commit
                         if let Some(target) = &head.target {
                             // HEAD is symbolic, update the target branch
@@ -728,19 +757,6 @@ impl PullCmd {
                                 commit_oid,
                             );
                             refdb.write(&head_ref).await?;
-                        }
-
-                        // Checkout working directory to match merge result,
-                        // bounded to tracked paths so untracked work survives
-                        // the rewrite (WT-1).
-                        let tracked =
-                            crate::worktree_guard::tracked_paths(&repo_root, &odb, Some(&head_oid))
-                                .await?;
-                        let checkout_mgr =
-                            CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
-                        let files_count = checkout_mgr.checkout_commit(&commit_oid).await?;
-                        if self.verbose() {
-                            println!("  Checked out {} files", files_count);
                         }
                         result = "merged";
                         new_head = Some(commit_oid.to_hex());
@@ -820,6 +836,17 @@ async fn fast_forward_to(
         .await?
         .ensure_clean("pull")?;
 
+    // Checkout working directory to match the new version. Bounded to tracked
+    // paths so untracked work is never collateral, even though the guard above
+    // already refused on collisions (WT-1). D12: files first, branch last, so
+    // a checkout that stops part-way can be run again.
+    let tracked = crate::worktree_guard::tracked_paths(repo_root, odb, head_oid.as_ref()).await?;
+    let checkout_mgr = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
+    let files_count = checkout_mgr.checkout_commit(oid).await?;
+    if verbose {
+        println!("  Checked out {} files", files_count);
+    }
+
     // Update the right ref — symbolic HEAD updates the target branch, detached
     // HEAD updates HEAD directly.
     if let Some(target) = &head.target {
@@ -828,16 +855,6 @@ async fn fast_forward_to(
     } else {
         let head_ref = takewhale_versioning::Ref::new_direct("HEAD".to_string(), *oid);
         refdb.write(&head_ref).await?;
-    }
-
-    // Checkout working directory to match new HEAD. Bounded to tracked paths so
-    // untracked work is never collateral, even though the guard above already
-    // refused on collisions (WT-1).
-    let tracked = crate::worktree_guard::tracked_paths(repo_root, odb, head_oid.as_ref()).await?;
-    let checkout_mgr = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
-    let files_count = checkout_mgr.checkout_commit(oid).await?;
-    if verbose {
-        println!("  Checked out {} files", files_count);
     }
 
     if !quiet {

@@ -16,6 +16,10 @@ use super::super::output::{self, ConflictStop};
 use super::super::repo::{create_storage_backend, find_repo_root};
 use super::rebase_state::RebaseState;
 
+/// Added to the error of a rebase whose last checkout stopped part-way.
+const CHECKOUT_STOPPED: &str = "Failed to update working directory after rebase; the branch has not moved, \
+    run `takewhale rebase --continue`";
+
 /// Rebase commits
 #[derive(Parser, Debug)]
 pub struct RebaseCmd {
@@ -398,6 +402,19 @@ impl RebaseCmd {
 
         match result {
             Ok(new_head) => {
+                // D12: the saved state is now a finished rebase; files first,
+                // branch last, so `--continue` can finish a stopped checkout.
+                state.checkout_from = Some(current_oid);
+                state.save(&repo_root)?;
+
+                // Sync the working directory to the newly rebased tree
+                let checkout_mgr =
+                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+                checkout_mgr
+                    .checkout_commit(&new_head)
+                    .await
+                    .context(CHECKOUT_STOPPED)?;
+
                 // Update HEAD to point to new commit chain
                 if let Some(ref target) = head_target {
                     let new_ref = Ref::new_direct(target.clone(), new_head);
@@ -406,14 +423,6 @@ impl RebaseCmd {
                     let new_ref = Ref::new_direct("HEAD".to_string(), new_head);
                     refdb.write(&new_ref).await?;
                 }
-
-                // Sync the working directory to the newly rebased tree
-                let checkout_mgr =
-                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
-                checkout_mgr
-                    .checkout_commit(&new_head)
-                    .await
-                    .context("Failed to update working directory after rebase")?;
 
                 // Clear rebase state on success
                 RebaseState::clear(&repo_root)?;
@@ -572,6 +581,10 @@ impl RebaseCmd {
                 // working tree must hold ours (the new base) first, not the
                 // old branch tip. Only paths that differ move; untracked
                 // files are never touched.
+                // Recorded first: an abort or skip must know both versions a
+                // checkout stopped part-way can leave on disk.
+                state.checkout_from = Some(on_disk);
+                state.save(repo_root)?;
                 *written = true;
                 CheckoutManager::new(odb, repo_root)
                     .checkout_diff(&on_disk, &new_parent)
@@ -600,6 +613,7 @@ impl RebaseCmd {
                     .collect();
                 state.set_conflicts(conflict_paths);
                 state.set_new_parent(new_parent);
+                state.checkout_from = None;
                 state.save(repo_root)?;
 
                 if !crate::output::machine_mode() {
@@ -732,14 +746,20 @@ impl RebaseCmd {
             .await
             .context("Cannot read the commit this rebase started from; nothing was changed")?;
 
-        // Put tracked files back to the original head, clear the index and the
-        // merge files (BUG-026). Untracked files are kept. X2: the stop
-        // checked out the new base, whose files go too.
-        crate::worktree_guard::drop_conflict(
+        // Put the files the rebase changed back to the original head, clear
+        // the index and the merge files (BUG-026). Other edits and untracked
+        // files are kept (C9). X2: the stop checked out the new base.
+        crate::worktree_guard::drop_skipped_step(
             repo_root,
             &odb,
-            &state.original_head,
             &state.new_parent,
+            &state.original_head,
+            &state
+                .checkout_from
+                .iter()
+                .chain(&state.current_commit)
+                .copied()
+                .collect::<Vec<_>>(),
         )
         .await?;
 
@@ -756,7 +776,6 @@ impl RebaseCmd {
 
         // Clear rebase state
         RebaseState::clear(repo_root)?;
-        takewhale_versioning::clear_merge_state(&storage_path)?;
 
         if !self.quiet() {
             println!(
@@ -836,13 +855,28 @@ impl RebaseCmd {
                 .map(|e| e.path.clone())
                 .chain(index.deleted_paths().cloned())
                 .collect();
-            let mut edited = crate::worktree_guard::AtRisk::check(
-                repo_root,
-                &odb,
-                Some(&state.new_parent),
-                None,
-            )
-            .await?;
+            // D12: after a final checkout stopped part-way, files already
+            // holding the final bytes are as expected as untouched ones.
+            let mut edited = match state.checkout_from {
+                Some(from) => {
+                    crate::worktree_guard::AtRisk::check_exact(
+                        repo_root,
+                        &odb,
+                        Some(&from),
+                        Some(&state.new_parent),
+                    )
+                    .await?
+                }
+                None => {
+                    crate::worktree_guard::AtRisk::check(
+                        repo_root,
+                        &odb,
+                        Some(&state.new_parent),
+                        None,
+                    )
+                    .await?
+                }
+            };
             edited.modified.retain(|p| !staged.contains(p));
             // F1: a staged path is the user's again once its file differs
             // from what was staged.
@@ -865,12 +899,17 @@ impl RebaseCmd {
         // WT-1: bound what the checkouts below may delete to files tracked at
         // the pre-rebase HEAD (plus anything staged during conflict
         // resolution) — untracked work is not the rebase's to remove.
-        let tracked = crate::worktree_guard::tracked_paths_with_staged(
+        let mut tracked = crate::worktree_guard::tracked_paths_with_staged(
             repo_root,
             &odb,
             Some(&state.original_head),
         )
         .await?;
+        // A stopped final checkout may have left files of this version too.
+        tracked.extend(
+            crate::worktree_guard::tracked_paths(repo_root, &odb, state.checkout_from.as_ref())
+                .await?,
+        );
 
         // WT-4: finish the commit that conflicted before moving on.
         //
@@ -927,6 +966,12 @@ impl RebaseCmd {
 
         if remaining_commits.is_empty() {
             // No more commits, finalize
+            let checkout_mgr = CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
+            checkout_mgr
+                .checkout_commit(&state.new_parent)
+                .await
+                .context(CHECKOUT_STOPPED)?;
+
             if let Some(ref branch) = state.original_branch {
                 let new_ref = Ref::new_direct(branch.clone(), state.new_parent);
                 refdb.write(&new_ref).await?;
@@ -934,12 +979,6 @@ impl RebaseCmd {
                 let new_ref = Ref::new_direct("HEAD".to_string(), state.new_parent);
                 refdb.write(&new_ref).await?;
             }
-
-            let checkout_mgr = CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
-            checkout_mgr
-                .checkout_commit(&state.new_parent)
-                .await
-                .context("Failed to update working directory after rebase")?;
 
             RebaseState::clear(repo_root)?;
 
@@ -965,6 +1004,16 @@ impl RebaseCmd {
 
         match result {
             Ok(new_head) => {
+                state.checkout_from = Some(on_disk);
+                state.save(repo_root)?;
+
+                let checkout_mgr =
+                    CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
+                checkout_mgr
+                    .checkout_commit(&new_head)
+                    .await
+                    .context(CHECKOUT_STOPPED)?;
+
                 // Update HEAD
                 if let Some(ref branch) = state.original_branch {
                     let new_ref = Ref::new_direct(branch.clone(), new_head);
@@ -973,13 +1022,6 @@ impl RebaseCmd {
                     let new_ref = Ref::new_direct("HEAD".to_string(), new_head);
                     refdb.write(&new_ref).await?;
                 }
-
-                let checkout_mgr =
-                    CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
-                checkout_mgr
-                    .checkout_commit(&new_head)
-                    .await
-                    .context("Failed to update working directory after rebase")?;
 
                 RebaseState::clear(repo_root)?;
 
@@ -1027,8 +1069,21 @@ impl RebaseCmd {
         // clear the index and merge files; then drop the commit.
         let storage = create_storage_backend(repo_root).await?;
         let odb = ObjectDatabase::with_smart_compression(storage, 1000);
-        crate::worktree_guard::drop_skipped_step(repo_root, &odb, &state.new_parent).await?;
+        crate::worktree_guard::drop_skipped_step(
+            repo_root,
+            &odb,
+            &state.new_parent,
+            &state.new_parent,
+            &state
+                .checkout_from
+                .iter()
+                .chain(&state.current_commit)
+                .copied()
+                .collect::<Vec<_>>(),
+        )
+        .await?;
         state.skip_current();
+        state.checkout_from = None;
         state.save(repo_root)?;
 
         // Continue with remaining

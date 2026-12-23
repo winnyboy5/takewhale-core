@@ -199,29 +199,11 @@ impl MergeCmd {
             }
         };
 
-        // WT-3: merge had no pre-flight dirty check at all. Refuse before any
-        // ref or working-tree write, so a refusal leaves nothing half done.
         // BUG-008: an unsafe path is the more useful thing to report first.
         crate::repo::ensure_no_unsafe_paths(&odb, &repo_root, &[our_oid, their_oid]).await?;
-        // A fast-forward writes exactly their tree; a true merge writes a
-        // merged one, so only the first may treat equal bytes as safe.
         let ff = takewhale_versioning::LcaFinder::new(odb.clone())
             .is_ancestor(&our_oid, &their_oid)
             .await?;
-        let at_risk = if ff {
-            crate::worktree_guard::AtRisk::check_exact(
-                &repo_root,
-                &odb,
-                Some(&our_oid),
-                Some(&their_oid),
-            )
-            .await?
-        } else {
-            crate::worktree_guard::AtRisk::check(&repo_root, &odb, Some(&our_oid), Some(&their_oid))
-                .await?
-        };
-        at_risk.ensure_clean("merge")?;
-
         // WT-1: bound what the post-merge checkouts below may delete.
         let tracked =
             crate::worktree_guard::tracked_paths(&repo_root, &odb, Some(&our_oid)).await?;
@@ -253,14 +235,44 @@ impl MergeCmd {
 
         let result = engine.merge(&our_oid, &their_oid, strategy).await?;
 
-        // BUG-025: nothing new on their side (same commit, or theirs is already
-        // part of ours): no commit, whatever the flags.
-        if our_oid == their_oid
+        let up_to_date = our_oid == their_oid
             || result
                 .fast_forward
                 .as_ref()
-                .is_some_and(|f| !f.is_fast_forward)
-        {
+                .is_some_and(|f| !f.is_fast_forward);
+        let commits_a_merge = !up_to_date
+            && !(ff && (self.squash || self.ff_only || !self.no_ff))
+            && result.conflicts.is_empty()
+            && !self.no_commit;
+
+        // WT-3: refuse before any ref or working-tree write. A fast-forward
+        // writes exactly their tree, so equal bytes are safe. A true merge
+        // that commits writes a merged tree: it is checked below, against the
+        // merge commit itself (D12).
+        if !commits_a_merge {
+            let at_risk = if ff {
+                crate::worktree_guard::AtRisk::check_exact(
+                    &repo_root,
+                    &odb,
+                    Some(&our_oid),
+                    Some(&their_oid),
+                )
+                .await?
+            } else {
+                crate::worktree_guard::AtRisk::check(
+                    &repo_root,
+                    &odb,
+                    Some(&our_oid),
+                    Some(&their_oid),
+                )
+                .await?
+            };
+            at_risk.ensure_clean("merge")?;
+        }
+
+        // BUG-025: nothing new on their side (same commit, or theirs is already
+        // part of ours): no commit, whatever the flags.
+        if up_to_date {
             if output::machine_mode() {
                 return output::emit_ok(&merge_report("merge", "up_to_date", None));
             }
@@ -279,7 +291,7 @@ impl MergeCmd {
         }
 
         // A true merge can stop on a conflict: the index must match HEAD first.
-        if result.fast_forward.is_none() {
+        if result.fast_forward.is_none() && !commits_a_merge {
             crate::worktree_guard::ensure_index_clean(&repo_root, &odb, Some(&our_oid), "merge")
                 .await?;
         }
@@ -309,6 +321,14 @@ impl MergeCmd {
                 squash_commit.check_case_collisions(&odb).await?;
                 let commit_data = squash_commit.serialize()?;
                 let commit_oid = odb.write(ObjectType::Commit, &commit_data).await?;
+                // D12: files first, branch last, so a checkout that stops
+                // part-way leaves the branch unmoved and can be run again.
+                let checkout_mgr =
+                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+                checkout_mgr
+                    .checkout_commit(&commit_oid)
+                    .await
+                    .context("Failed to update working directory after squash merge")?;
                 if let Some(ref target) = head_target {
                     let new_ref = Ref::new_direct(target.clone(), commit_oid);
                     refdb.write(&new_ref).await?;
@@ -316,12 +336,6 @@ impl MergeCmd {
                     let new_ref = Ref::new_direct("HEAD".to_string(), commit_oid);
                     refdb.write(&new_ref).await?;
                 }
-                let checkout_mgr =
-                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
-                checkout_mgr
-                    .checkout_commit(&commit_oid)
-                    .await
-                    .context("Failed to update working directory after squash merge")?;
                 let reflog = Reflog::new(&storage_path);
                 // #186: the configured identity, not a placeholder.
                 let entry = crate::author::reflog_entry(
@@ -355,6 +369,14 @@ impl MergeCmd {
                     );
                 }
 
+                // Update working directory to match the merged commit (ISS-008 fix)
+                let checkout_mgr =
+                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+                checkout_mgr
+                    .checkout_commit(&their_oid)
+                    .await
+                    .context("Failed to update working directory after fast-forward merge")?;
+
                 // Update HEAD to point to their commit
                 if let Some(ref target) = head_target {
                     let new_ref = Ref::new_direct(target.clone(), their_oid);
@@ -363,14 +385,6 @@ impl MergeCmd {
                     let new_ref = Ref::new_direct("HEAD".to_string(), their_oid);
                     refdb.write(&new_ref).await?;
                 }
-
-                // Update working directory to match the merged commit (ISS-008 fix)
-                let checkout_mgr =
-                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
-                checkout_mgr
-                    .checkout_commit(&their_oid)
-                    .await
-                    .context("Failed to update working directory after fast-forward merge")?;
 
                 // Record reflog entry
                 let reflog = Reflog::new(&storage_path);
@@ -458,13 +472,22 @@ impl MergeCmd {
             let commit_data = merge_commit.serialize()?;
             let commit_oid = odb.write(ObjectType::Commit, &commit_data).await?;
 
-            // Update HEAD
-            if let Some(ref target) = head_target {
-                let new_ref = Ref::new_direct(target.clone(), commit_oid);
-                refdb.write(&new_ref).await?;
-            } else {
-                let new_ref = Ref::new_direct("HEAD".to_string(), commit_oid);
-                refdb.write(&new_ref).await?;
+            crate::worktree_guard::AtRisk::check_exact(
+                &repo_root,
+                &odb,
+                Some(&our_oid),
+                Some(&commit_oid),
+            )
+            .await?
+            .ensure_clean("merge")?;
+            if result.fast_forward.is_none() {
+                crate::worktree_guard::ensure_index_clean(
+                    &repo_root,
+                    &odb,
+                    Some(&our_oid),
+                    "merge",
+                )
+                .await?;
             }
 
             // Update working directory to match the merged commit (ISS-008 fix)
@@ -473,6 +496,15 @@ impl MergeCmd {
                 .checkout_commit(&commit_oid)
                 .await
                 .context("Failed to update working directory after merge commit")?;
+
+            // Update HEAD
+            if let Some(ref target) = head_target {
+                let new_ref = Ref::new_direct(target.clone(), commit_oid);
+                refdb.write(&new_ref).await?;
+            } else {
+                let new_ref = Ref::new_direct("HEAD".to_string(), commit_oid);
+                refdb.write(&new_ref).await?;
+            }
 
             // Record reflog entry
             let reflog = Reflog::new(&storage_path);
@@ -571,49 +603,45 @@ impl MergeCmd {
             anyhow::bail!("There is no merge to abort (no merge in progress)");
         }
 
-        if had_merge_state {
-            // Restore the working tree to the pre-merge commit and clear the
-            // index. An empty index means "clean" (a normal commit clears it
-            // too); leaving apply_merge_to_workdir's staged conflict entries
-            // behind made `status` report everything as staged after an
-            // abort, and left conflict-marker files sitting in the working
-            // tree.
-            let pre_merge_oid = if orig_head.exists() {
-                let content =
-                    std::fs::read_to_string(&orig_head).context("Failed to read ORIG_HEAD")?;
-                Some(Oid::from_hex(content.trim())?)
-            } else {
-                let refdb = RefDatabase::new(&takewhale_dir);
-                refdb.resolve("HEAD").await.ok()
-            };
+        // Put the files the merge changed back to the pre-merge commit and
+        // clear the index. Other edits and untracked files are kept (C9). An
+        // empty index means "clean"; leaving apply_merge_to_workdir's staged
+        // entries behind made `status` report everything as staged.
+        let pre_merge_oid = if orig_head.exists() {
+            let content =
+                std::fs::read_to_string(&orig_head).context("Failed to read ORIG_HEAD")?;
+            Some(Oid::from_hex(content.trim())?)
+        } else {
+            let refdb = RefDatabase::new(&takewhale_dir);
+            refdb.resolve("HEAD").await.ok()
+        };
 
-            if let Some(pre_merge_oid) = pre_merge_oid {
-                let storage = create_storage_backend(&repo_root).await?;
-                let odb = Arc::new(ObjectDatabase::with_smart_compression(storage, 1000));
-                // WT-1: an abort restores the pre-merge state; it must not
-                // take untracked files with it. Tracked = pre-merge tree plus
-                // whatever apply_merge_to_workdir staged.
-                let tracked = crate::worktree_guard::tracked_paths_with_staged(
-                    &repo_root,
-                    &odb,
-                    Some(&pre_merge_oid),
-                )
-                .await?;
-                let checkout_mgr =
-                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
-                checkout_mgr
-                    .checkout_commit(&pre_merge_oid)
-                    .await
-                    .context("Failed to restore working directory on merge abort")?;
-            }
-
+        // The merge files go last, so a failed restore leaves it resumable.
+        // Their side: files it changed cleanly stay on disk even when
+        // `reset` took them out of the index.
+        let theirs: Vec<Oid> = std::fs::read_to_string(takewhale_dir.join("MERGE_HEAD"))
+            .ok()
+            .and_then(|t| Oid::from_hex(t.trim()).ok())
+            .into_iter()
+            .collect();
+        let cleaned = if let Some(pre_merge_oid) = pre_merge_oid {
+            let storage = create_storage_backend(&repo_root).await?;
+            let odb = ObjectDatabase::with_smart_compression(storage, 1000);
+            crate::worktree_guard::drop_skipped_step(
+                &repo_root,
+                &odb,
+                &pre_merge_oid,
+                &pre_merge_oid,
+                &theirs,
+            )
+            .await
+            .context("Failed to restore working directory on merge abort")?
+        } else {
             let mut index = Index::load(&repo_root)?;
             index.clear();
             index.save(&repo_root)?;
-        }
-
-        // Last, so a failed restore above leaves the merge resumable.
-        let cleaned = takewhale_versioning::clear_merge_state(&takewhale_dir)?;
+            takewhale_versioning::clear_merge_state(&takewhale_dir)?
+        };
 
         if !self.quiet() {
             println!(

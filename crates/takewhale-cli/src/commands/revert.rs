@@ -18,6 +18,7 @@ use takewhale_versioning::{
 
 use super::super::output;
 use super::super::repo::{create_storage_backend, find_repo_root};
+use crate::worktree_guard::HalfWritten;
 
 /// Revert commits by creating inverse commits
 #[derive(Parser, Debug)]
@@ -110,16 +111,23 @@ struct RevertState {
     /// X3: false when `commits[current_index]` has not run yet (the rest was
     /// refused), so `--continue` has no conflict to commit first.
     pending: bool,
+    /// The version whose checkout stopped part-way.
+    writing: Option<Oid>,
 }
 
 impl std::fmt::Display for RevertState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mark = match self.writing {
+            Some(oid) => format!(" writing {}", oid.to_hex()),
+            None if self.pending => String::new(),
+            None => " next".to_string(),
+        };
         write!(
             f,
             "{}\n{}{}\n{}",
             self.original_head.to_hex(),
             self.current_index,
-            if self.pending { "" } else { " next" },
+            mark,
             self.commits.join("\n")
         )
     }
@@ -131,9 +139,13 @@ impl RevertState {
         if lines.len() < 3 {
             anyhow::bail!("Invalid revert state file");
         }
-        let (index, pending) = match lines[1].strip_suffix(" next") {
+        let (index, writing) = match lines[1].split_once(" writing ") {
+            Some((i, oid)) => (i, Some(Oid::from_hex(oid)?)),
+            None => (lines[1], None),
+        };
+        let (index, pending) = match index.strip_suffix(" next") {
             Some(i) => (i, false),
-            None => (lines[1], true),
+            None => (index, true),
         };
 
         Ok(Self {
@@ -141,6 +153,7 @@ impl RevertState {
             current_index: index.parse()?,
             commits: lines[2..].iter().map(|s| s.to_string()).collect(),
             pending,
+            writing,
         })
     }
 
@@ -252,10 +265,21 @@ impl RevertCmd {
         }
         // `--no-commit`: each revert goes on top of the previous result.
         let mut onto = None;
+        // Each revert saves a state before it writes; only a run that began
+        // with one (`--continue`, `--skip`) keeps it on a refusal.
+        let resumed = state_file.exists();
         for (i, spec) in commits.iter().enumerate().skip(start) {
             let commit_oid = Oid::from_hex(spec)?;
             let result = self
-                .revert_single_commit(repo_root, storage_path, odb, refs, &commit_oid, onto)
+                .revert_single_commit(
+                    repo_root,
+                    storage_path,
+                    odb,
+                    refs,
+                    &commit_oid,
+                    onto,
+                    (commits, i, original_head),
+                )
                 .await;
 
             match result {
@@ -266,14 +290,20 @@ impl RevertCmd {
                     // X3: a refusal inside `--continue` / `--skip` (the state
                     // exists) keeps this revert and the rest listed. A first
                     // run's refusal leaves no state.
-                    if stop.is_none() && !state_file.exists() {
+                    // A half-written revert is saved, so it can be undone.
+                    let writing = e.downcast_ref::<HalfWritten>().map(|h| h.0);
+                    if stop.is_none() && writing.is_none() && !resumed {
+                        if state_file.exists() {
+                            fs::remove_file(&state_file).await?;
+                        }
                         return Err(e);
                     }
                     RevertState {
                         commits: commits.to_vec(),
                         current_index: i,
                         original_head,
-                        pending: stop.is_some(),
+                        pending: stop.is_some() || writing.is_some(),
+                        writing,
                     }
                     .save(&state_file)
                     .await?;
@@ -329,6 +359,7 @@ impl RevertCmd {
     /// Revert one commit on top of `onto` (HEAD when `None`). Returns the new
     /// revert commit, or under `--no-commit` a temporary commit holding the
     /// staged result for the next revert to build on.
+    #[allow(clippy::too_many_arguments)]
     async fn revert_single_commit(
         &self,
         repo_root: &Path,
@@ -337,6 +368,9 @@ impl RevertCmd {
         refs: &RefDatabase,
         commit_oid: &Oid,
         onto: Option<Oid>,
+        // The list, this revert's place in it and where it all started, saved
+        // before the first write.
+        (listed, current_index, original_head): (&[String], usize, Oid),
     ) -> Result<Oid> {
         let sig = revert_signature(repo_root).await?;
         let commit = Commit::read(odb, commit_oid)
@@ -474,6 +508,25 @@ impl RevertCmd {
 
             let new_commit_oid = revert_commit.write(odb).await?;
 
+            // Files first, branch last: a checkout that stops part-way leaves
+            // the branch unmoved.
+            let checkout_mgr = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
+            // Saved before the first write: a cancel or crash part-way leaves
+            // a state that `--abort` and `--skip` can end. A finished run
+            // removes it again.
+            RevertState {
+                commits: listed.to_vec(),
+                current_index,
+                original_head,
+                pending: true,
+                writing: Some(new_commit_oid),
+            }
+            .save(&storage_path.join(REVERT_STATE_FILE))
+            .await?;
+            if let Err(e) = checkout_mgr.checkout_commit(&new_commit_oid).await {
+                return Err(e.context(HalfWritten(new_commit_oid)));
+            }
+
             // Update refs
             let current_branch = self.get_current_branch(storage_path).await?;
             if let Some(ref branch) = current_branch {
@@ -499,14 +552,6 @@ impl RevertCmd {
                     .append(&format!("refs/heads/{}", branch), &entry)
                     .await?;
             }
-
-            // Update working tree to match the reverted state.
-            // Without this, the working directory stays out-of-sync with HEAD.
-            let checkout_mgr = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
-            checkout_mgr
-                .checkout_commit(&new_commit_oid)
-                .await
-                .context("Failed to update working directory after revert")?;
 
             if !self.quiet() {
                 println!(
@@ -535,10 +580,21 @@ impl RevertCmd {
             );
             let temp_oid = temp_commit.write(odb).await?;
             let checkout_mgr = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
-            checkout_mgr
-                .checkout_commit(&temp_oid)
-                .await
-                .context("Failed to update working directory after revert")?;
+            // Saved before the first write: a cancel or crash part-way leaves
+            // a state that `--abort` and `--skip` can end. A finished run
+            // removes it again.
+            RevertState {
+                commits: listed.to_vec(),
+                current_index,
+                original_head,
+                pending: true,
+                writing: Some(temp_oid),
+            }
+            .save(&storage_path.join(REVERT_STATE_FILE))
+            .await?;
+            if let Err(e) = checkout_mgr.checkout_commit(&temp_oid).await {
+                return Err(e.context(HalfWritten(temp_oid)));
+            }
 
             if !self.quiet() {
                 println!(
@@ -598,6 +654,12 @@ impl RevertCmd {
         for spec in &state.commits {
             Oid::from_hex(spec)?;
         }
+        if state.writing.is_some() {
+            anyhow::bail!(
+                "The last revert did not finish writing. \
+                 Run `takewhale revert --abort` or `--skip`."
+            );
+        }
 
         // X3: with no revert pending (the rest was refused), nothing is
         // committed here; the rest starts at `current_index`.
@@ -618,6 +680,7 @@ impl RevertCmd {
             current_index: next,
             original_head: state.original_head,
             pending: false,
+            writing: None,
         }
         .save(&state_file)
         .await?;
@@ -718,8 +781,8 @@ impl RevertCmd {
         let odb = Arc::new(ObjectDatabase::with_smart_compression(storage, 10000));
         // Y1: with no conflict stopped (the rest was refused) an edit on disk
         // is the user's. Refuse before any write rather than wipe it.
+        let head = refs.resolve("HEAD").await?;
         if !state.pending {
-            let head = refs.resolve("HEAD").await?;
             crate::worktree_guard::AtRisk::check(
                 repo_root,
                 &odb,
@@ -729,6 +792,18 @@ impl RevertCmd {
             .await?
             .ensure_clean("revert --abort")?;
         }
+        // Put back the files the reverts changed; other edits and untracked
+        // files are kept (C9). The branch moves after the files.
+        crate::worktree_guard::drop_skipped_step(
+            repo_root,
+            &odb,
+            &head,
+            &state.original_head,
+            &revert_also(&odb, &state).await,
+        )
+        .await
+        .context("Failed to restore working directory on revert abort")?;
+
         let current_branch = self.get_current_branch(storage_path).await?;
         if let Some(ref branch) = current_branch {
             refs.update(&format!("refs/heads/{}", branch), state.original_head, true)
@@ -737,30 +812,7 @@ impl RevertCmd {
             refs.update("HEAD", state.original_head, true).await?;
         }
 
-        // Restore the working tree to the pre-revert commit and clear the
-        // index. An empty index means "clean" (a normal commit clears it
-        // too); do_revert_single_commit's save_tree_to_index left the index
-        // fully populated on conflict, so without this `status` would show
-        // everything staged after an abort.
-        // WT-1: an abort must not take untracked files with it.
-        let tracked = crate::worktree_guard::tracked_paths_with_staged(
-            repo_root,
-            &odb,
-            Some(&state.original_head),
-        )
-        .await?;
-        let checkout_mgr = CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
-        checkout_mgr
-            .checkout_commit(&state.original_head)
-            .await
-            .context("Failed to restore working directory on revert abort")?;
-
-        let mut index = Index::load(repo_root)?;
-        index.clear();
-        index.save(repo_root)?;
-
         fs::remove_file(&state_file).await?;
-        takewhale_versioning::clear_merge_state(storage_path)?;
 
         if output::machine_mode() {
             return output::emit_ok(&revert_report("abort", "aborted", Vec::new()));
@@ -800,9 +852,15 @@ impl RevertCmd {
         // X3: with no revert pending (the rest was refused), the skipped one
         // never ran, so there is nothing to put back.
         if state.pending {
-            crate::worktree_guard::drop_skipped_step(repo_root, &odb, &head_oid)
-                .await
-                .context("Failed to restore working directory on revert skip")?;
+            crate::worktree_guard::drop_skipped_step(
+                repo_root,
+                &odb,
+                &head_oid,
+                &head_oid,
+                &revert_also(&odb, &state).await,
+            )
+            .await
+            .context("Failed to restore working directory on revert skip")?;
         }
 
         // B1: the skip ends this stop. The rest of the sequence runs now (a
@@ -815,6 +873,7 @@ impl RevertCmd {
                 current_index: next,
                 original_head: state.original_head,
                 pending: false,
+                writing: None,
             }
             .save(&state_file)
             .await?;
@@ -865,4 +924,21 @@ impl RevertCmd {
 
         Ok(None)
     }
+}
+
+/// What a stopped revert may have left on disk besides the user's edits: the
+/// version an interrupted checkout was writing, and the reverted version's
+/// parent, whose bytes the revert put into the files it changed cleanly.
+async fn revert_also(odb: &ObjectDatabase, state: &RevertState) -> Vec<Oid> {
+    let mut also: Vec<Oid> = state.writing.into_iter().collect();
+    if let Some(reverted) = state
+        .commits
+        .get(state.current_index)
+        .and_then(|c| Oid::from_hex(c).ok())
+        && let Ok(commit) = Commit::read(odb, &reverted).await
+        && let Some(parent) = commit.parents.first()
+    {
+        also.push(*parent);
+    }
+    also
 }

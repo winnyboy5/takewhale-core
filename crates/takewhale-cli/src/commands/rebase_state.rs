@@ -42,6 +42,9 @@ pub struct RebaseState {
     pub conflict_files: Vec<PathBuf>,
     /// The new parent for the next commit to apply
     pub new_parent: Oid,
+    /// The version the working tree held when the last checkout started. A
+    /// checkout that stopped part-way leaves a mix of it and `new_parent`.
+    pub checkout_from: Option<Oid>,
 }
 
 impl RebaseState {
@@ -63,6 +66,7 @@ impl RebaseState {
             total_commits: total,
             conflict_files: Vec::new(),
             new_parent: upstream,
+            checkout_from: None,
         }
     }
 

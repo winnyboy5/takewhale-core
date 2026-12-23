@@ -48,6 +48,9 @@ impl AtRisk {
     /// `head` is `None` on an unborn HEAD — nothing is tracked, so nothing can
     /// be "modified". `target` is `None` when the caller is not checking out a
     /// commit at all (`sparse-checkout set`), which skips collision detection.
+    ///
+    /// A staged new file edited since it was staged is a collision whenever
+    /// `target` has its path, even with exactly the staged content.
     pub async fn check(
         repo_root: &Path,
         odb: &ObjectDatabase,
@@ -58,10 +61,12 @@ impl AtRisk {
     }
 
     /// [`Self::check`] for a command that writes exactly `target`'s tree
-    /// (branch switch, bisect, fast-forward). A file already holding
-    /// the target's bytes is then not at risk: the write is identical (a
-    /// `stash push` before `bisect reset`, or a half-written bisect step). A
-    /// merge, revert or rebase writes a different tree, so it must not use this.
+    /// (branch switch, bisect, fast-forward, or a merge commit written before
+    /// the check). A file already holding the target's bytes, tracked or not,
+    /// is then not at risk: the write is identical (a `stash push` before
+    /// `bisect reset`, or a checkout that stopped part-way and is run again).
+    /// Do not pass one side of a merge, revert or rebase as `target`: they
+    /// write a different tree.
     pub async fn check_exact(
         repo_root: &Path,
         odb: &ObjectDatabase,
@@ -177,16 +182,25 @@ impl AtRisk {
                             .as_ref()
                             .is_none_or(|b| b.get(p).map(|(o, _)| o) != Some(t))
                     };
+                    let holds = |p: &PathBuf, oid: &Oid| {
+                        working_oid(repo_root, p, &stat).is_some_and(|(w, _)| w == *oid)
+                    };
                     let mut hits: Vec<PathBuf> = untracked
                         .into_iter()
-                        .filter(|p| target_files.get(p).is_some_and(|(t, _)| changed(p, t)))
+                        .filter(|p| {
+                            target_files
+                                .get(p)
+                                .is_some_and(|(t, _)| changed(p, t) && !(exact && holds(p, t)))
+                        })
                         .collect();
                     hits.sort();
                     let mut staged_hits: Vec<PathBuf> = staged_new
                         .into_iter()
                         .filter_map(|(p, staged)| {
                             let (t, _) = target_files.get(&p)?;
-                            (*t != staged && changed(&p, t)).then_some(p)
+                            let edited =
+                                working_oid(repo_root, &p, &stat).is_some_and(|(w, _)| w != staged);
+                            ((*t != staged || edited) && changed(&p, t)).then_some(p)
                         })
                         .collect();
                     staged_hits.sort();
@@ -432,46 +446,43 @@ pub fn restage_no_commit(repo_root: &Path, head_tree: &Tree, merged: &Tree) -> R
     Ok(())
 }
 
-/// Drop a stopped operation's conflict: put every tracked file back to
-/// `head` (untracked files are kept), clear the index and remove the merge
-/// files, so no marker text or unresolved flag outlives the operation.
-/// Files of `on_disk` (the commit the stop checked out) count as tracked too.
-pub async fn drop_conflict(
-    repo_root: &Path,
-    odb: &ObjectDatabase,
-    head: &Oid,
-    on_disk: &Oid,
-) -> Result<()> {
-    let mut tracked = tracked_paths_with_staged(repo_root, odb, Some(head)).await?;
-    tracked.extend(
-        CheckoutManager::new(odb, repo_root)
-            .tracked_files_at(on_disk)
-            .await?
-            .into_keys(),
-    );
-    CheckoutManager::new(odb, repo_root)
-        .with_tracked_paths(tracked)
-        .checkout_commit(head)
-        .await?;
-    let mut index = Index::load(repo_root)?;
-    index.clear();
-    index.save(repo_root)?;
-    takewhale_versioning::clear_merge_state(&repo_root.join(".takewhale"))?;
-    Ok(())
+/// Context of a checkout of this version that stopped part-way: the files it
+/// did write are the operation's, and [`drop_skipped_step`] puts them back.
+#[derive(Debug)]
+pub struct HalfWritten(pub Oid);
+
+impl std::fmt::Display for HalfWritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The files were only partly written; `--abort` puts them back")
+    }
 }
 
-/// Drop the conflict of a step being skipped (`revert --skip`,
-/// `cherry-pick --skip`). Only the paths the stopped step touched — staged
-/// or unresolved — go back to `head`; other tracked files keep the user's
-/// edits (J4) and untracked files are kept. Then the index and the merge
-/// files are cleared. [`drop_conflict`] is the full restore an abort does.
-pub async fn drop_skipped_step(repo_root: &Path, odb: &ObjectDatabase, head: &Oid) -> Result<()> {
+/// Drop a stopped step (`--skip` and `--abort` of revert, cherry-pick,
+/// rebase and merge). The working tree holds `current` plus what the step
+/// staged; only the paths where that differs from `target` are written, so
+/// other tracked files keep the user's edits (J4) and untracked files are
+/// kept. Then the index and the merge files are cleared; returns how many
+/// merge files were removed. The caller moves the branch, after this.
+///
+/// `also` lists the other versions whose bytes may be on disk: one an
+/// interrupted checkout was writing, and the operation's other side (whose
+/// cleanly applied files stay on disk after `reset` takes them out of the
+/// index). A file holding exactly such bytes is the operation's, not the
+/// user's edit.
+pub async fn drop_skipped_step(
+    repo_root: &Path,
+    odb: &ObjectDatabase,
+    current: &Oid,
+    target: &Oid,
+    also: &[Oid],
+) -> Result<usize> {
     let index = Index::load(repo_root)?;
-    let head_tree = Tree::read(odb, &Commit::read(odb, head).await?.tree).await?;
+    let current_tree = Tree::read(odb, &Commit::read(odb, current).await?.tree).await?;
+    let target_tree = Tree::read(odb, &Commit::read(odb, target).await?.tree).await?;
     let norm = |p: &Path| p.to_string_lossy().replace('\\', "/");
 
-    // What the step left behind: HEAD with its staged changes on top.
-    let mut left = head_tree.clone();
+    // What the step left behind: `current` with its staged changes on top.
+    let mut left = current_tree;
     for p in index.deleted_paths() {
         left.remove_entry(&norm(p));
     }
@@ -482,20 +493,32 @@ pub async fn drop_skipped_step(repo_root: &Path, odb: &ObjectDatabase, head: &Oi
         let mode = FileMode::from_u32(e.mode).unwrap_or(FileMode::Regular);
         left.add_entry(TreeEntry::new(norm(&e.path), mode, e.oid));
     }
+    let stat = takewhale_versioning::StatCache::load(repo_root);
+    for also in also {
+        let other = Tree::read(odb, &Commit::read(odb, also).await?.tree).await?;
+        for (name, e) in &other.entries {
+            if target_tree.entries.get(name).map(|t| t.oid) != Some(e.oid)
+                && working_oid(repo_root, Path::new(name), &stat).is_some_and(|(w, _)| w == e.oid)
+            {
+                left.add_entry(e.clone());
+            }
+        }
+    }
     // An unresolved path's bytes are the step's whatever its entry says:
-    // leaving it out of `left` makes the diff below always rewrite it.
+    // leaving it out of `left` makes the diff below always rewrite it. One
+    // that `target` lacks stays in, so that the diff deletes its file.
     for p in index.unresolved_paths() {
-        if head_tree.has_entry(&norm(&p)) {
+        if target_tree.has_entry(&norm(&p)) {
             left.remove_entry(&norm(&p));
         }
     }
 
-    // Differential checkout from that state to HEAD touches only the paths
+    // Differential checkout from that state to `target` touches only the paths
     // that differ (sparse filter and case twins included).
     let sig = || Signature::now("Takewhale".to_string(), "takewhale@local".to_string());
     let left_commit = Commit::with_parents(
         left.write(odb).await?,
-        vec![*head],
+        vec![*current],
         sig(),
         sig(),
         "skipped step".to_string(),
@@ -503,14 +526,13 @@ pub async fn drop_skipped_step(repo_root: &Path, odb: &ObjectDatabase, head: &Oi
     .write(odb)
     .await?;
     CheckoutManager::new(odb, repo_root)
-        .checkout_diff(&left_commit, head)
+        .checkout_diff(&left_commit, target)
         .await?;
 
     let mut index = index;
     index.clear();
     index.save(repo_root)?;
-    takewhale_versioning::clear_merge_state(&repo_root.join(".takewhale"))?;
-    Ok(())
+    takewhale_versioning::clear_merge_state(&repo_root.join(".takewhale"))
 }
 
 /// Working-tree files that are neither tracked nor ignored.

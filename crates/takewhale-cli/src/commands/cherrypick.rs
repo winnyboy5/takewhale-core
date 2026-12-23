@@ -3,11 +3,12 @@
 
 use super::super::output::{self, ConflictStop};
 use super::super::repo::{create_storage_backend, find_repo_root};
+use crate::worktree_guard::HalfWritten;
 use anyhow::{Context, Result};
 use clap::Parser;
 use console::style;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use takewhale_versioning::{
     CheckoutManager, Commit, Index, MergeEngine, ObjectDatabase, Oid, Ref, RefDatabase, Tree,
@@ -291,13 +292,16 @@ impl CherryPickCmd {
             }
 
             match self
-                .apply_commit(&odb, &refdb, repo_root, &commit_oid, onto)
+                .apply_commit(&odb, &refdb, repo_root, &commit_oid, onto, (&resolved, idx))
                 .await
             {
                 Ok((merged_tree_oid, result_oid)) => {
                     picked_commits.push(commit_oid);
                     if self.no_commit {
                         onto = Some(result_oid);
+                        if !resuming {
+                            remove_state(repo_root)?;
+                        }
                     }
 
                     if !self.no_commit {
@@ -322,7 +326,7 @@ impl CherryPickCmd {
                                 // next. With nothing left after it there is
                                 // nothing to continue, so leave no state.
                                 if idx + 1 < self.commits.len() {
-                                    self.save_cherrypick_state(repo_root, &resolved, idx)
+                                    self.save_cherrypick_state(repo_root, &resolved, idx, None)
                                         .await?;
                                 } else {
                                     remove_state(repo_root)?;
@@ -335,6 +339,11 @@ impl CherryPickCmd {
                         // failure in the next one must not make it run twice.
                         if resuming {
                             write_rest_state(repo_root, new_oid, &resolved[idx + 1..])?;
+                        } else {
+                            // The state saved before this pick's write is
+                            // done with: a refusal in the next one must not
+                            // find it.
+                            remove_state(repo_root)?;
                         }
                     }
                 }
@@ -342,9 +351,14 @@ impl CherryPickCmd {
                     // J3: only a conflict is a stop to resume. Any other
                     // refusal leaves no state.
                     if e.downcast_ref::<ConflictStop>().is_none() {
+                        // A half-written pick is saved, so it can be undone.
+                        if let Some(HalfWritten(writing)) = e.downcast_ref() {
+                            self.save_cherrypick_state(repo_root, &resolved, idx, Some(*writing))
+                                .await?;
+                        }
                         return Err(e);
                     }
-                    self.save_cherrypick_state(repo_root, &resolved, idx)
+                    self.save_cherrypick_state(repo_root, &resolved, idx, None)
                         .await?;
 
                     if !output::machine_mode() {
@@ -401,6 +415,8 @@ impl CherryPickCmd {
         repo_root: &PathBuf,
         commit_oid: &Oid,
         onto: Option<Oid>,
+        // The list and this pick's place in it, saved before the first write.
+        (listed, idx): (&[String], usize),
     ) -> Result<(Oid, Oid)> {
         // Load the commit
         let commit = Commit::read(odb.as_ref(), commit_oid)
@@ -498,7 +514,14 @@ impl CherryPickCmd {
         };
         // Write temporary commit to get OID for checkout
         let temp_oid = commit_to_checkout.write(odb.as_ref()).await?;
-        checkout_mgr.checkout_commit(&temp_oid).await?;
+        // Saved before the first write: a cancel or crash part-way leaves a
+        // state that `--abort` and `--skip` can end (they put back what this
+        // pick wrote). A finished run removes it again.
+        self.save_cherrypick_state(repo_root, listed, idx, Some(temp_oid))
+            .await?;
+        if let Err(e) = checkout_mgr.checkout_commit(&temp_oid).await {
+            return Err(e.context(HalfWritten(temp_oid)));
+        }
 
         // `--no-commit` leaves the result staged as changes on top of HEAD,
         // deletions included (the commit path rebuilds nothing: the new
@@ -770,6 +793,13 @@ impl CherryPickCmd {
             );
         }
 
+        if state.writing.is_some() {
+            anyhow::bail!(
+                "The last pick did not finish writing. \
+                 Run `takewhale cherry-pick --abort` or `--skip`."
+            );
+        }
+
         // Create commit for current pick
         let takewhale_dir = repo_root.join(".takewhale");
         let storage = create_storage_backend(repo_root).await?;
@@ -874,7 +904,17 @@ impl CherryPickCmd {
         // to HEAD (other edits stay), index cleared, merge files removed. The
         // stop is over; the rest saves a new state only if it conflicts.
         if pending {
-            crate::worktree_guard::drop_skipped_step(repo_root, &odb, &head_oid).await?;
+            let writing = state.writing.as_deref().map(Oid::from_hex).transpose()?;
+            // Also the pick's own version: its cleanly applied files stay on
+            // disk even when `reset` took them out of the index.
+            let picked = state
+                .current_commit
+                .as_deref()
+                .map(Oid::from_hex)
+                .transpose()?;
+            let also: Vec<Oid> = writing.into_iter().chain(picked).collect();
+            crate::worktree_guard::drop_skipped_step(repo_root, &odb, &head_oid, &head_oid, &also)
+                .await?;
         }
 
         // Continue with remaining commits (skip current)
@@ -905,7 +945,7 @@ impl CherryPickCmd {
         cmd.start_cherrypick(repo_root).await
     }
 
-    async fn abort_cherrypick(&self, repo_root: &PathBuf) -> Result<Outcome> {
+    async fn abort_cherrypick(&self, repo_root: &Path) -> Result<Outcome> {
         let state_path = repo_root.join(".takewhale/CHERRY_PICK_STATE");
         if !state_path.exists() {
             anyhow::bail!("No cherry-pick in progress");
@@ -927,29 +967,31 @@ impl CherryPickCmd {
 
             let original_oid = Oid::from_hex(original_head)?;
 
-            // Update HEAD reference
-            let head = refdb.read("HEAD").await?;
-            if let Some(target) = head.target {
-                let reset_ref = Ref::new_direct(target, original_oid);
-                refdb.write(&reset_ref).await?;
-            }
-
-            // Restore working directory. WT-1: an abort must not take
-            // untracked files with it.
-            let tracked = crate::worktree_guard::tracked_paths_with_staged(
+            // Put back the files the picks changed; other edits and untracked
+            // files are kept (C9). The branch moves after the files.
+            let head_oid = refdb.resolve("HEAD").await?;
+            let writing = state.writing.as_deref().map(Oid::from_hex).transpose()?;
+            // Also the pick's own version: its cleanly applied files stay on
+            // disk even when `reset` took them out of the index.
+            let picked = state
+                .current_commit
+                .as_deref()
+                .map(Oid::from_hex)
+                .transpose()?;
+            let also: Vec<Oid> = writing.into_iter().chain(picked).collect();
+            crate::worktree_guard::drop_skipped_step(
                 repo_root,
                 &odb,
-                Some(&original_oid),
+                &head_oid,
+                &original_oid,
+                &also,
             )
             .await?;
-            let checkout_mgr = takewhale_versioning::CheckoutManager::new(&odb, repo_root)
-                .with_tracked_paths(tracked);
-            checkout_mgr.checkout_commit(&original_oid).await?;
 
-            // The index still stages the conflict; an empty one means clean.
-            let mut index = Index::load(repo_root)?;
-            index.clear();
-            index.save(repo_root)?;
+            // Update HEAD reference
+            let head = refdb.read("HEAD").await?;
+            let target = head.target.unwrap_or_else(|| "HEAD".to_owned());
+            refdb.write(&Ref::new_direct(target, original_oid)).await?;
         }
 
         // Clean up state
@@ -968,6 +1010,7 @@ impl CherryPickCmd {
         repo_root: &std::path::Path,
         all_commits: &[String],
         current_idx: usize,
+        writing: Option<Oid>,
     ) -> Result<()> {
         let takewhale_dir = repo_root.join(".takewhale");
         let refdb = RefDatabase::new(&takewhale_dir);
@@ -981,6 +1024,7 @@ impl CherryPickCmd {
             original_head: Some(original_head),
             current_commit,
             remaining_commits,
+            writing: writing.map(|o| o.to_hex()),
         };
 
         let state_json = serde_json::to_string_pretty(&state)?;
@@ -1039,6 +1083,7 @@ fn write_rest_state(repo_root: &std::path::Path, head: Oid, remaining: &[String]
         original_head: Some(head.to_hex()),
         current_commit: None,
         remaining_commits: remaining.to_vec(),
+        writing: None,
     };
     std::fs::write(
         repo_root.join(".takewhale/CHERRY_PICK_STATE"),
@@ -1059,6 +1104,8 @@ struct CherryPickState {
     original_head: Option<String>,
     current_commit: Option<String>,
     remaining_commits: Vec<String>,
+    /// The version whose checkout stopped part-way.
+    writing: Option<String>,
 }
 
 #[cfg(test)]

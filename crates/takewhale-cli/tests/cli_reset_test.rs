@@ -872,3 +872,79 @@ fn soft_reset_over_a_deletion_keeps_the_deletion_staged() {
     );
     assert!(ls.contains("c.txt"), "{ls}");
 }
+
+/// A repository with `art/a`, `art/b` and `art2/x` saved.
+fn art_repo() -> TempDir {
+    let t = TempDir::new().unwrap();
+    init_repo(t.path());
+    fs::create_dir(t.path().join("art")).unwrap();
+    fs::create_dir(t.path().join("art2")).unwrap();
+    for f in ["art/a", "art/b", "art2/x"] {
+        fs::write(t.path().join(f), "v1").unwrap();
+    }
+    run(t.path(), &["add", "-A"]);
+    run(t.path(), &["commit", "-m", "one"]);
+    t
+}
+
+fn run(dir: &Path, args: &[&str]) -> String {
+    let out = takewhale().args(args).current_dir(dir).assert().success();
+    String::from_utf8_lossy(&out.get_output().stdout).into_owned()
+}
+
+fn unstage(dir: &Path, path: &str) -> u64 {
+    let out = run(dir, &["--machine", "reset", "HEAD", "--", path]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    v["data"]["unstaged"].as_u64().unwrap()
+}
+
+#[test]
+fn reset_folder_takes_out_the_files_below_it_and_no_neighbour() {
+    let t = art_repo();
+    for f in ["art/a", "art/b", "art2/x"] {
+        fs::write(t.path().join(f), "version two").unwrap();
+    }
+    run(t.path(), &["add", "-A"]);
+
+    assert_eq!(unstage(t.path(), "art"), 2);
+    let st = run(t.path(), &["status", "--porcelain"]).replace('\\', "/");
+    for line in [" M art/a", " M art/b", "M  art2/x"] {
+        assert!(st.lines().any(|l| l == line), "{line}:\n{st}");
+    }
+    assert_eq!(
+        fs::read_to_string(t.path().join("art/a")).unwrap(),
+        "version two"
+    );
+    assert_eq!(unstage(t.path(), "art"), 0);
+}
+
+#[test]
+fn reset_takes_out_an_included_deletion_by_name_and_by_folder() {
+    let t = art_repo();
+    fs::remove_file(t.path().join("art/a")).unwrap();
+    fs::remove_file(t.path().join("art/b")).unwrap();
+    run(t.path(), &["add", "-A"]);
+
+    assert_eq!(unstage(t.path(), "art/a"), 1);
+    assert_eq!(unstage(t.path(), "art"), 1);
+    let st = run(t.path(), &["status", "--porcelain"]).replace('\\', "/");
+    for line in [" D art/a", " D art/b"] {
+        assert!(st.lines().any(|l| l == line), "{line}:\n{st}");
+    }
+    assert!(!t.path().join("art/a").exists());
+}
+
+#[test]
+fn reset_dot_counts_every_file_and_deletion() {
+    let t = art_repo();
+    fs::remove_file(t.path().join("art/a")).unwrap();
+    fs::write(t.path().join("art/b"), "version two").unwrap();
+    fs::write(t.path().join("new"), "n").unwrap();
+    run(t.path(), &["add", "-A"]);
+
+    assert_eq!(unstage(t.path(), "."), 3);
+    let st = run(t.path(), &["status", "--porcelain"]).replace('\\', "/");
+    for line in [" D art/a", " M art/b", "?? new"] {
+        assert!(st.lines().any(|l| l == line), "{line}:\n{st}");
+    }
+}

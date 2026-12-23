@@ -210,7 +210,9 @@ impl ResetCmd {
             )
             .await?;
             let mut discarded = std::mem::take(&mut at_risk.modified);
-            at_risk.staged_collisions.clear();
+            // Staged work at a path the target brings is discarded too, and
+            // an edit made after staging must be asked about (C3).
+            discarded.append(&mut at_risk.staged_collisions);
             at_risk.ensure_clean("reset --hard")?;
             discarded.extend(
                 crate::worktree_guard::staged_changes(repo_root, &odb, Some(&old_oid), &target_oid)
@@ -309,6 +311,20 @@ impl ResetCmd {
             self.reset_working_tree(repo_root, &odb, &old_oid, &target_oid)
                 .await?;
             Index::new().save(repo_root)?;
+        }
+
+        // C10: a hard reset ends a stopped merge, or `merge --continue` would
+        // still record it. A rebase, cherry-pick or revert writes the same
+        // files and keeps its own state, so those are left alone.
+        let sequencer = ["rebase-apply", "CHERRY_PICK_STATE", "REVERT_STATE"]
+            .iter()
+            .any(|marker| storage_path.join(marker).exists());
+        if mode == ResetMode::Hard
+            && !sequencer
+            && takewhale_versioning::clear_merge_state(storage_path)? > 0
+            && !self.quiet()
+        {
+            println!("{} The merge in progress was abandoned", style("✓").green());
         }
 
         if !self.quiet() {
@@ -442,21 +458,36 @@ impl ResetCmd {
         let mut unstaged_count = 0;
 
         for path in &self.paths {
-            if path == "." {
-                index.clear();
-                unstaged_count = 1;
-                if !self.quiet() {
-                    println!("{} Unstaged all files", style("✓").green());
-                }
+            let all = path == ".";
+            let scope = PathBuf::from(if all {
+                String::new()
             } else {
-                let path_buf = PathBuf::from(path.replace('\\', "/"));
-                if index.remove_entry(&path_buf).is_some() {
-                    unstaged_count += 1;
-                    if !self.quiet() {
-                        println!("{} Unstaged: {}", style("✓").green(), path);
-                    }
-                } else if !self.quiet() {
+                path.replace('\\', "/")
+            });
+            // `starts_with` compares whole components: the path itself and
+            // everything below it, never `art2` for `art`. An empty argument
+            // names nothing. Conflict markers stay: only `add` settles those.
+            let hit =
+                |p: &&PathBuf| (all || !scope.as_os_str().is_empty()) && p.starts_with(&scope);
+            let files: Vec<PathBuf> = index
+                .entries()
+                .map(|e| &e.path)
+                .chain(index.deleted_paths())
+                .filter(hit)
+                .cloned()
+                .collect();
+            for file in &files {
+                index.remove_entry(file);
+                index.unmark_deleted(file);
+            }
+            unstaged_count += files.len() as u64;
+            if !self.quiet() {
+                if all {
+                    println!("{} Unstaged all files", style("✓").green());
+                } else if files.is_empty() {
                     println!("{} Not staged: {}", style("ℹ").cyan(), path);
+                } else {
+                    println!("{} Unstaged: {}", style("✓").green(), path);
                 }
             }
         }
