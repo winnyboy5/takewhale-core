@@ -2,9 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [ main, develop ]
+    # The 0.9 release line and its fix branches run too (T4): before this,
+    # nothing on them was built on Mac or Linux.
+    branches: [ main, develop, 'feat/v0.9.0-rc.1', 'feat/takewhale-rename', 'wip/**' ]
   pull_request:
-    branches: [ main, develop ]
+    branches: [ main, develop, 'feat/v0.9.0-rc.1' ]
 
 env:
   CARGO_TERM_COLOR: always
