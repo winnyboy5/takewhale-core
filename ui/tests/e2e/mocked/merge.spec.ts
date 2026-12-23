@@ -157,7 +157,7 @@ test.describe('Merge: conflicts', () => {
     await expect(dlg).toContainText('Cancel this merge?')
     await expect(dlg).toContainText('go back to how they were')
     await expectNoAxeViolations(page)
-    await dlg.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await dlg.getByRole('button', { name: 'Keep merging' }).click()
     expect(await ipcCalls(page, 'repo_merge_control')).toHaveLength(0)
     await page.getByRole('button', { name: 'Cancel merge' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel merge' }).click()

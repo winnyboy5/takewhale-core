@@ -102,8 +102,9 @@ const bar = computed(() => (undo.running ? primaryBar(undo.running) : undefined)
       <Button size="sm" variant="ghost" @click="undo.error = null">Dismiss</Button>
     </div>
 
-    <div v-if="undo.revertConflicts.length" class="banner warn" role="alert" data-testid="revert-stopped">
-      <span>The undo stopped: {{ undo.revertConflicts.length }} {{ undo.revertConflicts.length === 1 ? 'file clashes' : 'files clash' }} ({{ undo.revertConflicts.join(', ') }}).</span>
+    <div v-if="undo.revertStopped" class="banner warn" role="alert" data-testid="revert-stopped">
+      <span v-if="undo.revertConflicts.length">The undo stopped: {{ undo.revertConflicts.length }} {{ undo.revertConflicts.length === 1 ? 'file clashes' : 'files clash' }} ({{ undo.revertConflicts.join(', ') }}).</span>
+      <span v-else>The undo stopped. Every file is decided.</span>
       <Button size="sm" variant="primary" :disabled="undo.busy" @click="undo.revertControl('continue')">Continue undo</Button>
       <Button size="sm" :disabled="undo.busy" @click="undo.revertControl('skip')">Skip this version</Button>
       <Button size="sm" variant="danger" :disabled="undo.busy" @click="undo.revertControl('abort')">Abandon undo</Button>

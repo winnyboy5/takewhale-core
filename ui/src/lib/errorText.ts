@@ -87,6 +87,15 @@ function tidy(m: string, period = false): string {
 // Server reasons arrive without a final full stop.
 const REASONS = new Set(['conflict', 'request_rejected', 'not_signed_in'])
 
+/**
+ * A job in several calls failed part-way: `done` says what already happened. It leads with words and
+ * stays short, or `plainError` would swap it for the generic line.
+ */
+export function partly(done: string, e: { message: string; details?: string }) {
+  const full = `${done} ${e.message}`
+  return { code: 'error', message: full.length <= 220 ? full : done, details: [e.details, e.message].filter(Boolean).join('\n') }
+}
+
 /** What a busy port says, with its number. */
 export const portBusy = (port: number | string) => `Port ${port} is used by another program. Use Change port to pick another one.`
 

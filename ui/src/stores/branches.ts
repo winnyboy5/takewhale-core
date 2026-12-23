@@ -6,7 +6,7 @@ import { expireUndo, headBranch, undoOffer } from '@/lib/undoOffer'
 import { useHistoryStore } from './history'
 import { useOpsStore } from './ops'
 import { useRepoStore } from './repo'
-import { sameRepo } from '@/lib/sameRepo'
+import { lateError, sameRepo, stillOpen } from '@/lib/sameRepo'
 
 /** Branches view state: list plus create / switch / rename / delete. */
 export const useBranchesStore = defineStore('branches', () => {
@@ -80,6 +80,11 @@ export const useBranchesStore = defineStore('branches', () => {
       }, () => done)
       return true
     } catch (e) {
+      if (!stillOpen(root)) {
+        // A failed Undo is not bannered: it raised its own toast.
+        if (!undo.again) lateError(label, root, e)
+        return false
+      }
       actionError.value = toApiError(e)
       retry.value = again
       return false
@@ -150,9 +155,12 @@ export const useBranchesStore = defineStore('branches', () => {
     if (!repo.path) return
     detail.value = null
     actionError.value = null
+    const root = repo.path
     try {
-      detail.value = await api.branchShow(repo.path, name)
+      const d = await api.branchShow(root, name)
+      if (stillOpen(root)) detail.value = d
     } catch (e) {
+      if (!stillOpen(root)) return lateError(`Read branch ${name}`, root, e)
       actionError.value = toApiError(e)
       retry.value = () => void show(name)
     }

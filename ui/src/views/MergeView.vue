@@ -159,7 +159,7 @@ const theirsMissing = computed(() => !merge.theirsCommit)
         <Button variant="primary" :disabled="merge.busy || !others.length" @click="openStart">Start a merge</Button>
         <p v-if="!others.length" class="muted">There is no other branch to merge yet.</p>
       </EmptyState>
-      <!-- The status report does not say whether a merge is under way, so these stay behind a disclosure. -->
+      <!-- A stopped merge shows above; these are for one the status did not report. -->
       <MoreOptions class="resume" label="Merge started in another tool?">
         <div class="resume-acts">
           <Button size="sm" :disabled="merge.busy" @click="merge.continue()">Finish merge</Button>
@@ -195,6 +195,7 @@ const theirsMissing = computed(() => !merge.theirsCommit)
       title="Cancel this merge?"
       description="Your choices are discarded and your files go back to how they were before the merge started."
       confirm-label="Cancel merge"
+      cancel-label="Keep merging"
       destructive
       @confirm="merge.abort()"
     />

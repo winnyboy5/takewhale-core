@@ -5,7 +5,7 @@ import { load, save } from '@/lib/persist'
 import { useIdentityStore } from './identity'
 import { useOpsStore } from './ops'
 import { useRepoStore } from './repo'
-import { sameRepo } from '@/lib/sameRepo'
+import { lateError, sameRepo, stillOpen } from '@/lib/sameRepo'
 
 const OWNER_KEY = 'tw.lock.owner'
 
@@ -69,6 +69,10 @@ export const useLocksStore = defineStore('locks', () => {
       await ops.track({ kind: 'other', label, bannered: true, retry: again }, () => run(root), () => done)
       return true
     } catch (e) {
+      if (!stillOpen(root)) {
+        lateError(label, root, e)
+        return false
+      }
       actionError.value = toApiError(e)
       // #231: set only on failure, so a refused or later call never replaces it.
       retry.value = again

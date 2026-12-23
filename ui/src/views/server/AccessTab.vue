@@ -117,6 +117,11 @@ async function remove() {
   gap: var(--space-3);
   width: 100%;
 }
+@media (max-width: 1100px) {
+  .selects {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .card.form {
   justify-items: stretch;
 }

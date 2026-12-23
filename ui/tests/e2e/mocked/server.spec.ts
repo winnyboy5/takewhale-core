@@ -379,7 +379,7 @@ test.describe('Server: People', () => {
 
   test('change role', async ({ page }) => {
     await boot(page, admin({ server_user_set_role: op() }), {}, 'People')
-    await page.getByRole('button', { name: 'Change what ana can do' }).click()
+    await page.getByRole('button', { name: 'Actions for ana' }).click(); await page.getByRole('menuitem', { name: 'Change role…' }).click()
     const dlg = page.getByRole('dialog', { name: 'Change what ana can do' })
     await dlg.getByRole('combobox', { name: 'What they can do' }).click()
     await page.getByRole('option', { name: 'Can manage (admin)' }).click()
@@ -392,8 +392,10 @@ test.describe('Server: People', () => {
   test('a disabled person is marked in words and can be enabled', async ({ page }) => {
     await boot(page, admin({ server_user_enable: op() }), {}, 'People')
     await expect(page.getByTestId('people').getByRole('row', { name: /omar/ })).toContainText('Cannot sign in')
-    await expect(page.getByRole('button', { name: 'Stop omar signing in' })).toHaveCount(0)
-    await page.getByRole('button', { name: 'Let omar sign in again' }).click()
+    await page.getByRole('button', { name: 'Actions for omar' }).click()
+    await expect(page.getByRole('menuitem', { name: 'Disable…' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Actions for omar' }).click(); await page.getByRole('menuitem', { name: 'Enable' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'server_user_enable')).length).toBe(1)
     const [c] = await ipcCalls(page, 'server_user_enable')
     expect(c!.args).toEqual({ server: LOCAL_URL, user: 'omar' })
@@ -401,12 +403,12 @@ test.describe('Server: People', () => {
 
   test('disable asks first', async ({ page }) => {
     await boot(page, admin({ server_user_disable: op() }), {}, 'People')
-    await page.getByRole('button', { name: 'Stop ana signing in' }).click()
+    await page.getByRole('button', { name: 'Actions for ana' }).click(); await page.getByRole('menuitem', { name: 'Disable…' }).click()
     await expect(page.getByRole('alertdialog')).toContainText('cannot sign in until you enable them again')
     await expectNoAxeViolations(page)
     await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click()
     expect(await ipcCalls(page, 'server_user_disable')).toHaveLength(0)
-    await page.getByRole('button', { name: 'Stop ana signing in' }).click()
+    await page.getByRole('button', { name: 'Actions for ana' }).click(); await page.getByRole('menuitem', { name: 'Disable…' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Disable' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'server_user_disable')).length).toBe(1)
     const [c] = await ipcCalls(page, 'server_user_disable')
@@ -415,7 +417,7 @@ test.describe('Server: People', () => {
 
   test('reset password', async ({ page }) => {
     await boot(page, admin({ server_user_reset_password: op() }), {}, 'People')
-    await page.getByRole('button', { name: 'Reset password for omar' }).click()
+    await page.getByRole('button', { name: 'Actions for omar' }).click(); await page.getByRole('menuitem', { name: 'Reset password…' }).click()
     const dlg = page.getByRole('dialog', { name: 'Reset password for omar' })
     await dlg.getByLabel('New password').fill(PW)
     await expectNoAxeViolations(page)

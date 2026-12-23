@@ -70,7 +70,10 @@ function togglePath(p: string, on: boolean | 'indeterminate') {
 
 async function save() {
   if (!stashable.value || ts.busy) return
-  if (await ts.save(message.value, true, pickedPaths.value)) {
+  // Everything picked: no path list, so it is one stash however long the list. Not with ignored files
+  // around: without paths the command sets those aside too.
+  const all = pickedPaths.value.length === changed.value.length && !repo.status?.ignored?.length
+  if (await ts.save(message.value, true, all ? [] : pickedPaths.value)) {
     message.value = ''
     picked.value = new Set()
   }

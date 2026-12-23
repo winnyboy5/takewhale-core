@@ -68,6 +68,14 @@ label {
   font: inherit;
   cursor: pointer;
 }
+.trigger :deep(span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trigger svg {
+  flex: none;
+}
 .trigger[data-placeholder] {
   color: var(--text-muted);
 }

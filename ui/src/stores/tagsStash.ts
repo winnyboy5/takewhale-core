@@ -11,6 +11,9 @@ import {
   type TagShowReport,
   type TagVerifyReport,
 } from '@/api'
+import { partly } from '@/lib/errorText'
+import { ProgressJoin } from '@/lib/staging'
+import { batchPaths } from './changes'
 import { useAction } from './action'
 import { useHistoryStore } from './history'
 import { useRepoStore } from './repo'
@@ -129,8 +132,35 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
   const save = (message: string, includeUntracked: boolean, paths: string[] = []) =>
     run(
       paths.length ? 'Shelve selected files' : 'Stash changes',
-      (root, report) => api.stashSave(root, message.trim() || null, includeUntracked, paths, report),
-      (r) => (r.oid ? (paths.length ? `Set aside ${paths.length} file${paths.length === 1 ? '' : 's'}` : 'Changes set aside') : 'Nothing to stash'),
+      async (root, report) => {
+        const text = message.trim()
+        // Only paths too long for one command line go in several calls, and so become several stashes.
+        const batches = paths.length ? batchPaths(paths, Infinity) : [paths]
+        const join = new ProgressJoin()
+        let done = 0
+        const made: string[] = []
+        let result!: Awaited<ReturnType<typeof api.stashSave>>
+        for (const [i, batch] of batches.entries()) {
+          const name = batches.length > 1 ? `${text || 'Selected files'} (${i + 1} of ${batches.length})` : text || null
+          try {
+            const r = await api.stashSave(root, name, includeUntracked, batch, (p) => report(join.map(p)))
+            if (r.oid) made.push(`"${text.slice(0, 40) || 'Selected files'} (${i + 1} of ${batches.length})"`)
+            if (!i || r.oid) result = r
+          } catch (e) {
+            if (!made.length) throw e
+            const names = made.length > 1 ? `${made[0]} to ${made.at(-1)}` : made[0]
+            throw partly(`Already set aside: ${names} (${done} of ${paths.length} files). The rest was not.`, toApiError(e))
+          }
+          join.next()
+          done += batch.length
+        }
+        return { ...result, made: made.length }
+      },
+      (r) => {
+        if (!r.oid) return 'Nothing to stash'
+        if (r.made > 1) return `Set aside in ${r.made} parts; restore all ${r.made} to get everything back`
+        return paths.length ? `Set aside ${paths.length} file${paths.length === 1 ? '' : 's'}` : 'Changes set aside'
+      },
     )
   const apply = (i: number, opts: StashRestore = {}) =>
     run(`Apply stash ${i}`, (root, report) => api.stashApply(root, i, opts, report), (r) => `Applied to ${r.files_updated ?? 0} files`)

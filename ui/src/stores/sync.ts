@@ -11,7 +11,7 @@ import { useMergeStore } from './merge'
 import { useOpsStore, type OpKind } from './ops'
 import { useRepoStore } from './repo'
 import { useServerStore } from './server'
-import { sameRepo } from '@/lib/sameRepo'
+import { lateError, sameRepo, stillOpen } from '@/lib/sameRepo'
 
 const KEY = 'tw.lastsync'
 /** The Sync page shows a failed transfer in its own banner, with the same action button. */
@@ -91,12 +91,17 @@ export const useSyncStore = defineStore('sync', () => {
     const again = safe ? sameRepo(root, () => void edit(label, run, safe)) : undefined
     try {
       const r = await ops.track({ kind: 'other', label, bannered: true, retry: again }, () => run(root))
+      if (!stillOpen(root)) return false
       token++ // a refresh still in flight must not put back an older list
       remotes.value = r.remotes
       loaded.value = true
       error.value = null
       return true
     } catch (e) {
+      if (!stillOpen(root)) {
+        lateError(label, root, e)
+        return false
+      }
       actionError.value = toApiError(e)
       // #231: the banner's Retry redoes this edit, never an older transfer.
       retry.value = again
@@ -166,9 +171,15 @@ export const useSyncStore = defineStore('sync', () => {
     actionError.value = null
     const again = sameRepo(root, () => void showRemote(name))
     try {
-      detail.value = await ops.track({ kind: 'other', label: `Check remote ${name}`, bannered: true, retry: again }, () => api.remoteShow(root, name), () => `Checked ${name}`)
+      const d = await ops.track({ kind: 'other', label: `Check remote ${name}`, bannered: true, retry: again }, () => api.remoteShow(root, name), () => `Checked ${name}`)
+      if (!stillOpen(root)) return false
+      detail.value = d
       return true
     } catch (e) {
+      if (!stillOpen(root)) {
+        lateError(`Check remote ${name}`, root, e)
+        return false
+      }
       actionError.value = toApiError(e)
       retry.value = again
       return false
@@ -204,17 +215,23 @@ export const useSyncStore = defineStore('sync', () => {
     try {
       const gate = await server.preflight(kind === 'push' ? sendUrl.value : mainUrl.value, kind === 'push' ? 'send' : kind === 'pull' ? 'get' : 'fetch')
       if (!gate.ok) {
+        if (!stillOpen(root)) {
+          if (gate.reason !== 'cancelled' && gate.error) lateError(LABEL[kind], root, gate.error)
+          return false
+        }
         if (gate.reason !== 'cancelled') actionError.value = gate.error ?? null
         return false
       }
     } finally {
       preflighting.value = false
     }
+    // An op without a banner raises its own error toast.
+    const bannered = onSyncPage()
     let id = ''
     const cancel = () => api.cancelOp(id)
     try {
       const done = await ops.track<FetchReport | PullReport | PushReport | MergeReport>(
-        { kind, bannered: onSyncPage(), label: publish ? `Publish branch ${publish}` : `${LABEL[kind]}${target ? ` ${target}` : ''}`, cancel, retry: again },
+        { kind, bannered, label: publish ? `Publish branch ${publish}` : `${LABEL[kind]}${target ? ` ${target}` : ''}`, cancel, retry: again },
         (report, opId) => {
           id = opId
           return kind === 'fetch'
@@ -224,10 +241,10 @@ export const useSyncStore = defineStore('sync', () => {
               : api.push(root, target, opId, report, opts as never)
         },
         (r) => (stoppedOnConflict(r) ? mergeSummary(r) : summarizeTransfer(kind as never, r as never)),
-        stoppedOnConflict,
+        (r) => stoppedOnConflict(r) && 'decide',
       )
       // A pull that meets a clash stops like Merge does: send the person to resolve it.
-      if (stoppedOnConflict(done)) {
+      if (stoppedOnConflict(done) && stillOpen(root)) {
         useMergeStore().apply(done, null, null)
         void router.push('/branches/merge')
       }
@@ -236,6 +253,10 @@ export const useSyncStore = defineStore('sync', () => {
       return true
     } catch (e) {
       const err = toApiError(e)
+      if (!stillOpen(root)) {
+        if (bannered) lateError(LABEL[kind], root, err)
+        return false
+      }
       if (err.code !== 'cancelled') actionError.value = err
       else stopped.value = `${LABEL[kind]} cancelled. Nothing is lost; run it again to continue.`
       return false

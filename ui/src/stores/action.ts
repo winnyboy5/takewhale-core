@@ -1,9 +1,9 @@
 import { computed, ref } from 'vue'
 import { toApiError, type ApiError, type Progress } from '@/api'
 import { useToast } from '@/components/useToast'
-import { useOpsStore } from './ops'
+import { useOpsStore, type Warn } from './ops'
 import { useRepoStore } from './repo'
-import { sameRepo } from '@/lib/sameRepo'
+import { lateError, sameRepo, stillOpen } from '@/lib/sameRepo'
 
 /**
  * One write at a time for a view's store: a busy flag, the last failure, and the running
@@ -25,7 +25,7 @@ export function useAction(after: () => Promise<unknown>) {
     label: string,
     fn: (root: string, report: (p: Progress) => void) => Promise<T>,
     summarize: (r: T) => string | undefined,
-    warn?: (r: T) => boolean,
+    warn?: (r: T) => Warn,
     /**
      * Offer Retry. Only for an action that cannot overwrite or remove anything when repeated later
      * without a question, carries no secret, and acts only on values fixed now. A function is what
@@ -34,6 +34,8 @@ export function useAction(after: () => Promise<unknown>) {
     safe: boolean | (() => unknown) = false,
     /** The view shows the result itself: no toast. */
     quiet = false,
+    /** A small step (one file decided): do not wait for the status, so the next one can start. */
+    background = false,
   ): Promise<{ value: T } | null> {
     if (busy.value) {
       const title = 'Still working on the last action'
@@ -45,7 +47,9 @@ export function useAction(after: () => Promise<unknown>) {
     busy.value = true
     error.value = null
     retry.value = undefined
-    const again = safe ? sameRepo(root, typeof safe === 'function' ? () => void safe() : () => void run(label, fn, summarize, warn, safe, quiet)) : undefined
+    const again = safe ? sameRepo(root, typeof safe === 'function' ? () => void safe() : () => void run(label, fn, summarize, warn, safe, quiet, background)) : undefined
+    let result: { value: T } | null = null
+    let failed: { e: unknown } | undefined
     try {
       const value = await ops.track(
         { kind: 'other', label, retry: again, quiet, bannered: true },
@@ -56,16 +60,29 @@ export function useAction(after: () => Promise<unknown>) {
         summarize,
         warn,
       )
-      return { value }
+      result = { value }
     } catch (e) {
-      error.value = toApiError(e)
-      retry.value = again
-      return null
+      failed = { e }
+      if (stillOpen(root)) {
+        error.value = toApiError(e)
+        retry.value = again
+      }
     } finally {
-      busy.value = false
       opId.value = null
-      await Promise.all([after(), repo.refresh()])
+      // Still busy: the status read here is this action's own, and the caller applies the result next.
+      const read = Promise.all([after(), repo.refresh()])
+      try {
+        if (!(background && result)) await read
+      } finally {
+        busy.value = false
+      }
     }
+    // No result to apply, or one that will be dropped: that read was ignored as our own, so read again.
+    if (!result || !stillOpen(root)) await repo.refresh()
+    // Asked after the refresh: the project can be switched during it too.
+    if (stillOpen(root)) return result
+    if (failed) lateError(label, root, failed.e)
+    return null
   }
 
   return { busy, error, running, retry, run }

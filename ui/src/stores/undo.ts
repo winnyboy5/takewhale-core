@@ -1,9 +1,11 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api, toApiError, type RestoreFailure, type RestoreReport } from '@/api'
+import { followStatus } from '@/lib/followStatus'
 import { shortOid } from '@/lib/history'
 import { headBranch } from '@/lib/undoOffer'
 import { useAction } from './action'
+import { batchPaths } from './changes'
 import { useHistoryStore } from './history'
 import { useRepoStore } from './repo'
 import { sameRepo } from '@/lib/sameRepo'
@@ -96,7 +98,7 @@ export const useUndoStore = defineStore('undo', () => {
         revs.length > 1 ? `Undo ${revs.length} versions` : `Undo ${shortOid(p.rev)}`,
         (root) => api.revert(root, revs, opts),
         (x) => (x.status === 'conflict' ? `Stopped: ${x.conflicts.length} files clash` : x.status === 'not_committed' ? 'Undone, not saved yet' : 'Undone with a new version'),
-        (x) => x.status === 'conflict',
+        (x) => x.status === 'conflict' && 'decide',
       )
       if (r) revertConflicts.value = r.value.status === 'conflict' ? r.value.conflicts : []
       return !!r
@@ -109,21 +111,27 @@ export const useUndoStore = defineStore('undo', () => {
       const changed = p.files.filter((f) => !f.isNew).map((f) => f.path)
       const fresh = p.files.filter((f) => f.isNew).map((f) => f.path)
       const both = async (root: string) => {
-        const a = changed.length ? await api.restore(root, changed, false) : null
-        let b: RestoreReport | null = null
-        try {
-          b = fresh.length ? await api.restore(root, fresh, true) : null
-        } catch (e) {
-          // The first call already discarded its files: report that, not just the error.
-          if (!a) throw e
-          const message = toApiError(e).message
-          b = { source: a.source, restored: [], deleted: [], unstaged: [], failed: fresh.map((path) => ({ path, message })) }
+        const done: RestoreReport[] = []
+        const calls = [
+          ...batchPaths(changed).map((batch) => ({ batch, deleteNew: false })),
+          ...batchPaths(fresh).map((batch) => ({ batch, deleteNew: true })),
+        ]
+        const failed: RestoreFailure[] = []
+        for (const [i, c] of calls.entries()) {
+          try {
+            done.push(await api.restore(root, c.batch, c.deleteNew))
+          } catch (e) {
+            // Earlier batches already discarded their files: report that, not just the error.
+            if (!i) throw e
+            const message = toApiError(e).message
+            failed.push(...calls.slice(i).flatMap((rest) => rest.batch.map((path) => ({ path, message }))))
+            break
+          }
         }
-        const merged = [a, b].filter((x): x is RestoreReport => !!x)
         return {
-          restored: merged.flatMap((x) => x.restored),
-          deleted: merged.flatMap((x) => x.deleted),
-          failed: merged.flatMap((x) => x.failed),
+          restored: done.flatMap((x) => x.restored),
+          deleted: done.flatMap((x) => x.deleted),
+          failed: [...done.flatMap((x) => x.failed), ...failed],
         }
       }
       const r = await run(
@@ -146,12 +154,37 @@ export const useUndoStore = defineStore('undo', () => {
       action === 'abort' ? 'Abandon undo' : 'Continue undo',
       (root) => api.revertControl(root, action),
       (x) => (x.status === 'conflict' ? 'Still stopped' : 'Done'),
-      (x) => x.status === 'conflict',
+      (x) => x.status === 'conflict' && 'decide',
       action === 'continue' && (() => revertControl(action)),
     )
     if (r) revertConflicts.value = r.value.status === 'conflict' ? r.value.conflicts : []
     return !!r
   }
 
-  return { pending, open, busy, error, running, retry, revertConflicts, discardFailed, ask, confirm, revertControl }
+  /** Also true with every file decided: the undo still has to be continued or abandoned. */
+  const revertStopped = computed(() => revertConflicts.value.length > 0 || useRepoStore().status?.operation?.kind === 'revert')
+
+  watch(
+    () => useRepoStore().path,
+    () => {
+      open.value = false
+      pending.value = null
+      error.value = null
+      retry.value = undefined
+      revertConflicts.value = []
+      discardFailed.value = []
+    },
+  )
+  // Found stopped, for example after a restart: the status names the files.
+  followStatus(
+    'revert',
+    busy,
+    // The status is the newer word on what still clashes, also after a step in a terminal.
+    (s) => {
+      if (s.unresolved) revertConflicts.value = s.unresolved
+    },
+    () => (revertConflicts.value = []),
+  )
+
+  return { revertStopped, pending, open, busy, error, running, retry, revertConflicts, discardFailed, ask, confirm, revertControl }
 })

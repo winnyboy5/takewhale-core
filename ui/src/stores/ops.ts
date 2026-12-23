@@ -35,6 +35,9 @@ export interface Bar {
   samples: Sample[]
 }
 
+/** How a result that is not a clean success ended: `'decide'` = stopped, waiting for the person. */
+export type Warn = boolean | 'decide'
+
 export interface Op {
   id: string
   /** The view shows the result itself: record it in Activity but raise no toast. */
@@ -47,6 +50,8 @@ export interface Op {
   startedAt: number
   finishedAt?: number
   status: OpStatus
+  /** Ended with a warning; `'decide'` when it stopped and waits for the person. */
+  warn?: Warn
   error?: ApiError
   summary?: string
   /** Re-run a failed op; set by `track`. */
@@ -206,11 +211,12 @@ export const useOpsStore = defineStore('ops', () => {
     syncTaskbar()
   }
 
-  function finish(id: string, summary?: string, at = Date.now(), warn = false, action?: ToastItem['action']) {
+  function finish(id: string, summary?: string, at = Date.now(), warn: Warn = false, action?: ToastItem['action']) {
     const op = get(id)
     if (!op || op.status !== 'running') return
     for (const b of op.bars.values()) b.done = true
     op.summary = summary
+    op.warn = warn
     end(op, 'done', at)
     if (!op.quiet) toast.push({ kind: warn ? 'warning' : 'success', title: op.label, description: summary, action })
   }
@@ -237,7 +243,7 @@ export const useOpsStore = defineStore('ops', () => {
     spec: OpSpec,
     fn: (report: (p: Progress) => void, id: string) => Promise<T>,
     summarize?: (result: T) => string | undefined,
-    warn?: (result: T) => boolean,
+    warn?: (result: T) => Warn,
   ): Promise<T> {
     const id = begin(spec)
     try {

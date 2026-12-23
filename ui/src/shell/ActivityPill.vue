@@ -64,10 +64,10 @@ const show = computed(() => !!op.value || !!ended.value)
       <ProgressBar class="mini" size="sm" :label="op.label" :value="bar?.len != null ? bar.pos : null" :max="bar?.len ?? 100" />
     </template>
     <template v-else-if="ended">
-      <TriangleAlert v-if="ended.status === 'failed'" :size="16" aria-hidden="true" />
+      <TriangleAlert v-if="ended.status === 'failed' || ended.warn" :size="16" aria-hidden="true" />
       <Check v-else :size="16" aria-hidden="true" />
       <strong>{{ ended.label }}</strong>
-      <span>{{ ended.status === 'failed' ? 'failed' : ended.status === 'cancelled' ? 'cancelled' : 'done' }}</span>
+      <span>{{ ended.status === 'failed' ? 'failed' : ended.status === 'cancelled' ? 'cancelled' : ended.warn === 'decide' ? 'needs you' : (ended.warn && ended.summary) || 'done' }}</span>
     </template>
   </button>
 </template>
@@ -75,8 +75,8 @@ const show = computed(() => !!op.value || !!ended.value)
 <style scoped>
 .pill {
   display: inline-flex;
-  flex: 0 1 auto;
-  min-width: min-content; /* label, bar and time left always fit; the section tabs give way first */
+  flex: 0 100 auto; /* gives way before the section tabs */
+  min-width: min-content;
   overflow: hidden;
   align-items: center;
   gap: var(--space-2);
@@ -91,6 +91,10 @@ const show = computed(() => !!op.value || !!ended.value)
   white-space: nowrap;
   cursor: pointer;
 }
+/* Running: shorten the label and the step text before the tabs lose room. */
+.pill:has(.mini) {
+  min-width: 240px;
+}
 .pill:hover {
   background: var(--surface-2);
 }
@@ -104,6 +108,12 @@ const show = computed(() => !!op.value || !!ended.value)
 .phase {
   flex: none;
   color: var(--text-muted);
+}
+.phase[aria-live] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* The bar gives way first. */
 .mini {

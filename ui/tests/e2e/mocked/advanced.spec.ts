@@ -65,8 +65,10 @@ test.describe('Advanced: rebase', () => {
 
   test('a clash lists the files; each is decided with the replayed version as "theirs"; continue finishes', async ({ page }) => {
     // Status names the rebase, the branch being moved, and the commit holding the other side.
-    const status = { ...fixture<Record<string, unknown>>('status_conflict'), operation: { kind: 'rebase', ours: 'main', ours_commit: OURS, theirs: C } }
-    await boot(page, 'Rebase', { rebase_start: fixture('rebase_conflict'), sequencer_control: fixture('rebase_done'), repo_status: status })
+    const status = { ...fixture<Record<string, unknown>>('status_conflict'), operation: { kind: 'rebase', ours: 'main', ours_commit: OURS, theirs: C }, unresolved: ['art/hero.psd', 'scenes/opening.blend'] }
+    // The status shows the rebase only while it runs: a stopped one would show before it is started.
+    const running = `(a, calls) => (calls.some((c) => c.cmd === 'rebase_start') && !calls.some((c) => c.cmd === 'sequencer_control') ? ${JSON.stringify(status)} : ${JSON.stringify(fixture('status_empty'))})`
+    await boot(page, 'Rebase', { rebase_start: fixture('rebase_conflict'), sequencer_control: fixture('rebase_done') }, {}, { repo_status: running })
     await page.getByRole('button', { name: 'Start rebase…' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Start rebase' }).click()
     const sum = page.getByTestId('rebase-summary')
@@ -94,7 +96,7 @@ test.describe('Advanced: rebase', () => {
     const dlg = page.getByRole('alertdialog')
     await expect(dlg).toContainText('Everything done so far is undone')
     await expectNoAxeViolations(page)
-    await dlg.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await dlg.getByRole('button', { name: 'Keep rebasing' }).click()
     expect(await ipcCalls(page, 'sequencer_control')).toHaveLength(0)
     await page.getByRole('button', { name: 'Cancel rebase' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel rebase' }).click()

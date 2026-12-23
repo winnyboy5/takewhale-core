@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { api, toApiError, type ApiError, type StatusReport } from '@/api'
 import type { FileStatus } from '@/components/StatusBadge.vue'
+import { partly } from '@/lib/errorText'
 import { buildTree, flatRows, flattenTree, type FileEntry, type Row, type TreeNode } from '@/lib/fileTree'
 import { load, save } from '@/lib/persist'
 import { isPendingPublish, takePendingPublish } from '@/lib/servers'
@@ -10,7 +11,7 @@ import { includeAction, mergeChanges, ProgressJoin, tickOf } from '@/lib/staging
 import { useHistoryStore } from './history'
 import { useOpsStore } from './ops'
 import { useRepoStore } from './repo'
-import { sameRepo } from '@/lib/sameRepo'
+import { lateError, sameRepo, stillOpen } from '@/lib/sameRepo'
 
 export type Group = 'staged' | 'unstaged'
 export type ViewMode = 'tree' | 'flat'
@@ -29,12 +30,12 @@ const ADD_BATCH = 200
 const ADD_BUDGET = 24_000
 
 /** Split paths into `add` batches capped by count and cumulative length; an oversized path gets its own batch. */
-export function batchPaths(paths: string[]): string[][] {
+export function batchPaths(paths: string[], max = ADD_BATCH): string[][] {
   const out: string[][] = []
   let cur: string[] = []
   let size = 0
   for (const p of paths) {
-    if (cur.length && (cur.length >= ADD_BATCH || size + p.length + 1 > ADD_BUDGET)) {
+    if (cur.length && (cur.length >= max || size + p.length + 1 > ADD_BUDGET)) {
       out.push(cur)
       cur = []
       size = 0
@@ -98,6 +99,13 @@ export const useChangesStore = defineStore('changes', () => {
   const error = ref<ApiError | null>(null)
 
   watch(mode, (m) => save('tw.changes.mode', m))
+  watch(
+    () => repo.path,
+    () => {
+      error.value = null
+      preview.value = null
+    },
+  )
 
   const stopped = computed(() => stoppedOperation(repo.status))
   const entries = computed(() => entriesOf(repo.status))
@@ -206,9 +214,11 @@ export const useChangesStore = defineStore('changes', () => {
         },
         () => (opts.dryRun ? `Preview: ${plural(dry, 'file')} would be included` : label.replace(/^Including/, 'Included')),
       )
+      if (!stillOpen(root)) return
       if (opts.dryRun) preview.value = `Preview only: ${dry} ${dry === 1 ? 'file' : 'files'} would be included. Nothing changed.`
       else clearSelection()
     } catch (e) {
+      if (!stillOpen(root)) return lateError(label, root, e)
       const err = toApiError(e)
       // Each step writes the index once, at its end: a stopped step includes nothing,
       // but steps that already finished stay included.
@@ -285,10 +295,11 @@ export const useChangesStore = defineStore('changes', () => {
         () => plural(counts.value.staged, 'file') + ' saved',
       )
       if (message.value.trim() === text) message.value = ''
-      clearSelection()
+      if (stillOpen(root)) clearSelection()
       publishNow = takePendingPublish(root)
     } catch (e) {
-      error.value = toApiError(e)
+      if (stillOpen(root)) error.value = toApiError(e)
+      else lateError(label, root, e)
     } finally {
       busy.value = null
       await repo.refresh()
@@ -361,10 +372,26 @@ export const useChangesStore = defineStore('changes', () => {
     error.value = null
     preview.value = null
     try {
-      await ops.track({ kind: 'other', label, bannered: true, retry: sameRepo(root, () => void unstagePaths(paths, label)) }, () => api.unstage(root, paths), () => label.replace(/^Excluding/, 'Excluded'))
-      clearSelection()
+      await ops.track(
+        { kind: 'other', label, bannered: true, retry: sameRepo(root, () => void unstagePaths(paths, label)) },
+        async () => {
+          let done = 0
+          for (const batch of batchPaths(paths)) {
+            try {
+              await api.unstage(root, batch)
+            } catch (e) {
+              if (!done) throw e
+              throw partly(`Only ${done} of ${paths.length} files were excluded.`, toApiError(e))
+            }
+            done += batch.length
+          }
+        },
+        () => label.replace(/^Excluding/, 'Excluded'),
+      )
+      if (stillOpen(root)) clearSelection()
     } catch (e) {
-      error.value = toApiError(e)
+      if (stillOpen(root)) error.value = toApiError(e)
+      else lateError(label, root, e)
     } finally {
       busy.value = null
       await repo.refresh()

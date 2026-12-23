@@ -36,14 +36,14 @@ const ICON = { success: CircleCheck, warning: TriangleAlert, error: CircleAlert,
 /* Unscoped: reka renders the viewport list and toast roots outside this component's scope id. */
 .tw-viewport {
   position: fixed;
-  right: var(--space-6);
-  top: calc(var(--space-6) + 48px); /* under the hub header, clear of the Save dock at the bottom */
+  left: var(--space-3);
+  /* over the sidebar, above Settings and Activity: clear of page buttons and the Save dock */
+  bottom: calc(var(--row-h-hub) + var(--control-h) + var(--space-8));
   z-index: 80;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  width: 380px;
-  max-width: calc(100vw - var(--space-8));
+  width: calc(var(--sidebar-w) - 2 * var(--space-3));
   margin: 0;
   padding: 0;
   list-style: none;
@@ -78,6 +78,7 @@ const ICON = { success: CircleCheck, warning: TriangleAlert, error: CircleAlert,
 .tw-txt {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere; /* long paths in a narrow toast */
 }
 .tw-t {
   font-weight: 600;
