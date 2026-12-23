@@ -26,6 +26,12 @@ pub struct AuthUser {
 
     /// Authentication method used
     pub auth_method: AuthMethod,
+
+    /// The account is an administrator today, whatever an API key of it holds.
+    pub owner_is_admin: bool,
+
+    /// What the API key itself was minted with; `None` for a sign-in.
+    pub key_rights: Option<Vec<String>>,
 }
 
 /// Implement FromRequestParts for AuthUser to enable it as an extractor
@@ -55,6 +61,14 @@ impl AuthUser {
     /// Check if user has specific permission
     pub fn has_permission(&self, permission: &str) -> bool {
         self.permissions.contains(&permission.to_string())
+    }
+
+    /// Whether the credential carries `permission`: an API key needs the right
+    /// itself, whatever its owner may do by role or grant.
+    pub fn key_allows(&self, permission: &str) -> bool {
+        self.key_rights
+            .as_ref()
+            .is_none_or(|rights| rights.iter().any(|p| p == permission))
     }
 
     /// Check if user has any of the specified permissions
@@ -149,9 +163,11 @@ impl AuthLayer {
                 .live_permissions(&claims.sub, claims.permissions)
                 .await?;
             return Ok(AuthUser {
+                owner_is_admin: permissions.iter().any(|p| p == "user:manage"),
                 user_id: claims.sub,
                 permissions,
                 auth_method: AuthMethod::Jwt,
+                key_rights: None,
             });
         }
 
@@ -167,11 +183,15 @@ impl AuthLayer {
                 let mut permissions = self
                     .live_permissions(&api_key_info.user_id, key_rights.clone())
                     .await?;
+                // Read before the key's list narrows the role's.
+                let owner_is_admin = permissions.iter().any(|p| p == "user:manage");
                 permissions.retain(|p| key_rights.contains(p));
                 return Ok(AuthUser {
                     user_id: api_key_info.user_id,
                     permissions,
                     auth_method: AuthMethod::ApiKey,
+                    owner_is_admin,
+                    key_rights: Some(key_rights),
                 });
             }
         }
@@ -342,6 +362,8 @@ mod tests {
             user_id: "test".to_string(),
             permissions: vec!["repo:read".to_string(), "repo:write".to_string()],
             auth_method: AuthMethod::Jwt,
+            owner_is_admin: false,
+            key_rights: None,
         };
 
         assert!(auth_user.has_permission("repo:read"));

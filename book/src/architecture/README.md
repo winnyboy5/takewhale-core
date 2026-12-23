@@ -88,7 +88,7 @@ When two branches change the same media file, Takewhale reports a conflict. It n
 | `TAKEWHALE_LOG_FORMAT` | Same as `--log-format`. Works for the command and the server |
 | `TAKEWHALE_LOG` | Log filter for the command. Falls back to `RUST_LOG` |
 | `RUST_LOG` | Log filter for the server |
-| `TAKEWHALE_METRICS_ADDR` | Turns on the server's Prometheus `/metrics` listener, for example `127.0.0.1:9090`. Off by default |
+| `TAKEWHALE_METRICS_ADDR` | Turns on the server's Prometheus `/metrics` listener, for example `127.0.0.1:9090`. The page has no sign-in, so keep it on loopback or behind a proxy. Off by default |
 
 The command uses `pretty` logs by default. The server uses `full`. An unknown log format is an error.
 

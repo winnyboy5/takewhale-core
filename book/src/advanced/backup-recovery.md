@@ -150,6 +150,7 @@ takewhale push --repair
 ```
 
 This checks the server's copy and sends again anything the server reports as damaged.
+It ends with an error if something cannot be repaired. Then run it on another computer that still has the files.
 
 ### Bring back a deleted branch
 

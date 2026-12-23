@@ -223,6 +223,14 @@ pub struct AppState {
     /// survived a crash.
     pub unverified_packs: RwLock<HashMap<String, HashSet<String>>>,
 
+    /// Objects verify-integrity found invalid and kept: their next upload
+    /// replaces a stored copy that does not read.
+    pub reported_bad:
+        std::sync::Mutex<std::collections::HashSet<(PathBuf, takewhale_versioning::Oid)>>,
+
+    /// One lock per project over checking and storing its first key.
+    pub escrow_locks: tokio::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+
     /// Millis-since-epoch of the last DATA-PLANE request this server saw
     /// (presigned pack URL mint, chunk download, batch-get). Background pack
     /// verification waits for this to go quiet before re-reading a pack out of
@@ -348,6 +356,8 @@ impl AppState {
             odb_cache: RwLock::new(HashMap::new()),
             pack_index: RwLock::new(HashMap::new()),
             unverified_packs: RwLock::new(HashMap::new()),
+            reported_bad: Default::default(),
+            escrow_locks: Default::default(),
             data_plane_activity: std::sync::atomic::AtomicU64::new(0),
             pack_verify_inflight: Mutex::new(HashMap::new()),
             locks: RwLock::new(HashMap::new()),
@@ -391,6 +401,8 @@ impl AppState {
             odb_cache: RwLock::new(HashMap::new()),
             pack_index: RwLock::new(HashMap::new()),
             unverified_packs: RwLock::new(HashMap::new()),
+            reported_bad: Default::default(),
+            escrow_locks: Default::default(),
             data_plane_activity: std::sync::atomic::AtomicU64::new(0),
             pack_verify_inflight: Mutex::new(HashMap::new()),
             locks: RwLock::new(HashMap::new()),
@@ -455,6 +467,8 @@ impl AppState {
             odb_cache: RwLock::new(HashMap::new()),
             pack_index: RwLock::new(HashMap::new()),
             unverified_packs: RwLock::new(HashMap::new()),
+            reported_bad: Default::default(),
+            escrow_locks: Default::default(),
             data_plane_activity: std::sync::atomic::AtomicU64::new(0),
             pack_verify_inflight: Mutex::new(HashMap::new()),
             locks: RwLock::new(HashMap::new()),

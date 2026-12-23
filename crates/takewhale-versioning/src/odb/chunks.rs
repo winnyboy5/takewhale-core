@@ -2230,6 +2230,8 @@ impl ObjectDatabase {
             let (first, back) = decompress_typed_keep(smart_comp.clone(), compressed_data).await?;
             match first {
                 Ok(d) => Ok(d),
+                // Ciphertext is never the content: say why it did not open.
+                Err(e) if takewhale_compression::is_sealed(&back) => Err(e.into()),
                 Err(_) => {
                     // Fallback to standard decompression
                     let (second, back) = decompress_keep(self.compressor.clone(), back).await?;
@@ -2350,6 +2352,9 @@ impl ObjectDatabase {
                 let (first, back) = decompress_typed_keep(smart_comp.clone(), data).await?;
                 match first {
                     Ok(d) => d,
+                    Err(e @ takewhale_compression::CompressionError::SealBroken(_)) => {
+                        return Err(e.into());
+                    }
                     Err(_) => decompress_keep(self.compressor.clone(), back).await?.0?,
                 }
             } else if self.compression_enabled {

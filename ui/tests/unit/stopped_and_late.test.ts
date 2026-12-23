@@ -148,7 +148,8 @@ describe('many files go in several calls', () => {
   })
 
   it('exclude: batches, and the error says how many were done', async () => {
-    api.unstage = vi.fn().mockResolvedValueOnce(null).mockRejectedValue({ code: 'error', message: 'it broke' })
+    api.unstage = vi.fn().mockResolvedValueOnce({ unstaged: 200 }).mockRejectedValue({ code: 'error', message: 'it broke' })
+    useRepoStore().status = { staged: paths.map((path) => ({ path, kind: 'added' })), modified: [], deleted: [], untracked: [] } as never
     const c = useChangesStore()
     c.selected = new Set(paths.map((p) => `changes:${p}`))
     await c.excludeSelected()

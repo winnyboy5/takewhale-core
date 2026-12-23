@@ -28,12 +28,16 @@ use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use futures::stream::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use takewhale_compression::SmartCompressor;
 use takewhale_security::auth::AuthUser;
+use takewhale_security::encryption::EncryptionKey;
+use takewhale_versioning::RefDatabase;
 
 use crate::encryption;
-use crate::handlers::check_permission;
+use crate::handlers::{check_permission, get_or_init_storage};
 use crate::state::AppState;
 
 /// A repository key in transit.
@@ -104,10 +108,41 @@ pub async fn put_encryption_key(
         StatusCode::BAD_REQUEST
     })?;
 
+    // Held over check and store, so two first keys cannot both be accepted.
+    let lock = Arc::clone(
+        state
+            .escrow_locks
+            .lock()
+            .await
+            .entry(repo_path.clone())
+            .or_default(),
+    );
+    let _guard = lock.lock().await;
+
+    // With no key file (lost, or left out of a restore) the project may still
+    // hold sealed data. Taking any key then would pass that data off as damaged.
+    let first = !encryption::has_escrowed_key(&repo_path);
+    if first
+        && let Some(why) = key_refusal(&state, &repo_path, &key_bytes)
+            .await
+            .map_err(|e| {
+                tracing::error!(repo = %repo, error = %e, "Could not check the offered key");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?
+    {
+        tracing::warn!(repo = %repo, %why, "Refused a key");
+        return Ok((StatusCode::CONFLICT, why).into_response());
+    }
+
     match encryption::store_repo_key(&repo_path, master, &key_bytes) {
         Ok(()) => {
+            // A database opened before the first key has none, and would be
+            // refused from now on.
+            if first {
+                state.odb_cache.write().await.remove(&repo_path);
+            }
             tracing::info!(repo = %repo, "Repository key escrowed");
-            Ok(StatusCode::NO_CONTENT)
+            Ok(StatusCode::NO_CONTENT.into_response())
         }
         Err(e) => {
             let msg = e.to_string();
@@ -124,6 +159,52 @@ pub async fn put_encryption_key(
             Err(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }
+}
+
+const OTHER_KEY: &str =
+    "this project already holds data sealed with another key; the original key is needed";
+
+/// Why `key_bytes` must not become the project's key, or `None` if it may.
+///
+/// Only a help against a mistake, since nothing is ever deleted for not
+/// opening: refused when a sealed branch or tag tip was read and none opens.
+async fn key_refusal(
+    state: &AppState,
+    repo_path: &std::path::Path,
+    key_bytes: &[u8],
+) -> anyhow::Result<Option<String>> {
+    // A key of the wrong length is refused by `store_repo_key`.
+    let Ok(key) = EncryptionKey::from_bytes(key_bytes.to_vec()) else {
+        return Ok(None);
+    };
+    let compressor = SmartCompressor::new().with_key(key);
+    let storage = get_or_init_storage(state, repo_path)
+        .await
+        .map_err(|status| anyhow::anyhow!("cannot open the storage: {status}"))?;
+    let refdb = RefDatabase::new(repo_path.join(".takewhale"));
+    let mut names = refdb.list("heads").await?;
+    names.extend(refdb.list("tags").await?);
+
+    let mut tips = futures::stream::iter(names)
+        .map(|name| {
+            let (refdb, storage) = (&refdb, &storage);
+            async move {
+                let oid = refdb.read_if_exists(&name).await.ok()??.oid?;
+                storage.get(&oid.to_hex()).await.ok()
+            }
+        })
+        .buffer_unordered(16);
+    let mut shut = false;
+    while let Some(data) = tips.next().await {
+        let Some(data) = data.filter(|d| takewhale_compression::is_sealed(d)) else {
+            continue;
+        };
+        if compressor.open_bytes(&data).is_ok() {
+            return Ok(None);
+        }
+        shut = true;
+    }
+    Ok(shut.then(|| OTHER_KEY.to_string()))
 }
 
 /// `GET /:repo/encryption-key` — fetch this repository's escrowed key.

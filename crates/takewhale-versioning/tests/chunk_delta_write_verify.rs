@@ -94,3 +94,208 @@ async fn delta_declaring_an_oversized_result_is_refused_and_not_stored() {
         "oversized delta went live"
     );
 }
+
+/// A stored delta whose seal is broken reads as damage, the wording `fsck`
+/// restores from, not as something it could not read.
+#[tokio::test]
+async fn a_damaged_sealed_delta_reads_as_damage() {
+    use takewhale_compression::EncryptionKey;
+    let key = || EncryptionKey::from_bytes(vec![7; 32]).unwrap();
+    let storage = Arc::new(MockBackend::new());
+    let open = || {
+        ObjectDatabase::with_smart_compression(storage.clone(), 100).with_at_rest_key(Some(key()))
+    };
+    let base = b"base chunk bytes, long enough to delta against. ".repeat(64);
+    let mut target = base.clone();
+    target.extend_from_slice(b" tail");
+    let (base_id, id) = (Oid::hash(&base), Oid::hash(&target));
+    open().write_full_chunk(&base_id, &base).await.unwrap();
+    let delta = SmartCompressor::new()
+        .with_key(key())
+        .compress_typed(
+            &DeltaEncoder::encode(&base, &target).to_bytes(),
+            takewhale_compression::ObjectType::Unknown,
+        )
+        .unwrap();
+    open()
+        .write_chunk_delta(&id, &base_id, &delta)
+        .await
+        .unwrap();
+
+    let path = format!("chunk-deltas/{}", id.to_hex());
+    let mut stored = storage.get(&path).await.unwrap();
+    assert!(stored.starts_with(b"MGEN"), "fixture: sealed");
+    *stored.last_mut().unwrap() ^= 0xFF;
+    storage.put(&path, &stored).await.unwrap();
+
+    let err = open().get_chunk(&id).await.unwrap_err();
+    assert!(format!("{err:#}").contains("integrity check"), "{err:#}");
+}
+
+/// The same for a whole-object delta and for a delta base inside a pack.
+#[tokio::test]
+async fn a_damaged_sealed_object_delta_or_packed_base_reads_as_damage() {
+    use takewhale_compression::EncryptionKey;
+    use takewhale_versioning::{ObjectType, PackWriter};
+    let key = || EncryptionKey::from_bytes(vec![7; 32]).unwrap();
+    let keyed = |storage: &Arc<MockBackend>| {
+        ObjectDatabase::with_smart_compression(storage.clone(), 100).with_at_rest_key(Some(key()))
+    };
+
+    let storage = Arc::new(MockBackend::new());
+    let mut base = vec![b'a'; 10_000];
+    base.extend_from_slice(b"UNIQUE_TAIL_BASE");
+    let mut target = vec![b'a'; 10_000];
+    target.extend_from_slice(b"UNIQUE_TAIL_TARG");
+    let odb = keyed(&storage);
+    let base_oid = odb.write(ObjectType::Blob, &base).await.unwrap();
+    let oid = odb
+        .write_delta_against_base(ObjectType::Blob, &target, "f.bin", base_oid)
+        .await
+        .unwrap()
+        .expect("fixture: delta accepted");
+    let path = format!("deltas/{}", oid.to_hex());
+    let mut stored = storage.get(&path).await.unwrap();
+    assert!(stored.starts_with(b"MGEN"), "fixture: sealed");
+    *stored.last_mut().unwrap() ^= 0xFF;
+    storage.put(&path, &stored).await.unwrap();
+    let err = keyed(&storage).read(&oid).await.unwrap_err();
+    assert!(format!("{err:#}").contains("integrity check"), "{err:#}");
+
+    let storage = Arc::new(MockBackend::new());
+    let mut sealed = SmartCompressor::new()
+        .with_key(key())
+        .seal_bytes(base.clone())
+        .unwrap();
+    *sealed.last_mut().unwrap() ^= 0xFF;
+    let mut pack = PackWriter::new();
+    pack.add_object(base_oid, ObjectType::Blob, &sealed);
+    pack.add_delta_object(
+        oid,
+        base_oid,
+        &DeltaEncoder::encode(&base, &target).to_bytes(),
+    );
+    storage
+        .put("packs/delta.pack", &pack.finalize())
+        .await
+        .unwrap();
+    let err = keyed(&storage).read(&oid).await.unwrap_err();
+    assert!(format!("{err:#}").contains("integrity check"), "{err:#}");
+}
+
+/// A damaged base is an error, not its ciphertext: that must not be kept in
+/// memory and handed out as the base's content.
+#[tokio::test]
+async fn a_damaged_delta_base_is_not_cached_as_its_content() {
+    use takewhale_compression::EncryptionKey;
+    use takewhale_versioning::ObjectType;
+    let key = EncryptionKey::from_bytes(vec![7; 32]).unwrap();
+    let storage = Arc::new(MockBackend::new());
+    let mut base = vec![b'a'; 10_000];
+    base.extend_from_slice(b"UNIQUE_TAIL_BASE");
+    let mut target = vec![b'a'; 10_000];
+    target.extend_from_slice(b"UNIQUE_TAIL_TARG");
+    let writer = ObjectDatabase::with_smart_compression(storage.clone(), 100)
+        .with_at_rest_key(Some(EncryptionKey::from_bytes(vec![7; 32]).unwrap()));
+    let base_oid = writer.write(ObjectType::Blob, &base).await.unwrap();
+    let oid = writer
+        .write_delta_against_base(ObjectType::Blob, &target, "f.bin", base_oid)
+        .await
+        .unwrap()
+        .expect("fixture: delta accepted");
+    let mut stored = storage.get(&base_oid.to_hex()).await.unwrap();
+    *stored.last_mut().unwrap() ^= 0xFF;
+    storage.put(&base_oid.to_hex(), &stored).await.unwrap();
+
+    let odb =
+        ObjectDatabase::with_smart_compression(storage.clone(), 100).with_at_rest_key(Some(key));
+    let err = odb.read(&oid).await.unwrap_err();
+    assert!(format!("{err:#}").contains("integrity check"), "{err:#}");
+    assert!(odb.read(&base_oid).await.is_err());
+}
+
+/// A sealed packed object read without a key is not damaged: the reader must
+/// say that the key is missing.
+#[tokio::test]
+async fn a_sealed_packed_object_without_a_key_is_not_called_damaged() {
+    use takewhale_compression::EncryptionKey;
+    use takewhale_versioning::{ObjectType, PackWriter};
+    let content = b"packed and sealed".to_vec();
+    let sealed = SmartCompressor::new()
+        .with_key(EncryptionKey::from_bytes(vec![7; 32]).unwrap())
+        .seal_bytes(content.clone())
+        .unwrap();
+    let oid = Oid::hash(&content);
+    let mut pack = PackWriter::new();
+    pack.add_object(oid, ObjectType::Blob, &sealed);
+    let storage = Arc::new(MockBackend::new());
+    storage
+        .put("packs/sealed.pack", &pack.finalize())
+        .await
+        .unwrap();
+
+    let err = ObjectDatabase::with_smart_compression(storage, 100)
+        .read(&oid)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("no encryption key"), "{err:#}");
+}
+
+/// A plain base that reads but has other content is refused, and not kept in
+/// memory under the base's id.
+#[tokio::test]
+async fn a_delta_base_with_wrong_content_is_refused() {
+    use takewhale_versioning::ObjectType;
+    let storage = Arc::new(MockBackend::new());
+    let mut base = vec![b'a'; 10_000];
+    base.extend_from_slice(b"UNIQUE_TAIL_BASE");
+    let mut target = vec![b'a'; 10_000];
+    target.extend_from_slice(b"UNIQUE_TAIL_TARG");
+    let writer = ObjectDatabase::with_smart_compression(storage.clone(), 100);
+    let base_oid = writer.write(ObjectType::Blob, &base).await.unwrap();
+    let oid = writer
+        .write_delta_against_base(ObjectType::Blob, &target, "f.bin", base_oid)
+        .await
+        .unwrap()
+        .expect("fixture: delta accepted");
+    let other = SmartCompressor::new()
+        .compress_typed(&target, takewhale_compression::ObjectType::Unknown)
+        .unwrap();
+    storage.put(&base_oid.to_hex(), &other).await.unwrap();
+
+    let odb = ObjectDatabase::with_smart_compression(storage.clone(), 100);
+    let err = odb.read(&oid).await.unwrap_err();
+    assert!(format!("{err:#}").contains("integrity check"), "{err:#}");
+    assert!(odb.read(&base_oid).await.is_err());
+}
+
+/// A delta in the middle of a chain that rebuilds other bytes is refused, and
+/// those bytes are not kept in memory under its id.
+#[tokio::test]
+async fn a_wrong_intermediate_delta_result_is_not_cached() {
+    let storage = Arc::new(MockBackend::new());
+    let [base, mid, top] =
+        [&b"base bytes "[..], b"middle bytes ", b"top bytes "].map(|c| c.repeat(64));
+    let [base_id, mid_id, top_id] = [&base, &mid, &top].map(|c| Oid::hash(c));
+    let loose = SmartCompressor::new()
+        .compress_typed(&base, takewhale_compression::ObjectType::Unknown)
+        .unwrap();
+    storage.put(&base_id.to_hex(), &loose).await.unwrap();
+    // The middle delta rebuilds `top` instead of `mid`.
+    for (id, delta, from, depth) in [
+        (mid_id, payload(&base, &top), base_id, 1),
+        (top_id, payload(&mid, &top), mid_id, 2),
+    ] {
+        let key = format!("deltas/{}", id.to_hex());
+        storage.put(&key, &delta).await.unwrap();
+        let meta = format!("base:{}:depth:{depth}", from.to_hex());
+        storage
+            .put(&format!("{key}.meta"), meta.as_bytes())
+            .await
+            .unwrap();
+    }
+
+    let odb = ObjectDatabase::with_smart_compression(storage.clone(), 100);
+    assert!(odb.read(&top_id).await.is_err());
+    assert!(odb.read(&mid_id).await.is_err());
+}

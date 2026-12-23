@@ -221,12 +221,12 @@ describe('changes options', () => {
     expect(c.preview).toBe('Stopped. 200 of 250 files were included. You can include the rest later.')
   })
 
-  it('unstage sends paths; Unstage all sends a dot', async () => {
+  it('unstage sends paths; Unstage all sends the included rows', async () => {
     await open()
     const c = useChangesStore()
     api.unstage.mockResolvedValue({})
     await c.unstageAll()
-    expect(api.unstage).toHaveBeenCalledWith('/repos/hero', ['.'])
+    expect(api.unstage).toHaveBeenCalledWith('/repos/hero', ['a.psd'])
     c.select('a.psd')
     await c.excludeSelected()
     expect(api.unstage).toHaveBeenLastCalledWith('/repos/hero', ['a.psd'])

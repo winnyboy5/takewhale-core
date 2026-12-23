@@ -332,7 +332,7 @@ test('H-07 Revert a version', async () => {
   rec.note(`stopped banner: ${banner} | alerts ${JSON.stringify(await visibleErrors(page)).slice(0, 400)} | status ${await status(rec)}`)
   rec.check(banner.length > 0, 'a conflicting undo stops with a banner and choices', JSON.stringify(await visibleErrors(page)).slice(0, 200))
   rec.check(!/os error|panicked|exit code/i.test(banner), 'banner is in plain words')
-  await rec.step('Abandon undo', async () => { await page.getByRole('button', { name: 'Abandon undo' }).click().catch(() => rec.note('no Abandon button')); await page.waitForTimeout(4000) })
+  await rec.step('Abandon undo', async () => { await page.getByRole('button', { name: 'Abandon undo' }).click().catch(() => rec.note('no Abandon button')); await page.getByRole('alertdialog').getByRole('button', { name: 'Abandon undo' }).click().catch(() => rec.note('no Abandon dialog')); await page.waitForTimeout(4000) })
   rec.check((await head(rec)) === base, 'abandon leaves the branch where it was')
   const afterAbort = await tree()
   rec.check(sameTree(before, afterAbort), 'abandon restores every file byte for byte', Object.keys(afterAbort).filter((k) => before[k] !== afterAbort[k]).concat(Object.keys(before).filter((k) => !(k in afterAbort))).join(','))

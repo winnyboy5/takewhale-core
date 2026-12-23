@@ -777,6 +777,11 @@ impl ObjectDatabase {
                 drop(base_data);
                 drop(delta);
 
+                // Before it is cached under its id.
+                if Oid::hash(&reconstructed) != oid {
+                    anyhow::bail!("delta base {oid} failed integrity check: wrong content");
+                }
+
                 // Cache (small objects only) and return
                 self.cache_result(oid, &reconstructed).await;
                 return Ok(reconstructed);
@@ -788,9 +793,14 @@ impl ObjectDatabase {
             let key = oid.to_hex();
             if let Ok(storage_data) = self.storage.get(&key).await {
                 let data = if let Some(smart_comp) = &self.smart_compressor {
-                    decompress_typed_blocking(smart_comp.clone(), storage_data.clone())
-                        .await
-                        .unwrap_or(storage_data)
+                    match decompress_typed_blocking(smart_comp.clone(), storage_data.clone()).await
+                    {
+                        Ok(data) => data,
+                        Err(e) if takewhale_compression::is_sealed(&storage_data) => {
+                            return Err(e.into());
+                        }
+                        Err(_) => storage_data,
+                    }
                 } else {
                     let fallback = storage_data.clone();
                     decompress_blocking(self.compressor.clone(), storage_data)
@@ -798,6 +808,10 @@ impl ObjectDatabase {
                         .unwrap_or(fallback)
                 };
 
+                // Before it is cached under the base's id.
+                if Oid::hash(&data) != oid {
+                    anyhow::bail!("delta base {oid} failed integrity check: wrong content");
+                }
                 self.cache_result(oid, &data).await;
                 return Ok(data);
             }

@@ -3,6 +3,7 @@
 
 //! Compression error types
 
+use takewhale_security::encryption::EncryptionError;
 use thiserror::Error;
 
 /// Result type alias for compression operations
@@ -48,9 +49,10 @@ pub enum CompressionError {
     /// A sealed (MGEN) object did not open with the configured key: a byte
     /// was changed or the envelope was cut short. The key itself was checked
     /// against the repository before use, so this is damage, not a wrong key,
-    /// and readers may treat it like a failed hash check. A missing key is
+    /// and readers may treat it like a failed hash check (the message says
+    /// "integrity check", which is what `fsck` looks for). A missing key is
     /// not this: it stays [`CompressionError::DecompressionFailed`].
-    #[error("sealed object does not open: {0}")]
+    #[error("sealed object failed integrity check: {0}")]
     SealBroken(String),
 
     /// Generic error for opaque error types
@@ -140,5 +142,19 @@ mod tests {
         let io_err = std::io::Error::other("read failed");
         let comp_err = CompressionError::from(io_err);
         assert!(comp_err.is_io());
+    }
+}
+
+impl CompressionError {
+    /// Why an envelope did not open. A failed tag or a cut-short envelope
+    /// means the bytes or the key are wrong; anything else is a failed
+    /// decompression.
+    pub(crate) fn from_open(context: &str, e: EncryptionError) -> Self {
+        match e {
+            EncryptionError::DecryptionFailed(_) | EncryptionError::InvalidCiphertext(_) => {
+                Self::SealBroken(format!("{context}: {e}"))
+            }
+            _ => Self::decompression_failed(format!("{context}: {e}")),
+        }
     }
 }

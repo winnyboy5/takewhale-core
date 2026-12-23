@@ -221,6 +221,7 @@ test.describe('History: filters and undo options', () => {
     const banner = page.getByTestId('revert-stopped')
     await expect(banner.getByRole('button', { name: 'Continue undo' })).toBeVisible()
     await banner.getByRole('button', { name: 'Skip this version' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Skip this version' }).click()
     await expect.poll(() => args(page, 'repo_revert_control')).toMatchObject([{ action: 'skip' }])
   })
 })

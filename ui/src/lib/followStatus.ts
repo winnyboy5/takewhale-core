@@ -28,3 +28,16 @@ export function followStatus(kind: OperationKind, busy: Ref<boolean>, found: (s:
     { immediate: true },
   )
 }
+
+/**
+ * The status is the newer word on what is still undecided: a file it no longer lists was decided,
+ * one it lists is not, also when the list here never had it.
+ */
+export function mergeUnresolved<T extends { path: string; resolved: unknown }>(list: T[], unresolved: string[], add: (path: string) => T): T[] {
+  const left = new Set(unresolved)
+  const known = new Set(list.map((c) => c.path))
+  return [
+    ...list.map((c) => ({ ...c, resolved: left.has(c.path) ? null : (c.resolved ?? 'staged') })),
+    ...unresolved.filter((path) => !known.has(path)).map(add),
+  ]
+}

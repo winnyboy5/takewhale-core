@@ -12,7 +12,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
-use takewhale_compression::SmartCompressor;
+use takewhale_compression::{SmartCompressor, TypeAwareCompressor};
 use takewhale_security::auth::{ApiKeyAuth, JwtAuth, User, user::Role};
 use takewhale_security::encryption::EncryptionKey;
 use takewhale_server::{AppState, create_router};
@@ -145,6 +145,59 @@ async fn a_broken_branch_file_refuses_the_push() {
     }
 }
 
+#[tokio::test]
+async fn a_broken_branch_is_replaced_only_by_delete_or_explicit_force() {
+    let f = no_auth();
+    let branch = f.takewhale.join("refs/heads/main");
+    let tip = Oid::hash(b"new").to_hex();
+    // (delete, force, lease) and whether it goes through.
+    for (delete, force, lease, applied) in [
+        (false, false, false, false),
+        (false, false, true, false),
+        (true, false, true, false),
+        (false, true, false, true),
+        (true, false, false, true),
+    ] {
+        std::fs::write(&branch, "not an id\n").unwrap();
+        let new_oid = if delete { "" } else { tip.as_str() };
+        let body = json!({
+            "updates": [{"name": "refs/heads/main", "old_oid": null,
+                         "new_oid": new_oid, "delete": delete}],
+            "force": force,
+            "force_with_lease": lease,
+        });
+        let (status, answer) = send(&f.state, "POST", "/repoA/refs/update", None, body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer["success"],
+            json!(applied),
+            "{delete} {force} {lease}: {answer}"
+        );
+        if applied {
+            assert_eq!(info_refs(&f.state).await.0, StatusCode::OK);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_head_refuses_a_delete() {
+    let f = no_auth();
+    assert!(push_ref(&f.state, "refs/heads/main", Oid::hash(b"tip")).await);
+    std::fs::write(f.takewhale.join("HEAD"), "").unwrap();
+    // The branches are still listed, so the project can be worked on.
+    let (status, listed) = info_refs(&f.state).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["refs"][0]["name"], "refs/heads/main", "{listed}");
+    let body = json!({
+        "updates": [{"name": "refs/heads/main", "old_oid": null, "new_oid": "", "delete": true}],
+        "force": false,
+        "force_with_lease": false,
+    });
+    let (_, answer) = send(&f.state, "POST", "/repoA/refs/update", None, body).await;
+    assert_eq!(answer["success"], json!(false), "{answer}");
+    assert!(f.takewhale.join("refs/heads/main").exists());
+}
+
 async fn info_refs(state: &Arc<AppState>) -> (StatusCode, Value) {
     send(state, "GET", "/repoA/info/refs", None, Value::Null).await
 }
@@ -156,6 +209,7 @@ async fn files_that_are_not_refs_are_left_out_of_the_list() {
         ".DS_Store",
         "desktop.ini",
         "Thumbs.db",
+        "._main",
         "main.1.ThreadId(1).0.mgtmp",
     ] {
         std::fs::write(f.takewhale.join("refs/heads").join(name), b"\0junk").unwrap();
@@ -181,6 +235,8 @@ async fn an_unlistable_refs_folder_is_not_an_empty_project() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+// Elsewhere the two spellings are two refs.
+#[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
 async fn the_current_branch_cannot_be_deleted_under_another_case() {
     let f = no_auth();
@@ -399,4 +455,300 @@ async fn a_clone_lists_ten_thousand_large_files() {
 
     assert_eq!(large.len(), 10_000);
     assert!(client_db.exists(&tree_oid).await.unwrap());
+}
+
+/// A server with a master key whose project holds the repository key `[9; 32]`.
+fn keyed() -> Fixture {
+    let dir = TempDir::new().unwrap();
+    let takewhale = repo_dirs(&dir);
+    let master = || EncryptionKey::from_bytes(vec![1; 32]).unwrap();
+    takewhale_server::encryption::store_repo_key(&dir.path().join(REPO), &master(), &[9; 32])
+        .unwrap();
+    let state =
+        Arc::new(AppState::new(dir.path().to_path_buf()).with_encryption_master(Some(master())));
+    Fixture {
+        _dir: dir,
+        state,
+        takewhale,
+    }
+}
+
+/// `sealed` uses `[7; 32]`, not the key this server holds: nothing shows the
+/// objects are damaged, so they are reported and kept.
+#[tokio::test]
+async fn good_objects_under_another_key_are_never_evicted() {
+    let f = keyed();
+    open_project(&f.state, None).await;
+    let (storage, _) = odb(&f.takewhale).await;
+    let oids: Vec<String> = [&b"one"[..], &b"two"[..]]
+        .iter()
+        .map(|c| Oid::hash(c).to_hex())
+        .collect();
+    storage.put(&oids[0], &sealed(b"one")).await.unwrap();
+    storage.put(&oids[1], &sealed(b"two")).await.unwrap();
+
+    let (status, answer) = verify(&f.state, &[&oids[0], &oids[1]], true).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["invalid"].as_array().unwrap().len(), 2, "{answer}");
+    assert_eq!(answer["evicted"], json!([]));
+    for oid in &oids {
+        assert!(storage.exists(oid).await.unwrap());
+    }
+}
+
+async fn offer_key(state: &Arc<AppState>, byte: u8) -> StatusCode {
+    let body = json!({"key": format!("{byte:02x}").repeat(32)});
+    send(state, "PUT", "/repoA/encryption-key", None, body)
+        .await
+        .0
+}
+
+/// A server with a master key and no key file for the project, as after the
+/// file was lost.
+fn key_file_lost() -> Fixture {
+    let f = keyed();
+    std::fs::remove_file(f.takewhale.join("key.json")).unwrap();
+    f
+}
+
+#[tokio::test]
+async fn a_project_without_sealed_data_accepts_any_key() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    let (_, db) = odb(&f.takewhale).await;
+    db.write(ObjectType::Blob, b"plain").await.unwrap();
+
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::NO_CONTENT);
+}
+
+async fn point_branch(takewhale: &std::path::Path, oid: Oid) {
+    takewhale_versioning::RefDatabase::new(takewhale)
+        .write(&takewhale_versioning::Ref::new_direct(
+            "refs/heads/main".to_string(),
+            oid,
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_lost_key_file_accepts_only_the_key_that_opens_the_tips() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    let (storage, _) = odb(&f.takewhale).await;
+    let tip = Oid::hash(b"tip");
+    point_branch(&f.takewhale, tip).await;
+    storage.put(&tip.to_hex(), &sealed(b"tip")).await.unwrap();
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::CONFLICT);
+    assert_eq!(offer_key(&f.state, 7).await, StatusCode::NO_CONTENT);
+}
+
+/// Only the tips are looked at, which the sealed object beside them shows.
+#[tokio::test]
+async fn a_project_with_plain_tips_is_not_scanned() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    let (storage, db) = odb(&f.takewhale).await;
+    let tip = db.write(ObjectType::Blob, b"plain tip").await.unwrap();
+    point_branch(&f.takewhale, tip).await;
+    storage
+        .put(&Oid::hash(b"one").to_hex(), &sealed(b"one"))
+        .await
+        .unwrap();
+
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn of_two_first_keys_only_one_is_stored() {
+    // Repeated: without the lock the two only sometimes overlap.
+    for _ in 0..20 {
+        let f = key_file_lost();
+        open_project(&f.state, None).await;
+
+        let (a, b) = tokio::join!(
+            tokio::spawn({
+                let state = Arc::clone(&f.state);
+                async move { offer_key(&state, 9).await }
+            }),
+            tokio::spawn({
+                let state = Arc::clone(&f.state);
+                async move { offer_key(&state, 7).await }
+            }),
+        );
+        let mut answers = [a.unwrap(), b.unwrap()];
+        answers.sort();
+        assert_eq!(answers, [StatusCode::NO_CONTENT, StatusCode::CONFLICT]);
+    }
+}
+
+/// The database opened before there was a key must not stay in use.
+#[tokio::test]
+async fn the_first_key_takes_effect_without_a_restart() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    let (_, db) = odb(&f.takewhale).await;
+    let oid = db.write(ObjectType::Blob, b"plain").await.unwrap().to_hex();
+    assert_eq!(verify(&f.state, &[&oid], false).await.0, StatusCode::OK);
+
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::NO_CONTENT);
+    assert_eq!(verify(&f.state, &[&oid], false).await.0, StatusCode::OK);
+}
+
+/// The delta's base does not open: neither it nor the object's own loose copy
+/// is removed.
+#[tokio::test]
+async fn a_damaged_delta_base_deletes_nothing() {
+    let f = keyed();
+    open_project(&f.state, None).await;
+    let (storage, _) = odb(&f.takewhale).await;
+    let key = EncryptionKey::from_bytes(vec![9; 32]).unwrap();
+    let compressor = SmartCompressor::new().with_key(key);
+    let seal = |c: &[u8]| compressor.seal_bytes(c.to_vec()).unwrap();
+    let [object, base] = [&b"object"[..], &b"base"[..]].map(|c| Oid::hash(c).to_hex());
+    storage.put(&object, &seal(b"object")).await.unwrap();
+    let mut damaged = seal(b"base");
+    *damaged.last_mut().unwrap() ^= 0xFF;
+    storage.put(&base, &damaged).await.unwrap();
+    storage
+        .put(
+            &format!("deltas/{object}"),
+            &compressor
+                .compress_typed(
+                    &takewhale_versioning::DeltaEncoder::encode(b"base", b"object").to_bytes(),
+                    takewhale_compression::ObjectType::Unknown,
+                )
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    storage
+        .put(
+            &format!("deltas/{object}.meta"),
+            format!("base:{base}:depth:1").as_bytes(),
+        )
+        .await
+        .unwrap();
+
+    let (status, answer) = verify(&f.state, &[&object, &base], true).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["evicted"], json!([]), "{answer}");
+    assert!(storage.exists(&object).await.unwrap());
+    assert!(storage.exists(&base).await.unwrap());
+}
+
+/// One damaged tip must not lock out the key the other tip is sealed with.
+#[tokio::test]
+async fn a_damaged_tip_beside_a_good_one_accepts_only_the_right_key() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    let (storage, _) = odb(&f.takewhale).await;
+    let (good, bad) = (Oid::hash(b"good"), Oid::hash(b"bad"));
+    storage.put(&good.to_hex(), &sealed(b"good")).await.unwrap();
+    let mut damaged = sealed(b"bad");
+    *damaged.last_mut().unwrap() ^= 0xFF;
+    storage.put(&bad.to_hex(), &damaged).await.unwrap();
+    point_branch(&f.takewhale, good).await;
+    std::fs::write(
+        f.takewhale.join("refs/heads/other"),
+        std::fs::read(f.takewhale.join("refs/heads/main")).unwrap(),
+    )
+    .unwrap();
+    point_branch(&f.takewhale, bad).await;
+
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::CONFLICT);
+    assert_eq!(offer_key(&f.state, 7).await, StatusCode::NO_CONTENT);
+}
+
+/// A tip that is missing, plain or damaged says nothing about a key.
+#[tokio::test]
+async fn a_tip_that_says_nothing_does_not_refuse_a_key() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    let (storage, _) = odb(&f.takewhale).await;
+    let tip = Oid::hash(b"tip");
+    point_branch(&f.takewhale, tip).await;
+    storage.put(&tip.to_hex(), b"not an object").await.unwrap();
+
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::NO_CONTENT);
+}
+
+/// A chunk in a one-entry pack does not open. It stays listed until the upload
+/// of the same chunk has put a copy that verifies in its place.
+#[tokio::test]
+async fn uploading_a_chunk_again_replaces_its_damaged_pack_entry() {
+    let f = keyed();
+    open_project(&f.state, None).await;
+    let (storage, _) = odb(&f.takewhale).await;
+    let content = b"the only chunk of its pack";
+    let chunk = Oid::hash(content).to_hex();
+    let compressor =
+        SmartCompressor::new().with_key(EncryptionKey::from_bytes(vec![9; 32]).unwrap());
+    let good = compressor
+        .compress_typed(content, takewhale_compression::ObjectType::Unknown)
+        .unwrap();
+    let mut pack = vec![0u8; 5];
+    pack.extend_from_slice(&good);
+    *pack.last_mut().unwrap() ^= 0xFF;
+    storage.put("packs/ab12", &pack).await.unwrap();
+    let manifest = f.takewhale.join("packs/ab/ab12.jsonl");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    let line = json!({"chunk_oid": chunk, "pack_oid": "ab12", "offset": 0, "length": pack.len()});
+    std::fs::write(&manifest, format!("{line}\n")).unwrap();
+
+    let body = json!({"chunk_ids": [chunk], "evict_invalid": true});
+    let uri = "/repoA/chunks/verify-integrity";
+    let (status, answer) = send(&f.state, "POST", uri, None, body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["invalid"], json!([chunk]), "{answer}");
+    assert_eq!(answer["evicted"], json!([]), "{answer}");
+
+    let request = Request::builder()
+        .method("PUT")
+        .uri(format!("/repoA/chunks/{chunk}"))
+        .body(Body::from(good))
+        .unwrap();
+    let response = create_router(Arc::clone(&f.state))
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "");
+}
+
+/// An object a server without a key holds only as a sealed delta: uploading it
+/// again must not leave an unsealed copy beside it.
+#[tokio::test]
+async fn a_sealed_delta_is_not_stored_unsealed_without_a_key() {
+    let f = no_auth();
+    open_project(&f.state, None).await;
+    let (storage, _) = odb(&f.takewhale).await;
+    let content = b"held as a delta".to_vec();
+    let oid = Oid::hash(&content);
+    let hex = oid.to_hex();
+    let delta = format!("deltas/{hex}");
+    storage.put(&delta, &sealed(b"delta")).await.unwrap();
+    let meta = format!("base:{}:depth:1", Oid::hash(b"base").to_hex());
+    storage
+        .put(&format!("{delta}.meta"), meta.as_bytes())
+        .await
+        .unwrap();
+    let (status, answer) = verify(&f.state, &[&hex], true).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["invalid"], json!([hex]), "{answer}");
+
+    let mut pack = takewhale_versioning::PackWriter::new();
+    pack.add_object(oid, ObjectType::Blob, &content);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/repoA/objects/pack")
+        .body(Body::from(pack.finalize()))
+        .unwrap();
+    let response = create_router(Arc::clone(&f.state))
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!storage.exists(&hex).await.unwrap(), "stored unsealed");
+    assert!(storage.exists(&format!("{delta}.meta")).await.unwrap());
 }

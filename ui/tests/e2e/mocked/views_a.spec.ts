@@ -309,7 +309,7 @@ test.describe('Changes: staging, saving and unstaging options', () => {
     await changes(page)
     await page.getByRole('button', { name: 'Exclude all' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'repo_unstage')).length).toBe(1)
-    expect(await last(page, 'repo_unstage')).toEqual({ repo: '/repos/hero-film', paths: ['.'] })
+    expect(await last(page, 'repo_unstage')).toEqual({ repo: '/repos/hero-film', paths: ['art/hero.psd', 'env/sky_hdri.exr', 'char/rig.fbx'] })
     await page.getByRole('checkbox', { name: /Include .*hero.psd/ }).click()
     await expect.poll(async () => (await ipcCalls(page, 'repo_unstage')).length).toBe(2)
     expect(((await last(page, 'repo_unstage')).paths as string[]).length).toBe(1)

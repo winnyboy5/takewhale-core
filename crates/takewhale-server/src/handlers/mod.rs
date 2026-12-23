@@ -87,12 +87,7 @@ fn check_permission(
 
     // Admin role always allowed, regardless of per-repo grants. An API key
     // still needs the required right itself.
-    if user.has_permission("user:manage")
-        && (!matches!(
-            user.auth_method,
-            takewhale_security::auth::middleware::AuthMethod::ApiKey
-        ) || user.has_permission(required_permission))
-    {
+    if user.owner_is_admin && user.key_allows(required_permission) {
         return Ok(());
     }
 
@@ -144,15 +139,7 @@ fn check_permission(
 
     match grants.get(&user.user_id, repo) {
         // A grant belongs to the account; an API key still needs the right itself.
-        Some(level)
-            if level >= required_level
-                && (!matches!(
-                    user.auth_method,
-                    takewhale_security::auth::middleware::AuthMethod::ApiKey
-                ) || user.has_permission(required_permission)) =>
-        {
-            Ok(())
-        }
+        Some(level) if level >= required_level && user.key_allows(required_permission) => Ok(()),
         _ => {
             // The grant-based denial is the other half of DC-8: both refusal
             // paths must emit the event, or the audit stream shows denials only
@@ -2147,9 +2134,11 @@ mod tests {
 
     fn user(permissions: &[&str]) -> AuthUser {
         AuthUser {
+            owner_is_admin: permissions.contains(&"user:manage"),
             user_id: "user1".to_string(),
             permissions: permissions.iter().map(|p| p.to_string()).collect(),
             auth_method: AuthMethod::Jwt,
+            key_rights: None,
         }
     }
 
@@ -2196,6 +2185,72 @@ mod tests {
         // Admin has no grant recorded at all for repoB, yet still passes.
         assert!(check_permission(Some(&admin), "repo:admin", true, &grants, "repoA").is_ok());
         assert!(check_permission(Some(&admin), "repo:write", true, &grants, "repoB").is_ok());
+    }
+
+    /// An API key of a reader with a write grant: the grant and the key's own
+    /// list both have to allow it.
+    #[tokio::test]
+    // Deliberately holds the env lock across awaits (see GRANTS_ENV_LOCK).
+    #[allow(clippy::await_holding_lock)]
+    async fn an_api_key_needs_the_right_itself_in_strict_and_0_modes() {
+        let _guard = GRANTS_ENV_LOCK.write().unwrap();
+        let grants = GrantsStore::new();
+        grants
+            .grant("user1", "repoA", GrantLevel::Write)
+            .await
+            .unwrap();
+        // What the middleware builds for a role-read account: the permissions
+        // are the key's list cut down to the role.
+        let key = |rights: &[&str]| AuthUser {
+            auth_method: AuthMethod::ApiKey,
+            key_rights: Some(rights.iter().map(|p| p.to_string()).collect()),
+            ..user(&["repo:read"])
+        };
+        let write = key(&["repo:read", "repo:write"]);
+        let read = key(&["repo:read"]);
+        let allowed = |who: &AuthUser, repo: &str| {
+            check_permission(Some(who), "repo:write", true, &grants, repo).is_ok()
+        };
+
+        takewhale_test_utils::set_var("TAKEWHALE_GRANTS_ENFORCE", "strict");
+        let strict = [
+            allowed(&write, "repoA"),
+            allowed(&read, "repoA"),
+            allowed(&write, "repoB"),
+        ];
+        takewhale_test_utils::set_var("TAKEWHALE_GRANTS_ENFORCE", "0");
+        let off = allowed(&write, "repoA");
+        takewhale_test_utils::remove_var("TAKEWHALE_GRANTS_ENFORCE");
+
+        assert_eq!(strict, [true, false, false]);
+        assert!(!off, "flat roles only: the account may not write");
+    }
+
+    /// An administrator's key narrowed to reading still reads every project,
+    /// also one whose grants name someone else.
+    #[tokio::test]
+    // Deliberately holds the env lock across awaits (see GRANTS_ENV_LOCK).
+    #[allow(clippy::await_holding_lock)]
+    async fn a_read_key_of_an_admin_reads_but_does_not_write_in_strict_mode() {
+        let _guard = GRANTS_ENV_LOCK.write().unwrap();
+        let grants = GrantsStore::new();
+        grants
+            .grant("other", "repoA", GrantLevel::Write)
+            .await
+            .unwrap();
+        let key = AuthUser {
+            auth_method: AuthMethod::ApiKey,
+            owner_is_admin: true,
+            key_rights: Some(vec!["repo:read".to_string()]),
+            ..user(&["repo:read"])
+        };
+        let check = |right| check_permission(Some(&key), right, true, &grants, "repoA").is_ok();
+
+        takewhale_test_utils::set_var("TAKEWHALE_GRANTS_ENFORCE", "strict");
+        let got = [check("repo:read"), check("repo:write")];
+        takewhale_test_utils::remove_var("TAKEWHALE_GRANTS_ENFORCE");
+
+        assert_eq!(got, [true, false]);
     }
 
     #[tokio::test]
@@ -2501,13 +2556,15 @@ mod at_rest_key_tests {
     }
 
     #[test]
-    fn a_server_without_a_master_never_looks_for_a_key() {
+    fn a_server_without_a_master_refuses_a_repository_with_a_key() {
         let (_d, state, repo) = fixture(None);
-        // Even with a key file sitting right there — no master, no unwrap, and
-        // no cost on the path every unencrypted deployment takes.
-        std::fs::write(crate::encryption::key_file_path(&repo), "{}").unwrap();
+        // Without a key file there is nothing to unwrap.
         assert!(repo_at_rest_key(&state, &repo).unwrap().is_none());
         assert!(!repo_compressor(&state, &repo).unwrap().is_encrypted());
+        // With one, the objects are sealed and cannot be read here.
+        std::fs::write(crate::encryption::key_file_path(&repo), "{}").unwrap();
+        assert!(repo_at_rest_key(&state, &repo).is_err());
+        assert!(repo_compressor(&state, &repo).is_err());
     }
 
     #[test]

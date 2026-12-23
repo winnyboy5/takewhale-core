@@ -90,11 +90,17 @@ label {
   position: relative;
   z-index: 60;
   min-width: var(--reka-select-trigger-width);
+  /* A long list (the version history) scrolls inside the window instead of running past it. */
+  max-height: var(--reka-select-content-available-height);
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-2);
+}
+/* reka hides the scrollbar; without it a mouse user cannot tell that there is more. */
+:global(.tw-select-content [data-reka-select-viewport]) {
+  scrollbar-width: thin;
 }
 .viewport {
   padding: var(--space-1);

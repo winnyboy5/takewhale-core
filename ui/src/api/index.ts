@@ -266,7 +266,7 @@ export const api = {
   lsFiles: (repo: string, ignored = false, paths?: string[]) =>
     invoke<LsFilesReport>('repo_ls_files', { repo, paths: paths ?? null, ignored }),
   /** Take paths out of the staging area (`reset`); the files are not touched. */
-  unstage: (repo: string, paths: string[]) => invoke<unknown>('repo_unstage', { repo, paths }),
+  unstage: (repo: string, paths: string[]) => invoke<ResetReport>('repo_unstage', { repo, paths }),
   /** Save the included changes as a version. The app sends a message only; author, date, sign-off and the rest are `takewhale commit` options (#204). */
   commit: (repo: string, message: string) => invoke<{ oid?: string }>('repo_commit', { repo, message }),
   init: (path: string, initialBranch?: string) => invoke<unknown>('repo_init', { path, initialBranch: initialBranch ?? null }),

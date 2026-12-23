@@ -100,7 +100,7 @@ const theirsMissing = computed(() => !merge.theirsCommit)
     <div v-else-if="merge.active" class="panel">
       <div class="summary" data-testid="merge-summary">
         <strong>Merging {{ merge.theirsName ?? 'another branch' }} into {{ branches.current ?? 'this branch' }}</strong>
-        <span class="muted">{{ merge.conflicts.length - merge.resolved }} of {{ merge.conflicts.length }} files need a decision · {{ merge.resolved }} resolved</span>
+        <span class="muted" role="status">{{ merge.conflicts.length - merge.resolved }} of {{ merge.conflicts.length }} files need a decision · {{ merge.resolved }} resolved</span>
         <ProgressBar label="Conflicts resolved" :value="merge.resolved" :max="merge.conflicts.length || 1" />
       </div>
       <p v-if="theirsMissing" class="note">This merge was started elsewhere, so only your version can be chosen here. Cancel the merge and start it again to pick theirs.</p>
@@ -109,7 +109,7 @@ const theirsMissing = computed(() => !merge.theirsCommit)
           <StatusBadge status="conflict" />
           <div class="nm">
             <span class="mono path">{{ c.path }}</span>
-            <span class="muted">{{ conflictReason(c.kind) }}</span>
+            <span v-if="!c.resolved" class="muted">{{ conflictReason(c.kind) }}</span>
             <span v-if="missingSide(c.kind)" class="muted">{{ REASONS[missingSide(c.kind)!] }}</span>
           </div>
           <span class="kept">

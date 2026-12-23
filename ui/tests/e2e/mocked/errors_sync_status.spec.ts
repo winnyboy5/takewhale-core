@@ -148,6 +148,30 @@ test.describe('Top bar during a transfer', () => {
     })
   }
 
+  test('1024x768: a long step text is cut short inside the pill, and the active tab stays in view', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 })
+    // Not in bytes, so there is no time left and the step text shows.
+    const msg = 'Stopping after the file that is being sent now, so that nothing is left half written on the server'
+    await boot(page, '/sync', {}, { repo_push: [{ progress: { id: 1, msg, pos: 1, len: 4, unit: 'objects', done: false } }, { hold: true }] })
+    await page.getByRole('group', { name: 'Share work' }).getByRole('button').last().click()
+    const pill = page.locator('[data-activity-pill]')
+    await expect(pill).toContainText('Stopping after')
+    const geo = await pill.evaluate((p) => {
+      const tabs = document.querySelector('.hubhead .seg')!
+      const kids = [...p.children].filter((c) => getComputedStyle(c).display !== 'none')
+      return { pillRight: p.getBoundingClientRect().right, kids: kids.map((c) => c.getBoundingClientRect().right), tabs: tabs.getBoundingClientRect().width }
+    })
+    for (const right of geo.kids) expect(right).toBeLessThanOrEqual(geo.pillRight + 0.5)
+    // The row may scroll at this width (with the fade), but the long text must not take its room.
+    expect(geo.tabs).toBeGreaterThanOrEqual(180)
+    await expect(page.locator('.hubhead .seg')).toHaveClass(/fade/)
+    await expect.poll(() => page.evaluate(() => {
+      const row = document.querySelector('.hubhead .seg')!.getBoundingClientRect()
+      const on = document.querySelector('.hubhead .seg [data-state="on"]')!.getBoundingClientRect()
+      return on.left >= row.left && on.right <= row.right
+    }), { message: 'the active tab is fully visible' }).toBe(true)
+  })
+
   test('push shows bytes, rate and time left, and no file count', async ({ page }) => {
     const bar = (pos: number) => ({ progress: { id: 1, msg: 'Uploading media', pos, len: 4_000_000_000, unit: 'bytes', done: false } })
     await boot(page, '/sync', {}, { repo_push: [bar(0), { delay: 1100, ...bar(1_000_000_000) }, { delay: 1200, ...bar(2_000_000_000) }, { hold: true }, { resolve: { remote: 'origin', result: 'up_to_date', objects_sent: 0, bytes_uploaded: 0 } }] })

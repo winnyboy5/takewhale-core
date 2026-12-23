@@ -21,6 +21,7 @@ interface Entry {
 const GENERIC = 'Something went wrong. Try again; if it keeps happening, open Details and send them to support.'
 
 const TABLE: Record<string, Entry> = {
+  unrepairable: { text: 'Some damaged data on the server could not be repaired. Run the same repair from another computer that still has the files.', retry: false },
   server_unreachable: { text: 'Cannot reach the server. Check the address and your network, then try again.', retry: true, own: true },
   server_timeout: { text: 'The server did not answer in time. Check your connection and try again.', retry: true, own: true },
   not_signed_in: { text: 'You are not signed in, or your sign-in expired. Sign in and try again.', retry: false, own: true },
@@ -91,9 +92,10 @@ const REASONS = new Set(['conflict', 'request_rejected', 'not_signed_in'])
  * A job in several calls failed part-way: `done` says what already happened. It leads with words and
  * stays short, or `plainError` would swap it for the generic line.
  */
-export function partly(done: string, e: { message: string; details?: string }) {
+export function partly(done: string, e: { code: string; message: string; details?: string }) {
   const full = `${done} ${e.message}`
-  return { code: 'error', message: full.length <= 220 ? full : done, details: [e.details, e.message].filter(Boolean).join('\n') }
+  // The code stays, so that a lock or a passphrase problem keeps its own button.
+  return { code: e.code, message: full.length <= 220 ? full : done, details: [e.details, e.message].filter(Boolean).join('\n') }
 }
 
 /** What a busy port says, with its number. */

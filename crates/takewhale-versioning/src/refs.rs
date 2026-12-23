@@ -291,12 +291,9 @@ impl Ref {
 pub fn check_ref_name(name: &str) -> anyhow::Result<()> {
     takewhale_storage::validate_object_key(name)?;
     // Windows drops a trailing dot or space, so such a part names another file,
-    // and `:` names a stream of a file. `.meta` and `.mgtmp` files under refs/
-    // are not refs: tag sidecars and writes in progress.
-    let lower = name.to_ascii_lowercase();
+    // and `:` names a stream of a file.
     let ok = !name.contains(['\\', ':'])
-        && !lower.ends_with(".meta")
-        && !lower.ends_with(".mgtmp")
+        && !is_not_a_ref(name.rsplit('/').next().unwrap_or(name))
         && name.strip_prefix("refs/").is_some_and(|rest| {
             rest.split('/')
                 .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']))
@@ -305,6 +302,17 @@ pub fn check_ref_name(name: &str) -> anyhow::Result<()> {
         anyhow::bail!("invalid ref name '{name}': it must be a name below refs/");
     }
     Ok(())
+}
+
+/// Whether a file of this name under `refs/` is not a ref: a tag sidecar, a
+/// write in progress, or what a file manager leaves. No ref can take the name.
+pub fn is_not_a_ref(file_name: &str) -> bool {
+    let name = file_name.to_ascii_lowercase();
+    name.ends_with(".meta")
+        || name.ends_with(".mgtmp")
+        // macOS: the `._` companions on foreign disks, and a folder's icon.
+        || name.starts_with("._")
+        || matches!(name.as_str(), ".ds_store" | "desktop.ini" | "thumbs.db" | "icon\r")
 }
 
 /// Recursively collect all reference files in a directory
@@ -323,8 +331,11 @@ async fn collect_refs_recursive(
         let file_type = entry.file_type().await?;
 
         if file_type.is_file() {
-            // Skip .meta sidecar files (used for annotated tag metadata)
-            if path.extension().and_then(|e| e.to_str()) == Some("meta") {
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_not_a_ref)
+            {
                 continue;
             }
             // Convert absolute path to ref name: refs/heads/feat/bunny-audio

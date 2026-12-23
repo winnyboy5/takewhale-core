@@ -148,14 +148,7 @@ impl SmartCompressor {
         };
         takewhale_security::envelope::open(k, data)
             .map(std::borrow::Cow::Owned)
-            .map_err(|e| match e {
-                // Failed tag or cut-short envelope: the bytes are wrong.
-                takewhale_security::encryption::EncryptionError::DecryptionFailed(_)
-                | takewhale_security::encryption::EncryptionError::InvalidCiphertext(_) => {
-                    CompressionError::SealBroken(format!("open object: {e}"))
-                }
-                _ => CompressionError::decompression_failed(format!("open object: {e}")),
-            })
+            .map_err(|e| CompressionError::from_open("open object", e))
     }
 
     /// Compress a demuxed chunk using codec-aware strategy.

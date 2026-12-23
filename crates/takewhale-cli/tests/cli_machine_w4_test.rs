@@ -615,8 +615,14 @@ async fn auth_machine_register_passwd_keys_and_admin() {
         )
         .await
         .unwrap();
+    let admin_rights = svc
+        .credentials_store
+        .get_user("u-admin")
+        .await
+        .unwrap()
+        .permissions();
     let (admin_key, _) = api_keys
-        .generate_key("u-admin".into(), "test".into(), vec![])
+        .generate_key("u-admin".into(), "test".into(), admin_rights)
         .await
         .unwrap();
     let bob_pw = "Bob-battery-staple-Qw4!";
@@ -1039,8 +1045,14 @@ async fn remote_repos_list_create_delete() {
         )
         .await
         .unwrap();
+    let admin_rights = svc
+        .credentials_store
+        .get_user("u-admin")
+        .await
+        .unwrap()
+        .permissions();
     let (key, _) = api_keys
-        .generate_key("u-admin".into(), "test".into(), vec![])
+        .generate_key("u-admin".into(), "test".into(), admin_rights)
         .await
         .unwrap();
     let base = serve(state).await;

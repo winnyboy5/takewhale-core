@@ -383,3 +383,62 @@ async fn push_unchunkable_converted_version_goes_whole() {
     assert!(has("manifests/", &oids[2]));
     clone_and_check(&url, "clip.jpg", &oids);
 }
+
+/// `push --repair` fails when anything stays damaged, after repairing the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn push_repair_fails_when_something_cannot_be_repaired() {
+    let repos = TempDir::new().unwrap();
+    let (base, _server) = start_server(repos.path().to_path_buf()).await;
+    std::fs::create_dir_all(repos.path().join("ru")).unwrap();
+    let url = format!("{base}/ru");
+
+    let src = TempDir::new().unwrap();
+    human(src.path(), &["init", "-q"]);
+    let (good, lost) = (random(7, 4096), random(8, 4096));
+    std::fs::write(src.path().join("good.bin"), &good).unwrap();
+    std::fs::write(src.path().join("lost.bin"), &lost).unwrap();
+    human(src.path(), &["add", "good.bin", "lost.bin"]);
+    human(src.path(), &["commit", "-m", "two files"]);
+    human(src.path(), &["remote", "add", "origin", &url]);
+    human(src.path(), &["push", "origin", "main"]);
+
+    let good = takewhale_versioning::Oid::hash(&good).to_hex();
+    let lost = takewhale_versioning::Oid::hash(&lost).to_hex();
+    let stored = |root: PathBuf, oid: &str| -> PathBuf {
+        files_under(&root)
+            .into_iter()
+            .find(|p| p.file_name().is_some_and(|n| n == oid))
+            .unwrap_or_else(|| panic!("fixture: no loose object {oid} under {root:?}"))
+    };
+    for oid in [&good, &lost] {
+        std::fs::write(stored(repos.path().join("ru"), oid), b"damaged").unwrap();
+    }
+    let local = stored(src.path().join(".takewhale"), &lost);
+    let kept = std::fs::read(&local).unwrap();
+    std::fs::remove_file(&local).unwrap();
+
+    let repair = || {
+        let out = takewhale()
+            .args(["--machine", "push", "origin", "main", "--repair"])
+            .current_dir(src.path())
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), v)
+    };
+
+    let (code, v) = repair();
+    assert_eq!(code, Some(1), "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["error"]["code"], "unrepairable", "{v}");
+    let details = v["error"]["details"].as_str().unwrap();
+    assert!(
+        details.starts_with("repaired: 1; unrepairable: 1;") && details.contains(&lost),
+        "{v}"
+    );
+
+    std::fs::write(&local, kept).unwrap();
+    let (code, v) = repair();
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["data"]["result"], "up_to_date", "{v}");
+}

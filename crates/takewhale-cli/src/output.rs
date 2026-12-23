@@ -208,6 +208,8 @@ pub fn read_secret_line(
 pub struct CodedError {
     pub code: &'static str,
     pub message: String,
+    /// Goes under `details` in the `--machine` envelope.
+    pub details: Option<String>,
 }
 
 impl CodedError {
@@ -215,7 +217,13 @@ impl CodedError {
         Self {
             code,
             message: message.into(),
+            details: None,
         }
+    }
+
+    pub fn with_details(mut self, details: impl Into<String>) -> Self {
+        self.details = Some(details.into());
+        self
     }
 }
 

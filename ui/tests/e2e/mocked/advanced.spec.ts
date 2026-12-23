@@ -67,7 +67,8 @@ test.describe('Advanced: rebase', () => {
     // Status names the rebase, the branch being moved, and the commit holding the other side.
     const status = { ...fixture<Record<string, unknown>>('status_conflict'), operation: { kind: 'rebase', ours: 'main', ours_commit: OURS, theirs: C }, unresolved: ['art/hero.psd', 'scenes/opening.blend'] }
     // The status shows the rebase only while it runs: a stopped one would show before it is started.
-    const running = `(a, calls) => (calls.some((c) => c.cmd === 'rebase_start') && !calls.some((c) => c.cmd === 'sequencer_control') ? ${JSON.stringify(status)} : ${JSON.stringify(fixture('status_empty'))})`
+    // A decided file is added, so the engine no longer reports it as unresolved.
+    const running = `(a, calls) => { const s = ${JSON.stringify(status)}; const done = calls.filter((c) => c.cmd === 'merge_resolve').map((c) => c.args.path); return calls.some((c) => c.cmd === 'rebase_start') && !calls.some((c) => c.cmd === 'sequencer_control') ? { ...s, unresolved: s.unresolved.filter((p) => !done.includes(p)) } : ${JSON.stringify(fixture('status_empty'))} }`
     await boot(page, 'Rebase', { rebase_start: fixture('rebase_conflict'), sequencer_control: fixture('rebase_done') }, {}, { repo_status: running })
     await page.getByRole('button', { name: 'Start rebase…' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Start rebase' }).click()
@@ -148,6 +149,21 @@ test.describe('Advanced: cherry-pick', () => {
     await page.getByRole('alertdialog').getByRole('button', { name: 'Copy version' }).click()
     await expect(page.getByTestId('pick-result')).toContainText('Copied.')
     expect((await ipcCalls(page, 'pick_start')).map((c) => c.args)).toMatchObject([{ repo: '/repos/hero-film', commits: ['0000000000000000000000000000000000000000'] }])
+  })
+
+  test('1024x768: a long history stays inside the window and its last version can be chosen', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 })
+    const log = fixture<{ commits: Record<string, unknown>[] }>('log_graph')
+    const commits = Array.from({ length: 60 }, (_, i) => ({ ...log.commits[i % log.commits.length], oid: (i + 1).toString(16).padStart(7, '0').padEnd(40, '0'), summary: `Version number ${i + 1}` }))
+    await boot(page, 'Cherry-pick', { repo_log: { ...log, commits } })
+    await page.getByLabel('Copy this version').click()
+    const list = page.getByRole('listbox')
+    await expect(list).toBeVisible()
+    await expect.poll(async () => { const b = (await list.boundingBox())!; return b.y >= 0 && b.y + b.height <= 768 }, { message: 'the list lies inside the window' }).toBe(true)
+    await list.hover()
+    await page.mouse.wheel(0, 10_000)
+    await list.getByRole('option', { name: /Version number 60$/ }).click()
+    await expect(page.getByLabel('Copy this version')).toContainText('Version number 60')
   })
 
   test('Copy onto another branch sends --onto and hides "let me look first"', async ({ page }) => {

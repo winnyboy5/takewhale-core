@@ -654,7 +654,7 @@ pub async fn verify_chunk_integrity(
         }
         for (pack_oid, ids) in by_pack {
             match evict_pack_entries(&state, &repo_path, &repo, &pack_oid, &ids).await {
-                Ok(()) => evicted.extend(ids),
+                Ok(gone) => evicted.extend(gone),
                 Err(status) => tracing::warn!(
                     repo = %repo,
                     pack = %pack_oid,
@@ -1026,7 +1026,7 @@ async fn ensure_pack_verified_for_presign(
 
     let clean = *cell
         .get_or_init(|| async {
-            let Some(manifest) = read_pack_manifest(repo_path, pack_oid).await else {
+            let Ok(Some(manifest)) = read_pack_manifest(repo_path, pack_oid).await else {
                 tracing::warn!(
                     repo,
                     pack_oid,
@@ -1393,6 +1393,8 @@ pub async fn verify_object_integrity(
                 }
                 // Ids are compared parsed: the request may spell them in
                 // upper case.
+                // The disk is what is being checked, not a copy in memory.
+                odb.invalidate_cache(&oid).await;
                 let (ok, damaged) = match odb.read(&oid).await {
                     Ok(data) => {
                         let ok = takewhale_versioning::Oid::hash(&data) == oid;
@@ -1434,14 +1436,29 @@ pub async fn verify_object_integrity(
     if evict_enabled {
         // Whole objects stored un-chunked: drop the loose copy so the
         // re-push isn't skipped by `odb.write`'s exists()-dedup (QA-013).
-        for c in checked.iter().filter(|c| c.damaged) {
-            if let Ok(oid) = takewhale_versioning::Oid::from_hex(&c.oid_hex) {
+        for c in checked.iter().filter(|c| !c.ok && !c.chunked) {
+            let Ok(oid) = takewhale_versioning::Oid::from_hex(&c.oid_hex) else {
+                continue;
+            };
+            // A seal that does not open may only mean another key: never
+            // deleted.
+            let shut = storage.get(&oid.to_hex()).await.is_ok_and(|data| {
+                takewhale_compression::is_sealed(&data) && compressor.open_bytes(&data).is_err()
+            });
+            if c.damaged && !shut {
                 match odb.delete_object(&oid).await {
                     Ok(()) => evicted.push(c.oid_hex.clone()),
                     Err(e) => {
                         tracing::warn!(oid = %c.oid_hex, error = %e, "Failed to evict invalid object")
                     }
                 }
+            } else if odb.exists(&oid).await.unwrap_or(true) {
+                // The next upload of this object replaces the stored copy.
+                state
+                    .reported_bad
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert((repo_path.clone(), oid));
             }
         }
 
@@ -1464,7 +1481,7 @@ pub async fn verify_object_integrity(
             match crate::handlers::evict_pack_entries(&state, &repo_path, &repo, &pack_oid, &chunks)
                 .await
             {
-                Ok(()) => evicted_chunks.extend(chunks),
+                Ok(gone) => evicted_chunks.extend(gone),
                 Err(e) => tracing::warn!(
                     pack = %pack_oid,
                     error = ?e,
@@ -2253,6 +2270,32 @@ mod tests {
             repo_idx.get(&chunks[1]).is_none(),
             "the old pack's entry still goes"
         );
+    }
+
+    /// A manifest that cannot be read is not an empty one: nothing is evicted.
+    #[tokio::test]
+    async fn a_manifest_that_cannot_be_read_removes_nothing() {
+        let (_tmp, repo, repo_path, storage, state) = cloud_pack_repo().await;
+        let (_blob, chunks) = write_cloud_packed_blob(
+            &state,
+            storage.as_ref(),
+            &repo,
+            &repo_path,
+            "ab12cd34ef",
+            None,
+        )
+        .await;
+        let manifest = repo_path.join(".takewhale/packs/ab/ab12cd34ef.jsonl");
+        tokio::fs::remove_file(&manifest).await.unwrap();
+        tokio::fs::create_dir(&manifest).await.unwrap();
+
+        let evicted =
+            crate::handlers::evict_pack_entries(&state, &repo_path, &repo, "ab12cd34ef", &chunks)
+                .await;
+
+        assert!(evicted.is_err(), "{evicted:?}");
+        let idx = state.pack_index.read().await;
+        assert!(chunks.iter().all(|c| idx[&repo].contains_key(c)));
     }
 
     /// #138 pinned `ObjectDatabase::write` to write-once (`put_new`). Whole-object

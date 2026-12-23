@@ -1,9 +1,10 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import type { ApiError, Progress } from '@/api'
 import { toApiError } from '@/api'
 import { useToast, type ToastItem } from '@/components/useToast'
 import { errorAction } from '@/lib/errorActions'
+import { useRepoStore } from './repo'
 
 export type OpKind = 'push' | 'pull' | 'fetch' | 'clone' | 'add' | 'commit' | 'init' | 'download' | 'other'
 export type OpStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
@@ -52,6 +53,8 @@ export interface Op {
   status: OpStatus
   /** Ended with a warning; `'decide'` when it stopped and waits for the person. */
   warn?: Warn
+  /** The project that was open when it began. */
+  root?: string | null
   error?: ApiError
   summary?: string
   /** Re-run a failed op; set by `track`. */
@@ -115,6 +118,15 @@ function applySample(bar: Bar, pos: number, now: number) {
 
 export const useOpsStore = defineStore('ops', () => {
   const ops = ref<Op[]>([])
+  const repo = useRepoStore()
+  // "Needs you" ends with the operation it was about, also when that was finished in a terminal.
+  watch(
+    () => repo.status,
+    (s) => {
+      if (s?.operation !== null) return
+      for (const o of ops.value) if (o.warn === 'decide' && o.root === repo.path) o.warn = false
+    },
+  )
   const toast = useToast()
   /** Reactive clock for anti-flicker; ticks only while something runs. */
   const now = ref(Date.now())
@@ -152,6 +164,7 @@ export const useOpsStore = defineStore('ops', () => {
       quiet: spec.quiet,
       bannered: spec.bannered,
       label: spec.label,
+      root: repo.path,
       phase: '',
       bars: new Map(),
       startedAt: at,

@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { useToast } from '@/components/useToast'
 import { api, toApiError, type ApiError, type StatusReport } from '@/api'
 import type { FileStatus } from '@/components/StatusBadge.vue'
 import { partly } from '@/lib/errorText'
@@ -53,13 +54,29 @@ export const rowKey = (path: string) => `${LIST}:${path}`
 
 function entriesOf(s: StatusReport | null): Record<Group, FileEntry[]> {
   if (!s) return { staged: [], unstaged: [] }
+  // A file the engine lists as unresolved is one undecided row, whatever else the status says about
+  // it: a kept binary is in no other list, and a text clash is also in `staged`.
+  const undecided = new Set(s.unresolved)
+  const rest = (l: FileEntry[]) => l.filter((e) => !undecided.has(e.path))
   return {
-    staged: s.staged.map((f) => ({ path: f.path, status: f.kind })),
+    staged: rest(s.staged.map((f) => ({ path: f.path, status: f.kind }))),
     unstaged: [
-      ...s.modified.map((path) => ({ path, status: 'modified' as const })),
-      ...s.deleted.map((path) => ({ path, status: 'deleted' as const })),
-      ...s.untracked.map((path) => ({ path, status: 'untracked' as const })),
+      ...[...undecided].map((path) => ({ path, status: 'conflict' as const })),
+      ...rest([
+        ...s.modified.map((path) => ({ path, status: 'modified' as const })),
+        ...s.deleted.map((path) => ({ path, status: 'deleted' as const })),
+        ...s.untracked.map((path) => ({ path, status: 'untracked' as const })),
+      ]),
     ],
+  }
+}
+
+/** Whether a command given `paths` reaches `file`: named itself, below a named folder, or `.`. */
+function covers(paths: string[]): (file: string) => boolean {
+  const sent = new Set(paths)
+  return (file) => {
+    for (let i = file.length; i > 0; i = file.lastIndexOf('/', i - 1)) if (sent.has(file.slice(0, i))) return true
+    return sent.has('.')
   }
 }
 
@@ -104,6 +121,7 @@ export const useChangesStore = defineStore('changes', () => {
     () => {
       error.value = null
       preview.value = null
+      marked.value = null
     },
   )
 
@@ -189,11 +207,43 @@ export const useChangesStore = defineStore('changes', () => {
 
   const adding = computed(() => ops.running.find((o) => o.kind === 'add'))
 
+  /** An undecided text file picked on its own that still has, or may have, clash markers: ask first. */
+  const marked = shallowRef<{ path: string; include: () => unknown } | null>(null)
+
+  /** Whether `path` may still hold clash markers: the working file against HEAD, as Compare reads it. */
+  async function mayBeMarked(root: string, path: string): Promise<boolean> {
+    try {
+      const file = (await api.diffFile(root, null, null, false, path))?.files.find((f) => f.path === path)
+      // No difference from HEAD: nothing was written into it. Media is never written into.
+      if (!file || file.binary || file.text?.kind === 'binary') return false
+      if (!file.text || file.text.kind !== 'text' || file.text.truncated) return true
+      return file.text.hunks.some((h) => h.lines.some((l) => l.kind === '+' && /^(<{7}|>{7})( |$)/.test(l.text)))
+    } catch {
+      return true
+    }
+  }
+
   /** `opts`: the add choices; a Retry passes those of the first start. */
-  async function stagePaths(paths: string[], label: string, opts = { ...addOpts }) {
+  async function stagePaths(paths: string[], label: string, opts = { ...addOpts }, checked = false) {
     if (!repo.path || busy.value || !paths.length) return
     const root = repo.path
+    // Only a file picked on its own is decided: a folder or a bulk action leaves it, and says so.
+    const undecided = new Set(repo.status?.unresolved)
+    const single = paths.length === 1 && undecided.has(paths[0]!)
+    const covered = covers(paths)
+    const left = single ? 0 : [...undecided].filter(covered).length
+    // While anything is undecided, "." or a folder could decide it: send the other files by name.
+    const send = single || !undecided.size ? paths : entries.value.unstaged.filter((e) => !undecided.has(e.path) && covered(e.path)).map((e) => e.path)
+    const waiting = `${plural(left, 'file')} still ${left === 1 ? 'needs' : 'need'} a decision. Tick ${left === 1 ? 'it' : 'each one'} to decide it.`
+    // The given label counts the undecided files too.
+    const title = left ? 'Including files' : label
+    if (!send.length) return void useToast().push({ kind: 'info', title: 'Nothing was included', description: left ? waiting : 'There is nothing new to include.' })
     busy.value = 'add'
+    if (single && !checked && !opts.dryRun && (await mayBeMarked(root, send[0]!))) {
+      busy.value = null
+      if (stillOpen(root)) marked.value = { path: send[0]!, include: () => stagePaths(paths, label, opts, true) }
+      return
+    }
     error.value = null
     preview.value = null
     let dry = 0
@@ -201,28 +251,29 @@ export const useChangesStore = defineStore('changes', () => {
     let id = ''
     try {
       await ops.track(
-        { kind: 'add', label, bannered: true, retry: sameRepo(root, () => void stagePaths(paths, label, opts)), cancel: () => api.cancelOp(id) },
+        { kind: 'add', label: title, bannered: true, retry: sameRepo(root, () => void stagePaths(paths, label, opts)), cancel: () => api.cancelOp(id) },
         async (report, opId) => {
           id = opId
           const join = new ProgressJoin()
-          for (const batch of batchPaths(paths)) {
+          for (const batch of batchPaths(send)) {
             const r = await api.add(root, batch, { ...opts }, (p) => report(join.map(p)), opId)
             join.next()
             done += batch.length
             if (opts.dryRun) dry += r.added + r.modified + r.deleted
           }
         },
-        () => (opts.dryRun ? `Preview: ${plural(dry, 'file')} would be included` : label.replace(/^Including/, 'Included')),
+        () => (opts.dryRun ? `Preview: ${plural(dry, 'file')} would be included` : left ? waiting : label.replace(/^Including/, 'Included')),
+        () => !!left,
       )
       if (!stillOpen(root)) return
       if (opts.dryRun) preview.value = `Preview only: ${dry} ${dry === 1 ? 'file' : 'files'} would be included. Nothing changed.`
       else clearSelection()
     } catch (e) {
-      if (!stillOpen(root)) return lateError(label, root, e)
+      if (!stillOpen(root)) return lateError(title, root, e)
       const err = toApiError(e)
       // Each step writes the index once, at its end: a stopped step includes nothing,
       // but steps that already finished stay included.
-      if (err.code === 'cancelled') preview.value = `Stopped. ${done} of ${plural(paths.length, 'file')} ${done === 1 ? 'was' : 'were'} included. You can include the rest later.`
+      if (err.code === 'cancelled') preview.value = `Stopped. ${done} of ${plural(send.length, 'file')} ${done === 1 ? 'was' : 'were'} included. You can include the rest later.`
       else error.value = err
     } finally {
       busy.value = null
@@ -238,7 +289,9 @@ export const useChangesStore = defineStore('changes', () => {
   function toggleInclude(path: string) {
     const n = nodeOf(path)
     if (!n) return
-    if (includeAction(tickOf(n)) === 'unstage') return unstagePaths([path], `Excluding ${plural(n.count, 'file')}`)
+    // Undecided files below a folder are not there to be included, so they do not keep it from being excluded.
+    const undecided = (repo.status?.unresolved ?? []).filter(covers([path])).length
+    if (includeAction(tickOf({ count: n.count - undecided, included: n.included })) === 'unstage') return unstagePaths([path], `Excluding ${plural(n.count, 'file')}`)
     return stagePaths([path], `Including ${plural(n.count - n.included, 'file')}`)
   }
 
@@ -371,22 +424,33 @@ export const useChangesStore = defineStore('changes', () => {
     busy.value = 'unstage'
     error.value = null
     preview.value = null
+    // Never "." or a folder: that would also make the engine forget every undecided file below.
+    const covered = covers(paths)
+    const send = list.value.filter((e) => e.included && covered(e.path)).map((e) => e.path)
+    const asked = send.length
+    if (!asked) {
+      busy.value = null
+      return void useToast().push({ kind: 'info', title: 'Nothing was excluded', description: 'None of these files is included.' })
+    }
+    // The person is told what the engine says it took out, not how many rows were sent.
+    let excluded = 0
     try {
       await ops.track(
         { kind: 'other', label, bannered: true, retry: sameRepo(root, () => void unstagePaths(paths, label)) },
         async () => {
           let done = 0
-          for (const batch of batchPaths(paths)) {
+          for (const batch of batchPaths(send)) {
             try {
-              await api.unstage(root, batch)
+              excluded += (await api.unstage(root, batch)).unstaged ?? 0
             } catch (e) {
               if (!done) throw e
-              throw partly(`Only ${done} of ${paths.length} files were excluded.`, toApiError(e))
+              throw partly(`Only ${excluded} of ${asked} files were excluded.`, toApiError(e))
             }
             done += batch.length
           }
         },
-        () => label.replace(/^Excluding/, 'Excluded'),
+        () => (!excluded ? (asked === 1 ? `${send[0]} was not excluded; it is still included.` : 'Nothing was excluded') : excluded < asked ? `Excluded ${excluded} of ${asked} files` : `Excluded ${plural(excluded, 'file')}`),
+        () => excluded < asked,
       )
       if (stillOpen(root)) clearSelection()
     } catch (e) {
@@ -402,6 +466,7 @@ export const useChangesStore = defineStore('changes', () => {
 
   return {
     stopped,
+    marked,
     mode,
     addOpts,
     preview,

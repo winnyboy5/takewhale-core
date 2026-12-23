@@ -48,7 +48,13 @@ pub async fn get_refs(
     };
 
     // Read HEAD
-    if let Some(head) = refdb.read_if_exists("HEAD").await.map_err(broken)? {
+    // A broken HEAD is answered as none, or it would hide every branch and
+    // nobody could repair the project remotely. Deletes still refuse.
+    let head = refdb.read_if_exists("HEAD").await.unwrap_or_else(|e| {
+        tracing::error!("GET /{}/info/refs: {:#}", repo, e);
+        None
+    });
+    if let Some(head) = head {
         ref_infos.push(RefInfo {
             name: "HEAD".to_string(),
             oid: head.oid.map(|o| o.to_hex()).unwrap_or_default(),
@@ -77,16 +83,11 @@ pub async fn get_refs(
                     // Add subdirectory to visit (for nested refs like feature/branch or remotes/origin/main)
                     dirs_to_visit.push(path);
                 } else if path.is_file() {
-                    // Skip .meta sidecar files (annotated tag metadata), the
-                    // temp file of a ref write in progress, and the files a
-                    // file manager leaves in a folder it showed.
-                    if matches!(
-                        path.extension().and_then(|e| e.to_str()),
-                        Some("meta" | "mgtmp")
-                    ) || matches!(
-                        path.file_name().and_then(|n| n.to_str()),
-                        Some(".DS_Store" | "desktop.ini" | "Thumbs.db")
-                    ) {
+                    if path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(takewhale_versioning::is_not_a_ref)
+                    {
                         continue;
                     }
                     // Construct ref name relative to refs_dir
@@ -190,6 +191,23 @@ pub async fn upload_pack(
     result
 }
 
+/// Whether a stored copy of `oid`, loose or a delta, is sealed on a server
+/// that has no key.
+async fn stored_sealed_without_key(
+    storage: &Arc<dyn StorageBackend>,
+    compressor: &SmartCompressor,
+    oid: &Oid,
+) -> bool {
+    for key in [oid.to_hex(), format!("deltas/{}", oid.to_hex())] {
+        if let Ok(old) = storage.get(&key).await
+            && crate::handlers::sealed_without_key(compressor, &old)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 async fn upload_pack_inner(
     Path(repo): Path<String>,
     State(state): State<Arc<AppState>>,
@@ -218,6 +236,8 @@ async fn upload_pack_inner(
     // Initialize ODB (shared per-repo so the delta_written_pairs graph is shared
     // across concurrent handlers — required for TOCTOU cycle prevention).
     let odb = get_or_init_odb(&state, &repo_path).await?;
+    let storage = get_or_init_storage(&state, &repo_path).await?;
+    let compressor = Arc::new(crate::handlers::repo_compressor(&state, &repo_path)?);
 
     // Convert body to AsyncRead stream
     use futures::stream::TryStreamExt;
@@ -299,8 +319,45 @@ async fn upload_pack_inner(
         match reader.next_object().await {
             Some(Ok((oid, obj_type, data))) => {
                 let odb_clone = odb.clone();
+                // Set by verify-integrity, so an ordinary push reads nothing.
+                let reported = state
+                    .reported_bad
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&(repo_path.clone(), oid));
+                // Sealed bytes on a server without a key stay: replacing them
+                // would store them unsealed.
+                let storage = Arc::clone(&storage);
+                let compressor = Arc::clone(&compressor);
+                let (state, repo_path) = (Arc::clone(&state), repo_path.clone());
                 in_flight.push(async move {
-                    let stored = odb_clone.write(obj_type, &data).await?;
+                    let repair = reported && Oid::hash(&data) == oid;
+                    // Held sealed on a server without a key: nothing is
+                    // written, not even by the ordinary write, which looks
+                    // for a loose copy only.
+                    if repair && stored_sealed_without_key(&storage, &compressor, &oid).await {
+                        return Ok::<_, anyhow::Error>((oid, oid));
+                    }
+                    let replace = repair && {
+                        odb_clone.invalidate_cache(&oid).await;
+                        !odb_clone
+                            .read(&oid)
+                            .await
+                            .is_ok_and(|stored| Oid::hash(&stored) == oid)
+                    };
+                    let stored = if replace {
+                        odb_clone.rewrite(&data).await?
+                    } else {
+                        odb_clone.write(obj_type, &data).await?
+                    };
+                    // Only now: a write that failed leaves it for the next try.
+                    if reported && stored == oid {
+                        state
+                            .reported_bad
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&(repo_path, oid));
+                    }
                     Ok::<_, anyhow::Error>((oid, stored))
                 });
             }
@@ -742,24 +799,33 @@ async fn validate_ref_update(
     }
     // Only a missing ref counts as "no current value": taking a broken one for
     // new would skip the old-id and fast-forward checks.
+    // A broken ref may be removed, or replaced by an explicit force: otherwise
+    // it blocks the project for good. Never under a lease, which names a value.
+    let may_replace = !req.force_with_lease && (update.delete || req.force);
     let existing = match refdb.read_if_exists(&update.name).await {
-        Ok(existing) => existing,
+        Ok(existing) => existing.map(|r| r.oid),
+        Err(e) if may_replace => {
+            tracing::warn!("Push to '{}' replaces a broken ref: {:#}", repo, e);
+            Some(None)
+        }
         Err(e) => {
             tracing::error!("Push to '{}' refused: {:#}", repo, e);
             return Ok(Some(e.to_string()));
         }
     };
     let exists = existing.is_some();
-    let current = existing.and_then(|r| r.oid);
+    let current = existing.flatten();
     let current_hex = current.map(|o| o.to_hex());
 
     if update.delete {
         // HEAD protection: prevent deleting the currently active branch
-        if let Ok(head) = refdb.read("HEAD").await
-            && head
-                .target
-                .as_deref()
-                .is_some_and(|current| same_ref_file(current, &update.name))
+        let head = match refdb.read_if_exists("HEAD").await {
+            Ok(head) => head,
+            Err(e) => return Ok(Some(e.to_string())),
+        };
+        if head
+            .and_then(|h| h.target)
+            .is_some_and(|current| same_ref_file(&current, &update.name))
         {
             return Ok(Some(format!(
                 "refusing to delete the current branch: '{}'",
@@ -1544,6 +1610,16 @@ fn attested_marker_path(repo_path: &std::path::Path, pack_oid: &str) -> std::pat
         .join(format!("{pack_oid}.attested"))
 }
 
+/// Sends an attested pack to the back of the scrub queue, oldest marker first.
+fn requeue_attested(repo_path: &std::path::Path, pack_oid: &str) {
+    if let Ok(marker) = std::fs::File::options()
+        .append(true)
+        .open(attested_marker_path(repo_path, pack_oid))
+    {
+        let _ = marker.set_modified(std::time::SystemTime::now());
+    }
+}
+
 /// Reads and parses a pack's `.jsonl` manifest from disk into the
 /// `ManifestEntry` shape `verify_pack_in_background` needs. Shared by the
 /// startup sweep (`resume_pack_verification`) and the presign-triggered
@@ -1556,13 +1632,17 @@ fn attested_marker_path(repo_path: &std::path::Path, pack_oid: &str) -> std::pat
 pub(crate) async fn read_pack_manifest(
     repo_path: &std::path::Path,
     pack_oid: &str,
-) -> Option<Vec<ManifestEntry>> {
+) -> std::io::Result<Option<Vec<ManifestEntry>>> {
     let manifest_path = repo_path
         .join(".takewhale")
         .join("packs")
         .join(pack_shard(pack_oid))
         .join(format!("{pack_oid}.jsonl"));
-    let content = tokio::fs::read_to_string(&manifest_path).await.ok()?;
+    let content = match tokio::fs::read_to_string(&manifest_path).await {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
     let manifest: Vec<ManifestEntry> = content
         .lines()
         .filter(|l| !l.is_empty())
@@ -1574,11 +1654,7 @@ pub(crate) async fn read_pack_manifest(
             compressed_hash: e.compressed_hash,
         })
         .collect();
-    if manifest.is_empty() {
-        None
-    } else {
-        Some(manifest)
-    }
+    Ok((!manifest.is_empty()).then_some(manifest))
 }
 
 /// Global (not per-repo) semaphore bounding concurrent pack content-verification
@@ -2319,15 +2395,21 @@ pub(crate) async fn verify_pack_with_budget(
             bad_entries = bad_ids.len(),
             "background pack verification: quarantining corrupted chunk(s)"
         );
-        if let Err(status) =
-            evict_pack_entries(&state, &repo_path, &repo, &pack_oid, &bad_ids).await
-        {
-            tracing::error!(
-                repo = %repo,
-                pack = %pack_oid,
-                ?status,
-                "background pack verification: failed to evict corrupted entries"
-            );
+        let gone = evict_pack_entries(&state, &repo_path, &repo, &pack_oid, &bad_ids)
+            .await
+            .unwrap_or_else(|status| {
+                tracing::error!(
+                    repo = %repo,
+                    pack = %pack_oid,
+                    ?status,
+                    "background pack verification: failed to evict corrupted entries"
+                );
+                Vec::new()
+            });
+        // A bad entry that is still listed leaves the pack unverified: the
+        // markers stay, so it is checked again.
+        if gone.len() < bad_ids.len() {
+            return PackVerdict::Incomplete;
         }
     }
 
@@ -2415,9 +2497,11 @@ async fn scrub_one_attested_pack_with(
 
     // Find the first `.attested` marker across all repos. Cheap: a directory
     // walk over `.takewhale/packs/<shard>/`, no network.
-    let mut found: Option<(std::path::PathBuf, String, String)> = None;
+    // The oldest marker first, so a pack that cannot finish does not hold back
+    // the others.
+    let mut found: Option<(std::time::SystemTime, std::path::PathBuf, String, String)> = None;
     let entries = std::fs::read_dir(repos_dir).ok()?;
-    'outer: for repo_entry in entries.filter_map(|e| e.ok()) {
+    for repo_entry in entries.filter_map(|e| e.ok()) {
         let repo_path = repo_entry.path();
         if !repo_path.is_dir() {
             continue;
@@ -2441,14 +2525,30 @@ async fn scrub_one_attested_pack_with(
                 let Some(oid) = p.file_stem().and_then(|s| s.to_str()) else {
                     continue;
                 };
-                found = Some((repo_path.clone(), repo_name.to_string(), oid.to_string()));
-                break 'outer;
+                let since = f
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                if found.as_ref().is_none_or(|(oldest, ..)| since < *oldest) {
+                    found = Some((
+                        since,
+                        repo_path.clone(),
+                        repo_name.to_string(),
+                        oid.to_string(),
+                    ));
+                }
             }
         }
     }
-    let (repo_path, repo, pack_oid) = found?;
+    let (_, repo_path, repo, pack_oid) = found?;
 
-    let Some(manifest) = read_pack_manifest(&repo_path, &pack_oid).await else {
+    let manifest = read_pack_manifest(&repo_path, &pack_oid).await;
+    if let Err(e) = &manifest {
+        tracing::warn!(repo, pack_oid, error = %e, "scrub: manifest not read; keeping its marker");
+        requeue_attested(&repo_path, &pack_oid);
+        return None;
+    }
+    let Ok(Some(manifest)) = manifest else {
         // No manifest means nothing to check this pack against. Drop the marker
         // rather than re-walking to the same dead entry on every tick.
         let _ = tokio::fs::remove_file(attested_marker_path(&repo_path, &pack_oid)).await;
@@ -2526,6 +2626,7 @@ async fn scrub_one_attested_pack_with(
             );
         }
         PackVerdict::Incomplete => {
+            requeue_attested(&repo_path, &pack_oid);
             // Marker deliberately LEFT IN PLACE so a later tick retries.
             tracing::warn!(
                 repo,
@@ -2565,7 +2666,7 @@ pub async fn resume_pack_verification(
             .insert(pack_oid.to_string());
     }
 
-    let Some(manifest) = read_pack_manifest(repo_path, pack_oid).await else {
+    let Ok(Some(manifest)) = read_pack_manifest(repo_path, pack_oid).await else {
         tracing::warn!(
             repo,
             pack_oid,
@@ -3039,7 +3140,7 @@ pub(crate) async fn evict_pack_entries(
     repo: &str,
     pack_oid: &str,
     chunk_oids: &[String],
-) -> Result<(), StatusCode> {
+) -> Result<Vec<String>, StatusCode> {
     let shard = if pack_oid.len() >= 2 {
         &pack_oid[..2]
     } else {
@@ -3051,13 +3152,16 @@ pub(crate) async fn evict_pack_entries(
         .join(shard)
         .join(format!("{}.jsonl", pack_oid));
 
+    let chunk_oids =
+        &evictable_entries(state, repo_path, &manifest_path, pack_oid, chunk_oids).await?;
+
     // Hold the same write lock complete_pack uses so eviction can't race a
     // concurrent complete_pack append (F9 concurrency guard).
     let mut idx = state.pack_index.write().await;
 
     let content = match tokio::fs::read_to_string(&manifest_path).await {
         Ok(c) => c,
-        Err(_) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if let Some(repo_idx) = idx.get_mut(repo) {
                 for id in chunk_oids {
                     if repo_idx.get(id).is_some_and(|l| l.pack_oid == pack_oid) {
@@ -3065,8 +3169,9 @@ pub(crate) async fn evict_pack_entries(
                     }
                 }
             }
-            return Ok(());
+            return Ok(chunk_oids.clone());
         }
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
 
     let evict_set: std::collections::HashSet<&str> =
@@ -3110,7 +3215,75 @@ pub(crate) async fn evict_pack_entries(
         }
     }
 
-    Ok(())
+    Ok(chunk_oids.clone())
+}
+
+/// `bad` without the entries that must stay listed. A seal that does not open
+/// may only mean another key, so such a line goes only once a loose copy that
+/// verifies has taken its place.
+async fn evictable_entries(
+    state: &AppState,
+    repo_path: &std::path::Path,
+    manifest_path: &std::path::Path,
+    pack_oid: &str,
+    bad: &[String],
+) -> Result<Vec<String>, StatusCode> {
+    let content = match tokio::fs::read_to_string(manifest_path).await {
+        Ok(content) => content,
+        // No lines to remove, only what the index holds in memory.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(bad.to_vec()),
+        Err(e) => {
+            tracing::warn!(pack = %pack_oid, error = %e, "manifest not read; nothing evicted");
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
+    let storage = get_or_init_storage(state, repo_path).await?;
+    let compressor = Arc::new(crate::handlers::repo_compressor(state, repo_path)?);
+    let pack_key = format!("packs/{pack_oid}");
+
+    let bad_set: std::collections::HashSet<&str> = bad.iter().map(String::as_str).collect();
+    let mut kept = std::collections::HashSet::new();
+    for entry in content
+        .lines()
+        .filter_map(|l| serde_json::from_str::<PackIndexLine>(l).ok())
+        .filter(|e| bad_set.contains(e.chunk_oid.as_str()))
+    {
+        let len = u64::from(entry.length).saturating_sub(5);
+        let shut = match storage.get_range(&pack_key, entry.offset + 5, len).await {
+            Ok(data) if data.len() as u64 == len => {
+                takewhale_compression::is_sealed(&data) && compressor.open_bytes(&data).is_err()
+            }
+            // Gone or cut short is damage; any other failure proves nothing.
+            _ => {
+                let end = entry.offset + u64::from(entry.length);
+                !matches!(storage.head(&pack_key).await, Ok(n) if n.is_none_or(|n| n < end))
+            }
+        };
+        if !shut {
+            continue;
+        }
+        let replaced = match storage.get(&format!("chunks/{}", entry.chunk_oid)).await {
+            Ok(loose) => {
+                crate::handlers::verify_chunk_content(&compressor, &entry.chunk_oid, loose.into())
+                    .await
+                    .is_verified()
+            }
+            Err(_) => false,
+        };
+        if !replaced {
+            tracing::warn!(
+                pack = %pack_oid,
+                chunk = %entry.chunk_oid,
+                "entry does not open with this key; keeping it"
+            );
+            kept.insert(entry.chunk_oid);
+        }
+    }
+    Ok(bad
+        .iter()
+        .filter(|id| !kept.contains(*id))
+        .cloned()
+        .collect())
 }
 
 #[derive(serde::Deserialize)]
@@ -5114,5 +5287,113 @@ mod pack_verify_budget_tests {
         // 300s is ~3x the worst healthy per-pack verification observed against
         // live GCS (103s) and ~9x below the 2628s pathological case.
         assert_eq!(pack_verify_budget().as_secs(), 300);
+    }
+
+    /// Two entries sealed under `[7; 32]`, the second damaged if asked, checked
+    /// by a server that holds `escrowed`. Returns the verdict and how many
+    /// manifest lines are left.
+    async fn verify_sealed_pack(escrowed: Option<u8>, damage: bool) -> (PackVerdict, usize) {
+        verify_sealed_pack_with(escrowed, damage, false).await
+    }
+
+    async fn verify_sealed_pack_with(
+        escrowed: Option<u8>,
+        damage: bool,
+        loose: bool,
+    ) -> (PackVerdict, usize) {
+        use takewhale_compression::Compressor;
+        let key = |b: u8| takewhale_security::encryption::EncryptionKey::from_bytes(vec![b; 32]);
+        let sealer = SmartCompressor::new().with_key(key(7).unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("sealed-repo");
+        std::fs::create_dir_all(repo_path.join(".takewhale/packs/ab")).unwrap();
+        let state = AppState::new(tmp.path().to_path_buf())
+            .with_encryption_master(escrowed.map(|_| key(1).unwrap()));
+        if let Some(b) = escrowed {
+            crate::encryption::store_repo_key(&repo_path, &key(1).unwrap(), &[b; 32]).unwrap();
+        }
+        let state = Arc::new(state);
+
+        let (mut pack, mut manifest, mut lines) = (Vec::new(), Vec::new(), String::new());
+        for content in [&b"first entry"[..], &b"second entry"[..]] {
+            let sealed = sealer
+                .seal_bytes(sealer.compress(content).unwrap())
+                .unwrap();
+            let (offset, length) = (pack.len() as u64, sealed.len() as u32 + 5);
+            pack.extend_from_slice(&[0u8; 5]);
+            pack.extend_from_slice(&sealed);
+            let chunk_oid = blake3::hash(content).to_hex().to_string();
+            let line = PackIndexLine {
+                chunk_oid: chunk_oid.clone(),
+                pack_oid: "ab12".to_string(),
+                offset,
+                length,
+                compressed_hash: None,
+            };
+            lines.push_str(&format!("{}\n", serde_json::to_string(&line).unwrap()));
+            manifest.push(ManifestEntry {
+                chunk_oid,
+                offset,
+                length,
+                compressed_hash: None,
+            });
+        }
+        if damage {
+            *pack.last_mut().unwrap() ^= 0xFF;
+        }
+        let manifest_path = repo_path.join(".takewhale/packs/ab/ab12.jsonl");
+        std::fs::write(&manifest_path, &lines).unwrap();
+        let storage = get_or_init_storage(&state, &repo_path).await.unwrap();
+        storage.put("packs/ab12", &pack).await.unwrap();
+        if loose {
+            let content = b"second entry";
+            let good = sealer
+                .seal_bytes(sealer.compress(content).unwrap())
+                .unwrap();
+            let key = format!("chunks/{}", blake3::hash(content).to_hex());
+            storage.put(&key, &good).await.unwrap();
+        }
+        let pending = pending_marker_path(&repo_path, "ab12");
+        std::fs::write(&pending, b"").unwrap();
+
+        let verdict = verify_pack_with_budget(
+            state,
+            repo_path,
+            "sealed-repo".to_string(),
+            "ab12".to_string(),
+            storage,
+            manifest,
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+        let left = std::fs::read_to_string(&manifest_path).unwrap();
+        // The markers go only with a finished verdict.
+        assert_eq!(
+            pending.exists(),
+            verdict == PackVerdict::Incomplete,
+            "{verdict:?}"
+        );
+        (verdict, left.lines().count())
+    }
+
+    /// A seal that does not open may only mean another key: the line stays.
+    #[tokio::test]
+    async fn a_sealed_entry_that_does_not_open_stays_listed() {
+        for (escrowed, damage) in [(None, false), (Some(9), false), (Some(7), true)] {
+            assert_eq!(
+                verify_sealed_pack(escrowed, damage).await,
+                (PackVerdict::Incomplete, 2),
+                "{escrowed:?}"
+            );
+        }
+    }
+
+    /// Once a loose copy that verifies has replaced it, the line goes.
+    #[tokio::test]
+    async fn a_damaged_sealed_entry_with_a_good_loose_copy_is_dropped() {
+        assert_eq!(
+            verify_sealed_pack_with(Some(7), true, true).await,
+            (PackVerdict::Quarantined, 1)
+        );
     }
 }

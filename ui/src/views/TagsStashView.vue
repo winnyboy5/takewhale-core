@@ -22,6 +22,7 @@ import { useFocusRefresh } from '@/lib/focusRefresh'
 import { timeAgo } from '@/lib/persist'
 import { primaryBar } from '@/stores/ops'
 import { useRepoStore } from '@/stores/repo'
+import { batchPaths } from '@/stores/changes'
 import { useTagsStashStore } from '@/stores/tagsStash'
 
 // Which half this page shows: Tags lives in History, Stash in Branches.
@@ -70,9 +71,10 @@ function togglePath(p: string, on: boolean | 'indeterminate') {
 
 async function save() {
   if (!stashable.value || ts.busy) return
-  // Everything picked: no path list, so it is one stash however long the list. Not with ignored files
+  // Everything picked and too long for one command: no path list, so it is still one stash. Only then,
+  // as a file that changed after the list was read would be set aside too. Not with ignored files
   // around: without paths the command sets those aside too.
-  const all = pickedPaths.value.length === changed.value.length && !repo.status?.ignored?.length
+  const all = pickedPaths.value.length === changed.value.length && !repo.status?.ignored?.length && batchPaths(pickedPaths.value, Infinity).length > 1
   if (await ts.save(message.value, true, all ? [] : pickedPaths.value)) {
     message.value = ''
     picked.value = new Set()

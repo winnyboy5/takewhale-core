@@ -8,7 +8,8 @@ import { useAction } from './action'
 import { batchPaths } from './changes'
 import { useHistoryStore } from './history'
 import { useRepoStore } from './repo'
-import { sameRepo } from '@/lib/sameRepo'
+import { lateError, sameRepo, stillOpen } from '@/lib/sameRepo'
+import { firstNames } from '@/components/format'
 
 export type Pending =
   | { kind: 'reset'; mode: 'soft' | 'mixed' | 'hard'; rev: string }
@@ -134,14 +135,24 @@ export const useUndoStore = defineStore('undo', () => {
           failed: [...done.flatMap((x) => x.failed), ...failed],
         }
       }
+      const label = paths.length === 1 ? `Discard ${paths[0]}` : `Discard ${paths.length} files`
+      const root = useRepoStore().path ?? ''
+      let left: RestoreFailure[] = []
       const r = await run(
-        paths.length === 1 ? `Discard ${paths[0]}` : `Discard ${paths.length} files`,
-        both,
+        label,
+        async (at) => {
+          const done = await both(at)
+          left = done.failed
+          return done
+        },
         (x) => (x.failed.length ? `${x.failed.length} of ${paths.length} could not be discarded` : `Discarded ${paths.length === 1 ? paths[0] : `${paths.length} files`}`),
         (x) => x.failed.length > 0,
       )
       discardFailed.value = r?.value.failed ?? []
-      await useRepoStore().refresh()
+      // The banner belongs to the project now open, so name the other one and the files here.
+      if (!stillOpen(root) && left.length) {
+        lateError(label, root, { code: 'error', message: `${left.length} of ${paths.length} could not be discarded: ${firstNames(left.map((f) => f.path))}` })
+      }
       return !!r
     }
     const r = await run(`Restore ${p.path}`, (root) => api.restoreFile(root, p.rev, p.path), () => `Restored from ${shortOid(p.rev)}`)
@@ -151,7 +162,7 @@ export const useUndoStore = defineStore('undo', () => {
   async function revertControl(action: 'continue' | 'abort' | 'skip'): Promise<boolean> {
     retry.value = action !== 'continue' ? undefined : sameRepo(useRepoStore().path ?? '', () => void revertControl(action))
     const r = await run(
-      action === 'abort' ? 'Abandon undo' : 'Continue undo',
+      action === 'abort' ? 'Abandon undo' : action === 'skip' ? 'Skip this version' : 'Continue undo',
       (root) => api.revertControl(root, action),
       (x) => (x.status === 'conflict' ? 'Still stopped' : 'Done'),
       (x) => x.status === 'conflict' && 'decide',

@@ -106,6 +106,12 @@ takewhale push --repair
 
 Use this when you think the server holds a broken chunk. Your local copy is the source of truth.
 
+Takewhale repairs everything it can. If something cannot be repaired, the command ends with a non-zero exit code.
+The message shows how many objects were repaired, how many were not, and their first IDs.
+Run the same command on another computer that still has the files.
+
+With `--machine`, the error code is `unrepairable`, and `details` holds the counts and IDs.
+
 ## Partial clones
 
 A partial clone (made with `clone --partial`) does not hold every large file. So these limits apply:

@@ -1,8 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, toApiError, type ApiError, type BisectReport, type CherryPickReport, type LogCommitReport, type RebaseReport, type ReflogEntryReport, type ReflogReport } from '@/api'
-import { followStatus } from '@/lib/followStatus'
-import type { Side } from '@/lib/merge'
+import { followStatus, mergeUnresolved } from '@/lib/followStatus'
+import { sideError, type Side } from '@/lib/merge'
 import { useAction } from './action'
 import { useBranchesStore } from './branches'
 import { useRepoStore } from './repo'
@@ -66,7 +66,7 @@ export const useVersionsStore = defineStore('versions', () => {
       allList.value = all.commits
       loaded.value = true
     } catch (e) {
-      error.value = toApiError(e)
+      if (root === repo.path) error.value = toApiError(e)
     }
   }
   const summaryOf = (oid: string | null) => list.value.find((c) => c.oid === oid)?.summary ?? ''
@@ -156,7 +156,8 @@ function sequencer(command: 'rebase' | 'cherry-pick') {
         return false
       }
       const names = sideNames.value
-      const r = await run(`Keep ${side === 'ours' ? names.ours : names.theirs} of ${path}`, (root) => api.mergeResolve(root, path, side, ours, theirs), () => 'Kept', undefined, false, true, true)
+      const name = side === 'ours' ? names.ours : names.theirs
+      const r = await run(`Keep ${name} of ${path}`, (root) => api.mergeResolve(root, path, side, ours, theirs).catch(sideError(path, name)), () => 'Kept', undefined, false, true, true)
       if (r) clashes.value = clashes.value.map((c) => (c.path === path ? { ...c, resolved: side } : c))
       return !!r
     }
@@ -184,11 +185,14 @@ function sequencer(command: 'rebase' | 'cherry-pick') {
           clashes.value = (s.unresolved ?? []).map((path) => ({ path, resolved: null }))
           conflictCommit.value = theirs
           target.value = null
+          last.value = null
         } else if (s.unresolved) {
-          clashes.value = clashes.value.map((c) => ({ ...c, resolved: s.unresolved!.includes(c.path) ? null : (c.resolved ?? 'staged') }))
+          clashes.value = mergeUnresolved<Clash>(clashes.value, s.unresolved, (path) => ({ path, resolved: null }))
         }
       },
       () => {
+        // Still held as stopped, so it ended elsewhere: "Stopped: ..." is no longer true.
+        if (active.value) last.value = null
         active.value = false
         clashes.value = []
         conflictCommit.value = null

@@ -125,6 +125,8 @@ Set `TAKEWHALE_NO_KEYRING` to skip the keychain.
 - A **grant** covers one repository: `read`, `write` or `admin`.
 - An **API key** has its own permission list. It is never wider than its owner's. Revoking a key does not change the owner's role or grants.
 
+For an API key, `grants` lists the account's grants; the key's `permissions` limit them.
+
 ## Examples
 
 Log in and check:

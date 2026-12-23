@@ -2647,6 +2647,7 @@ impl ProtocolClient {
 
         let mut repaired = 0usize;
         let mut unrepairable = Vec::new();
+        let mut reuploaded: Vec<String> = Vec::new();
 
         // Phase 1: whole objects (commits/trees/un-chunked blobs). The chunk
         // walk below never sees these — CHK20's poisoned blob was one.
@@ -2654,37 +2655,59 @@ impl ProtocolClient {
         let invalid_objects = self.strong_verify_objects(&object_hexes, true).await?;
         if !invalid_objects.is_empty() {
             let invalid_set: HashSet<&str> = invalid_objects.iter().map(|s| s.as_str()).collect();
-            let to_reupload: Vec<(Oid, ObjectType)> = objects
-                .iter()
-                .filter(|(oid, _)| invalid_set.contains(oid.to_hex().as_str()))
-                .cloned()
-                .collect();
-            let n = to_reupload.len();
+            let mut to_reupload: Vec<(Oid, ObjectType)> = Vec::new();
+            let mut sent = invalid_objects.clone();
+            for (oid, obj_type) in &objects {
+                let hex = oid.to_hex();
+                if !invalid_set.contains(hex.as_str()) {
+                    continue;
+                }
+                // One object this computer cannot read must not stop the
+                // repair of the others. A chunked file is healed by its chunks.
+                if !odb.is_chunked(oid).await.unwrap_or(false)
+                    && odb
+                        .stream_object_to(oid, &mut tokio::io::sink())
+                        .await
+                        .is_err()
+                {
+                    sent.retain(|h| *h != hex);
+                    unrepairable.push(hex);
+                    continue;
+                }
+                to_reupload.push((*oid, *obj_type));
+            }
             let (pack, _, _) = self.generate_pack(odb, to_reupload, false).await?;
             match self.upload_pack_file(&pack.path, pack.byte_len).await {
-                Ok(()) => repaired += n,
-                Err(_) => unrepairable.extend(invalid_objects.iter().cloned()),
+                Ok(()) => reuploaded = sent,
+                Err(_) => unrepairable.extend(sent),
             }
         }
 
-        if chunk_hexes.is_empty() {
-            return Ok(RepairReport {
-                verified: object_hexes.len(),
-                repaired,
-                unrepairable,
-            });
+        if !chunk_hexes.is_empty() {
+            let invalid = self.strong_verify_chunks(&chunk_hexes, true).await?;
+            let (_, bad) = self
+                .reupload_chunks(invalid.clone(), |oid| async move {
+                    odb.get_compressed_chunk(&oid).await
+                })
+                .await;
+            let sent: Vec<String> = invalid.into_iter().filter(|h| !bad.contains(h)).collect();
+            unrepairable.extend(bad);
+            if !sent.is_empty() {
+                // The server skips what it kept, so only a second check says
+                // whether the upload replaced anything.
+                let still = self.strong_verify_chunks(&sent, false).await?;
+                repaired += sent.len().saturating_sub(still.len());
+                unrepairable.extend(still);
+            }
         }
 
-        let invalid = self.strong_verify_chunks(&chunk_hexes, true).await?;
+        // Objects last: a large file is whole again only once its chunks are.
+        if !reuploaded.is_empty() {
+            let still = self.strong_verify_objects(&reuploaded, false).await?;
+            repaired += reuploaded.len().saturating_sub(still.len());
+            unrepairable.extend(still);
+        }
         let verified = object_hexes.len() + chunk_hexes.len();
-
-        let (n, bad) = self
-            .reupload_chunks(invalid, |oid| async move {
-                odb.get_compressed_chunk(&oid).await
-            })
-            .await;
-        repaired += n;
-        unrepairable.extend(bad);
 
         Ok(RepairReport {
             verified,

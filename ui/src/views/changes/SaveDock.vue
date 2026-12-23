@@ -1,13 +1,18 @@
 <script setup lang="ts">
 // "Save a version": the dock under both Files sections. Included changes become the next version.
 // Only what an artist needs: what is included, a message, Save. The rest stays in `takewhale commit` (#204).
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
+import AlertDialog from '@/components/AlertDialog.vue'
 import Button from '@/components/Button.vue'
 import Kbd from '@/components/Kbd.vue'
 import Textarea from '@/components/Textarea.vue'
 import { useChangesStore } from '@/stores/changes'
 
 const changes = useChangesStore()
+// The dialog closes (and forgets the file) as it confirms, so the action is taken before that.
+let pending: (() => unknown) | undefined
+watch(() => changes.marked, (m) => m && (pending = m.include))
+const include = () => pending?.()
 const busy = computed(() => changes.busy !== null)
 const canCommit = computed(() => changes.canSave && changes.message.trim().length > 0 && !busy.value)
 const hint = computed(() =>
@@ -17,6 +22,16 @@ const hint = computed(() =>
 
 <template>
   <form class="dock" data-testid="save-dock" @submit.prevent="changes.commit()">
+    <AlertDialog
+      :open="!!changes.marked"
+      :title="`Include ${changes.marked?.path}?`"
+      description="This file still has, or may have, marked places where the two versions clash (lines starting with <<<<<<<). Only include it once they are repaired, otherwise the file is saved broken."
+      confirm-label="Include anyway"
+      cancel-label="Not yet"
+      destructive
+      @update:open="(o: boolean) => !o && (changes.marked = null)"
+      @confirm="include()"
+    />
     <div class="top">
       <h2>Save a version</h2>
       <p class="count" data-testid="include-count">

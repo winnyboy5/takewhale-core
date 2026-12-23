@@ -716,9 +716,17 @@ impl TagCmd {
         // be absent locally), so only an integrity failure is fatal here.
         let data = match odb.read(&oid).await {
             Ok(d) => Some(d),
-            Err(e) if e.to_string().contains("integrity check failed") => {
+            Err(e) if format!("{e:#}").contains("integrity check") => {
                 return Err(e).context(format!(
                     "Tag '{}': object is corrupted (content does not match its OID)",
+                    opts.name
+                ));
+            }
+            // There, but unreadable: verify must not pass what it could not read.
+            Err(e) if odb.exists(&oid).await.unwrap_or(true) => {
+                return Err(e).context(format!(
+                    "Tag '{}': cannot be read, so it is not verified; if this project is \
+                     encrypted, its key is needed",
                     opts.name
                 ));
             }

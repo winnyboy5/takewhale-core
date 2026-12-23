@@ -126,13 +126,15 @@ impl ProtocolClient {
                  server, or at-rest encryption is switched off in its configuration \
                  (`[encryption] enabled`). Nothing was uploaded."
             ),
+            // The server says which check failed; an older one sends nothing.
             409 => anyhow::bail!(
-                "the remote already holds a DIFFERENT encryption key for this repository. \
-                 Its objects are sealed under that key, so replacing it would make every one \
-                 of them unreadable. Nothing was uploaded.\n\
+                "the remote already holds a DIFFERENT encryption key for this repository, or \
+                 data sealed with one. Its objects are sealed under that key, so the original \
+                 key is needed. Nothing was uploaded. {}\n\
                  \n\
                  This usually means the local repository was re-keyed, or two repositories \
-                 of the same name are pushing to one remote."
+                 of the same name are pushing to one remote.",
+                response.text().await.unwrap_or_default()
             ),
             s => anyhow::bail!("failed to escrow this repository's encryption key (HTTP {s})"),
         }

@@ -393,6 +393,8 @@ test.describe('Server: People', () => {
     await boot(page, admin({ server_user_enable: op() }), {}, 'People')
     await expect(page.getByTestId('people').getByRole('row', { name: /omar/ })).toContainText('Cannot sign in')
     await page.getByRole('button', { name: 'Actions for omar' }).click()
+    // The menu is there before anything is said to be missing from it.
+    await expect(page.getByRole('menuitem', { name: 'Enable' })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: 'Disable…' })).toHaveCount(0)
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'Actions for omar' }).click(); await page.getByRole('menuitem', { name: 'Enable' }).click()

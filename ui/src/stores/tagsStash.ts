@@ -14,6 +14,7 @@ import {
 import { partly } from '@/lib/errorText'
 import { ProgressJoin } from '@/lib/staging'
 import { batchPaths } from './changes'
+import { stillOpen } from '@/lib/sameRepo'
 import { useAction } from './action'
 import { useHistoryStore } from './history'
 import { useRepoStore } from './repo'
@@ -111,7 +112,7 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
       d.error = toApiError(e)
     }
     d.loading = false
-    if (detail.value?.name === name) detail.value = { ...d }
+    if (stillOpen(root) && detail.value?.name === name) detail.value = { ...d }
   }
   async function verifyTag() {
     const root = repo.path
@@ -124,7 +125,7 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
     } catch (e) {
       next = { ...d, verify: null, verifyError: toApiError(e), loading: false }
     }
-    if (detail.value?.name === d.name) detail.value = next
+    if (stillOpen(root) && detail.value?.name === d.name) detail.value = next
   }
   const closeTag = () => (detail.value = null)
 
@@ -176,7 +177,7 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
     try {
       return (await api.stashShow(root, i)).stashes[0] ?? null
     } catch (e) {
-      actionError.value = toApiError(e)
+      if (stillOpen(root)) actionError.value = toApiError(e)
       return null
     }
   }

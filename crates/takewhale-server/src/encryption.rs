@@ -167,7 +167,8 @@ fn read_key_file(path: &Path) -> Result<EncryptionKey> {
 /// A filesystem check with no unwrapping, so it is cheap enough for paths that
 /// only need to know whether a repository is encrypted at all.
 pub fn has_escrowed_key(repo_path: &Path) -> bool {
-    key_file_path(repo_path).exists()
+    // A key file that cannot be looked for may be there.
+    key_file_path(repo_path).try_exists().unwrap_or(true)
 }
 
 /// The BLAKE3 fingerprint of the escrowed key, without unwrapping it.
@@ -177,7 +178,7 @@ pub fn has_escrowed_key(repo_path: &Path) -> bool {
 /// requires the server to hold two keys in the clear to compare them.
 pub fn escrowed_fingerprint(repo_path: &Path) -> Result<Option<String>> {
     let path = key_file_path(repo_path);
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(None);
     }
     Ok(Some(read_stored(&path)?.fingerprint))
@@ -249,7 +250,7 @@ pub fn load_repo_key_bytes(
     master: &EncryptionKey,
 ) -> Result<Option<Zeroizing<Vec<u8>>>> {
     let path = key_file_path(repo_path);
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(None);
     }
     let stored = read_stored(&path)?;

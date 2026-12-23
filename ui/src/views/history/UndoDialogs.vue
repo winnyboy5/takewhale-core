@@ -10,7 +10,7 @@ import MoreOptions from '@/components/MoreOptions.vue'
 import OptionCheck from '@/components/OptionCheck.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import TextField from '@/components/TextField.vue'
-import { formatBytes } from '@/components/format'
+import { firstNames as names, formatBytes } from '@/components/format'
 import { errorAction } from '@/lib/errorActions'
 import { shortOid } from '@/lib/history'
 import { useHistoryStore } from '@/stores/history'
@@ -49,7 +49,6 @@ const size = (n: number | null) => (n == null ? '' : formatBytes(n))
 const s = computed(() => repo.status?.summary)
 const unsaved = computed(() => (s.value ? s.value.staged + s.value.modified + s.value.deleted : 0))
 // A new file that was included has no earlier copy: going back deletes it. Say which ones.
-const SHOWN = 8
 const newFiles = computed(() => repo.status?.staged.filter((f) => f.kind === 'added').map((f) => f.path) ?? [])
 const changedFiles = computed(() => {
   const st = repo.status
@@ -58,7 +57,27 @@ const changedFiles = computed(() => {
   return [...new Set([...st.staged.map((f) => f.path), ...st.modified, ...st.deleted])].filter((f) => !gone.has(f))
 })
 const kept = computed(() => repo.status?.untracked.length ?? 0)
-const names = (l: string[]) => l.slice(0, SHOWN).join(', ') + (l.length > SHOWN ? ` and ${l.length - SHOWN} more` : '')
+// Skip and Abandon throw away what was edited by hand, so both ask first.
+const ending = ref<'skip' | 'abort'>('abort')
+const endingOpen = ref(false)
+function askEnd(action: 'skip' | 'abort') {
+  ending.value = action
+  endingOpen.value = true
+}
+watch(() => repo.path, () => (endingOpen.value = false))
+// What the engine throws away, named from the status. A new file is not a saved one: it stays.
+const endText = computed(() => {
+  const skip = ending.value === 'skip'
+  const st = repo.status
+  const unresolved = st?.unresolved ?? []
+  const ticked = (st?.staged ?? []).filter((f) => f.kind !== 'added').map((f) => f.path)
+  const lost = [...new Set([...unresolved, ...ticked, ...(skip ? [] : [...(st?.modified ?? []), ...(st?.deleted ?? [])])])]
+  const what = skip
+    ? 'This version is left as it is and the undo goes on with the rest. Your changes to the files of this version are lost, whether you ticked them or not'
+    : 'The undo is cancelled. All changes to saved files since it started are lost, also to files that did not clash, and also to files you already repaired and ticked'
+  const files = lost.length ? `: ${lost.length} ${lost.length === 1 ? 'file' : 'files'} (${names(lost)})` : ''
+  return `${what}${files}. New files are kept.`
+})
 const understood = ref<boolean | 'indeterminate'>(false)
 watch(hardOpen, (o) => o && (understood.value = false))
 
@@ -103,17 +122,17 @@ const bar = computed(() => (undo.running ? primaryBar(undo.running) : undefined)
     </div>
 
     <div v-if="undo.revertStopped" class="banner warn" role="alert" data-testid="revert-stopped">
-      <span v-if="undo.revertConflicts.length">The undo stopped: {{ undo.revertConflicts.length }} {{ undo.revertConflicts.length === 1 ? 'file clashes' : 'files clash' }} ({{ undo.revertConflicts.join(', ') }}).</span>
+      <span v-if="undo.revertConflicts.length">The undo stopped: {{ undo.revertConflicts.length }} {{ undo.revertConflicts.length === 1 ? 'file clashes' : 'files clash' }} ({{ names(undo.revertConflicts) }}). To decide a file, make it the way you want it, then include it on the Changes page.</span>
       <span v-else>The undo stopped. Every file is decided.</span>
       <Button size="sm" variant="primary" :disabled="undo.busy" @click="undo.revertControl('continue')">Continue undo</Button>
-      <Button size="sm" :disabled="undo.busy" @click="undo.revertControl('skip')">Skip this version</Button>
-      <Button size="sm" variant="danger" :disabled="undo.busy" @click="undo.revertControl('abort')">Abandon undo</Button>
+      <Button size="sm" :disabled="undo.busy" @click="askEnd('skip')">Skip this version</Button>
+      <Button size="sm" variant="danger" :disabled="undo.busy" @click="askEnd('abort')">Abandon undo</Button>
     </div>
 
     <div v-if="undo.discardFailed.length" class="banner" role="alert" data-testid="discard-failed">
       <span>
-        {{ undo.discardFailed.length === 1 ? 'This file was' : 'These files were' }} not discarded:
-        <template v-for="(f, i) in undo.discardFailed" :key="f.path">{{ i ? '; ' : '' }}{{ f.path }} ({{ f.message }})</template>
+        {{ undo.discardFailed.length === 1 ? 'This file was' : `${undo.discardFailed.length} files were` }} not discarded:
+        {{ names(undo.discardFailed.map((f) => `${f.path} (${f.message})`)) }}
       </span>
       <Button size="sm" variant="ghost" @click="undo.discardFailed = []">Dismiss</Button>
     </div>
@@ -122,6 +141,16 @@ const bar = computed(() => (undo.running ? primaryBar(undo.running) : undefined)
       <span>{{ undo.running.label }}<template v-if="bar && bar.len != null"> · {{ bar.pos }} / {{ bar.len }} files</template></span>
       <ProgressBar :label="undo.running.label" :value="bar && bar.len != null ? bar.pos : null" :max="bar?.len ?? 100" />
     </div>
+
+    <AlertDialog
+      v-model:open="endingOpen"
+      :title="ending === 'skip' ? 'Skip undoing this version?' : 'Abandon this undo?'"
+      :description="endText"
+      :confirm-label="ending === 'skip' ? 'Skip this version' : 'Abandon undo'"
+      cancel-label="Keep undoing"
+      destructive
+      @confirm="undo.revertControl(ending)"
+    />
 
     <AlertDialog
       v-model:open="resetOpen"

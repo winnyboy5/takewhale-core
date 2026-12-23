@@ -690,7 +690,15 @@ fn main() {
             }
             if output::machine_mode() {
                 let code = output::error_code(&e);
-                output::emit_err(code, &takewhale_cli::friendly::scrubbed_chain(&e));
+                let details = e
+                    .chain()
+                    .find_map(|c| c.downcast_ref::<output::CodedError>())
+                    .and_then(|c| c.details.as_deref());
+                output::emit_err_details(
+                    code,
+                    &takewhale_cli::friendly::scrubbed_chain(&e),
+                    details,
+                );
                 std::process::exit(if code == "json_unsupported" { 2 } else { 1 });
             }
             output::error(&format!(

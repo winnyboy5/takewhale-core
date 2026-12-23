@@ -659,3 +659,82 @@ fn fsck_says_when_the_object_limit_skipped_objects() {
     assert!(text.contains("PERFECT"), "{text}");
     assert!(!text.contains("stopped at"), "{text}");
 }
+
+/// A sealed tag object whose seal is broken is damage: `tag verify` must not
+/// pass it off as a lightweight tag.
+#[test]
+fn tag_verify_fails_on_a_damaged_sealed_tag() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let keyfile = tmp.path().join("master.key");
+    std::fs::write(&keyfile, "5e".repeat(32)).unwrap();
+    let keyed = |args: &[&str]| {
+        takewhale()
+            .env("TAKEWHALE_ENCRYPTION_KEYFILE", &keyfile)
+            .env("TAKEWHALE_NO_KEYRING", "1")
+            .env("TAKEWHALE_AUTHOR_NAME", "Test User")
+            .env("TAKEWHALE_AUTHOR_EMAIL", "test@example.com")
+            .args(args)
+            .current_dir(&repo)
+            .assert()
+    };
+
+    keyed(&["init", "-q"]).success();
+    keyed(&["key", "init"]).success();
+    std::fs::write(repo.join("a.txt"), "hello").unwrap();
+    keyed(&["add", "a.txt"]).success();
+    keyed(&["commit", "-m", "c"]).success();
+    let before = object_files(&repo);
+    keyed(&["tag", "create", "v1", "-m", "release"]).success();
+    let added: Vec<PathBuf> = object_files(&repo).difference(&before).cloned().collect();
+    assert_eq!(added.len(), 1, "fixture: the tag object");
+    keyed(&["tag", "verify", "v1"]).success();
+    flip_byte(&added[0]);
+
+    let out = keyed(&["tag", "verify", "v1"])
+        .failure()
+        .get_output()
+        .clone();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("Tag 'v1'"), "{text}");
+}
+
+/// Without the key a sealed tag cannot be told from a lightweight one, so
+/// `tag verify` must fail rather than pass it.
+#[test]
+fn tag_verify_fails_without_the_project_key() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let keyfile = tmp.path().join("master.key");
+    std::fs::write(&keyfile, "5e".repeat(32)).unwrap();
+    let keyed = |args: &[&str]| {
+        takewhale()
+            .env("TAKEWHALE_ENCRYPTION_KEYFILE", &keyfile)
+            .env("TAKEWHALE_NO_KEYRING", "1")
+            .env("TAKEWHALE_AUTHOR_NAME", "Test User")
+            .env("TAKEWHALE_AUTHOR_EMAIL", "test@example.com")
+            .args(args)
+            .current_dir(&repo)
+            .assert()
+    };
+
+    keyed(&["init", "-q"]).success();
+    keyed(&["key", "init"]).success();
+    std::fs::write(repo.join("a.txt"), "hello").unwrap();
+    keyed(&["add", "a.txt"]).success();
+    keyed(&["commit", "-m", "c"]).success();
+    keyed(&["tag", "create", "v1", "-m", "release"]).success();
+    std::fs::remove_file(repo.join(".takewhale/encryption-key")).unwrap();
+
+    let out = keyed(&["tag", "verify", "v1"])
+        .failure()
+        .get_output()
+        .clone();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains("Tag 'v1'") && text.contains("key is needed"),
+        "{text}"
+    );
+}

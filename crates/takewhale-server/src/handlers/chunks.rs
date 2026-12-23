@@ -189,8 +189,13 @@ pub async fn upload_chunk(
     // Write-once, except that a chunk already stored but corrupt (what
     // `repair_remote` re-uploads over) is replaced by this verified body.
     if stored == takewhale_storage::PutOutcome::AlreadyThere {
-        let existing_ok = match storage.get(&chunk_key).await {
-            Ok(existing) => {
+        let existing = storage.get(&chunk_key).await.ok();
+        // Sealed and no key: replacing it would store the chunk unsealed.
+        let keep = existing
+            .as_ref()
+            .is_some_and(|old| crate::handlers::sealed_without_key(&compressor, old));
+        let existing_ok = match existing {
+            Some(existing) if !keep => {
                 let _permit = upload_verify_semaphore()
                     .acquire()
                     .await
@@ -199,15 +204,17 @@ pub async fn upload_chunk(
                     .await
                     .is_verified()
             }
-            Err(_) => false,
+            _ => false,
         };
-        if !existing_ok {
+        if !existing_ok && !keep {
             storage.put(&chunk_key, &body).await.map_err(|e| {
                 tracing::error!(chunk = %chunk_id, error = %format!("{e:#}"), "Failed to replace corrupt chunk");
                 StatusCode::INTERNAL_SERVER_ERROR
             })?;
         }
     }
+
+    drop_bad_pack_entry(&state, &repo, &repo_path, &storage, &compressor, &chunk_id).await?;
 
     tracing::info!(
         chunk = %chunk_id,
@@ -216,6 +223,47 @@ pub async fn upload_chunk(
         "Chunk stored"
     );
     Ok(StatusCode::OK)
+}
+
+/// A pack entry is read before the loose copy, so a bad one would still be
+/// served after the chunk was uploaded again. A normal push never sends a chunk
+/// that a pack holds, so this reads nothing then.
+async fn drop_bad_pack_entry(
+    state: &AppState,
+    repo: &str,
+    repo_path: &std::path::Path,
+    storage: &Arc<dyn StorageBackend>,
+    compressor: &Arc<SmartCompressor>,
+    chunk_id: &str,
+) -> Result<(), StatusCode> {
+    ensure_pack_index(state, repo, repo_path).await?;
+    let loc = state
+        .pack_index
+        .read()
+        .await
+        .get(repo)
+        .and_then(|m| m.get(chunk_id))
+        .cloned();
+    let Some(loc) = loc else { return Ok(()) };
+    let len = u64::from(loc.length).saturating_sub(5);
+    let pack_key = format!("packs/{}", loc.pack_oid);
+    let Ok(data) = storage.get_range(&pack_key, loc.offset + 5, len).await else {
+        return Ok(());
+    };
+    if matches!(
+        verify_chunk_content(compressor, chunk_id, data.into()).await,
+        ChunkVerification::Corrupt
+    ) {
+        evict_pack_entries(
+            state,
+            repo_path,
+            repo,
+            &loc.pack_oid,
+            &[chunk_id.to_string()],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// PUT /:repo/packs/:pack_id — Proxy-upload a pack object when presigning is unavailable.

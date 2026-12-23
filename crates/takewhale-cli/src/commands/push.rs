@@ -134,6 +134,12 @@ pub struct PushCmd {
     pub repair: bool,
 }
 
+/// Whether the listing failed because one of `refs` is broken on the server.
+fn broken_ref_is_one_of(e: &anyhow::Error, refs: &[String]) -> bool {
+    let text = format!("{e:#}");
+    refs.iter().any(|r| text.contains(&format!("ref '{r}'")))
+}
+
 /// Lease value for `--force-with-lease` (BUG-032): what THIS clone last saw of
 /// the remote branch (`refs/remotes/<remote>/<branch>`), never the server's
 /// fresh answer. `None` means "expect the branch to be absent on the server".
@@ -373,8 +379,10 @@ impl PushCmd {
             // authenticated call of this command — a cached keychain
             // credential may have expired; on a 401, invalidate it and
             // retry once with the next tier (I11).
+            // `None`: the listing failed on the one branch to delete, which is
+            // broken on the server. Deleting it is how it is mended.
             let remote_refs = match client.get_refs().await {
-                Ok(r) => r,
+                Ok(r) => Some(r),
                 Err(e)
                     if crate::repo::invalidate_on_unauthorized(
                         &config,
@@ -385,7 +393,17 @@ impl PushCmd {
                 {
                     credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
                     client = build_client(credentials.clone());
-                    client.get_refs().await?
+                    Some(client.get_refs().await?)
+                }
+                Err(e)
+                    if !self.force_with_lease
+                        && self.refspec.len() == 1
+                        && broken_ref_is_one_of(
+                            &e,
+                            &[takewhale_versioning::normalize_ref_name(&self.refspec[0])],
+                        ) =>
+                {
+                    None
                 }
                 Err(e) => return Err(e),
             };
@@ -397,13 +415,15 @@ impl PushCmd {
                 validate_ref_name(&full_ref)?;
 
                 // Get current remote OID for safety check
-                let remote_oid = remote_refs
-                    .refs
-                    .iter()
-                    .find(|r| r.name == full_ref)
-                    .map(|r| r.oid.clone());
+                let remote_oid = remote_refs.as_ref().and_then(|listed| {
+                    listed
+                        .refs
+                        .iter()
+                        .find(|r| r.name == full_ref)
+                        .map(|r| r.oid.clone())
+                });
 
-                if remote_oid.is_none() {
+                if remote_oid.is_none() && remote_refs.is_some() {
                     if !self.quiet() {
                         println!(
                             "  {} Branch '{}' does not exist on remote",
@@ -601,6 +621,18 @@ impl PushCmd {
                 client = build_client(credentials.clone());
                 client.get_refs_or_empty().await?
             }
+            // An explicit force may replace a broken ref, and needs nothing
+            // from the listing that fails on it.
+            Err(e)
+                if self.force
+                    && !self.force_with_lease
+                    && broken_ref_is_one_of(&e, &refs_to_push) =>
+            {
+                takewhale_protocol::RefsResponse {
+                    refs: Vec::new(),
+                    capabilities: Vec::new(),
+                }
+            }
             Err(e) => return Err(e),
         };
         crate::repo::remember_credentials(&config, remote, &credentials);
@@ -748,7 +780,9 @@ impl PushCmd {
         // force re-upload any the server reports as corrupted. Runs even when refs
         // are already up to date - that's exactly the poisoned-remote scenario
         // (BUG-RM-3), since ordinary push dedup never re-checks content once the
-        // server claims to already have a chunk.
+        // server claims to already have a chunk. What could not be repaired
+        // fails the command, after everything else is done.
+        let mut unrepaired = None;
         if self.repair {
             if !self.quiet() {
                 println!("{} Verifying remote chunk integrity...", style("🔧").cyan());
@@ -760,23 +794,26 @@ impl PushCmd {
             if !self.quiet() {
                 println!(
                     "  {} verified {} chunk(s): {} repaired, {} unrepairable",
-                    style("✓").green(),
+                    if report.unrepairable.is_empty() {
+                        style("✓").green()
+                    } else {
+                        style("⚠").yellow()
+                    },
                     report.verified,
                     report.repaired,
                     report.unrepairable.len()
                 );
-                if !report.unrepairable.is_empty() {
-                    println!(
-                        "  {} unrepairable (missing locally, rejected, or the server was unavailable): {:?}",
-                        style("⚠").yellow(),
-                        &report.unrepairable[..report.unrepairable.len().min(5)]
-                    );
-                }
+            }
+            if !report.unrepairable.is_empty() {
+                unrepaired = Some(unrepairable_error(&report, remote));
             }
         }
 
         // If all refs are up-to-date, exit early
         if updates.is_empty() {
+            if let Some(e) = unrepaired {
+                return Err(e.into());
+            }
             if !self.quiet() {
                 println!(
                     "{} All {} refs already up to date",
@@ -1180,6 +1217,10 @@ impl PushCmd {
             tracing::warn!("Failed to save operation stats: {}", e);
         }
 
+        if let Some(e) = unrepaired {
+            return Err(e.into());
+        }
+
         if output::machine_mode() {
             return output::emit_ok(&PushReport {
                 remote: remote.to_string(),
@@ -1196,6 +1237,26 @@ impl PushCmd {
         }
         Ok(())
     }
+}
+
+fn unrepairable_error(
+    report: &takewhale_protocol::RepairReport,
+    remote: &str,
+) -> crate::output::CodedError {
+    let (repaired, bad) = (report.repaired, report.unrepairable.len());
+    let ids = report.unrepairable[..bad.min(5)].join(", ");
+    crate::output::CodedError::new(
+        "unrepairable",
+        format!(
+            "{bad} damaged object(s) on the server could not be repaired; {repaired} repaired.\n\n\
+             Not repaired (missing here, rejected or kept by the server, or the server was \
+             unavailable): {ids}\n\n\
+             On another computer that still has these files, run: takewhale push {remote} --repair"
+        ),
+    )
+    .with_details(format!(
+        "repaired: {repaired}; unrepairable: {bad}; ids: {ids}"
+    ))
 }
 
 /// A remote URL as a server identity (#180): no user name, password, query or

@@ -106,7 +106,6 @@ h1 {
 .seg {
   flex: 0 1 auto;
   min-width: 96px;
-  padding-inline-end: 0;
   overflow-x: auto;
   scroll-padding-inline: 24px;
   scrollbar-width: none;

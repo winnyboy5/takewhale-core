@@ -67,7 +67,7 @@ const show = computed(() => !!op.value || !!ended.value)
       <TriangleAlert v-if="ended.status === 'failed' || ended.warn" :size="16" aria-hidden="true" />
       <Check v-else :size="16" aria-hidden="true" />
       <strong>{{ ended.label }}</strong>
-      <span>{{ ended.status === 'failed' ? 'failed' : ended.status === 'cancelled' ? 'cancelled' : ended.warn === 'decide' ? 'needs you' : (ended.warn && ended.summary) || 'done' }}</span>
+      <span class="note">{{ ended.status === 'failed' ? 'failed' : ended.status === 'cancelled' ? 'cancelled' : ended.warn === 'decide' ? 'needs you' : (ended.warn && ended.summary) || 'done' }}</span>
     </template>
   </button>
 </template>
@@ -76,7 +76,7 @@ const show = computed(() => !!op.value || !!ended.value)
 .pill {
   display: inline-flex;
   flex: 0 100 auto; /* gives way before the section tabs */
-  min-width: min-content;
+  min-width: min-content; /* counts only a few characters of the clamped texts below */
   overflow: hidden;
   align-items: center;
   gap: var(--space-2);
@@ -91,29 +91,33 @@ const show = computed(() => !!op.value || !!ended.value)
   white-space: nowrap;
   cursor: pointer;
 }
-/* Running: shorten the label and the step text before the tabs lose room. */
-.pill:has(.mini) {
-  min-width: 240px;
-}
 .pill:hover {
   background: var(--surface-2);
 }
 .pill strong {
-  flex: 0 1 auto;
   min-width: 8ch; /* the verb stays whole: "Send", "Publish", "Get latest" */
-  overflow: hidden;
-  text-overflow: ellipsis;
   font-weight: 600;
 }
 .phase {
   flex: none;
   color: var(--text-muted);
 }
-.phase[aria-live] {
+.phase[aria-live]:not(:empty) {
+  min-width: 6ch;
+}
+/* One line with an ellipsis. Not nowrap: that puts the whole text into the pill's min-content
+   width, so a long step text would take the section tabs' room. */
+.pill strong,
+.phase[aria-live],
+.note {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
   flex: 0 1 auto;
-  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
 }
 /* The bar gives way first. */
 .mini {
@@ -134,6 +138,10 @@ const show = computed(() => !!op.value || !!ended.value)
 @media (max-width: 1100px) {
   .pct,
   [data-testid='pill-bytes'] {
+    display: none;
+  }
+  /* a step that is not counted in bytes: the text says more than the bar */
+  .pill:not(:has([data-testid='pill-bytes'])):has(.phase[aria-live]:not(:empty)) .mini {
     display: none;
   }
 }

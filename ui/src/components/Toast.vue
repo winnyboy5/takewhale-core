@@ -21,7 +21,7 @@ const ICON = { success: CircleCheck, warning: TriangleAlert, error: CircleAlert,
       <component :is="ICON[t.kind]" class="tw-ico" :size="20" aria-hidden="true" />
       <div class="tw-txt">
         <ToastTitle class="tw-t">{{ t.title }}</ToastTitle>
-        <ToastDescription v-if="t.description" class="tw-d">{{ t.description }}</ToastDescription>
+        <ToastDescription v-if="t.description" class="tw-d" :tabindex="t.description.length > 200 ? 0 : undefined">{{ t.description }}</ToastDescription>
         <ToastAction v-if="t.action" as-child :alt-text="t.action.label">
           <button type="button" class="tw-act" @click="t.action.run(); dismiss(t.id)">{{ t.action.label }}</button>
         </ToastAction>
@@ -87,6 +87,9 @@ const ICON = { success: CircleCheck, warning: TriangleAlert, error: CircleAlert,
   margin-top: var(--space-1);
   color: var(--text-muted);
   font-size: var(--fs-sm);
+  /* a list of long paths scrolls instead of growing up the window */
+  max-height: 9em;
+  overflow-y: auto;
 }
 .tw-act {
   margin-top: var(--space-2);

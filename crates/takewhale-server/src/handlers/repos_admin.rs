@@ -280,6 +280,13 @@ pub async fn delete_repo(
     auth_user: Option<Extension<AuthUser>>,
 ) -> Result<Json<DeleteRepoResult>, ApiError> {
     let who = admin_gate(&state, auth_user.as_deref())?;
+    // Deleting a project destroys it, so an API key needs that right too.
+    if auth_user
+        .as_deref()
+        .is_some_and(|u| !u.key_allows("repo:admin"))
+    {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
     valid_admin_repo_name(&name)?;
     if params.confirm.as_deref() != Some(name.as_str()) {
         return Err(ApiError::bad_request(
@@ -331,6 +338,11 @@ pub async fn delete_repo(
     // Evict every per-repo cache first so nothing serves a deleted repo.
     state.storage_backends.write().await.remove(&repo_path);
     state.odb_cache.write().await.remove(&repo_path);
+    state
+        .reported_bad
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(path, _)| *path != repo_path);
     state.pack_index.write().await.remove(&name);
     state.unverified_packs.write().await.remove(&name);
     state.locks.write().await.remove(&name);

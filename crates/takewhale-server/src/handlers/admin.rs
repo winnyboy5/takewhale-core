@@ -198,12 +198,8 @@ pub async fn upsert_grant(
         &state.grants,
         "",
     )?;
-    let right = match req.level {
-        GrantLevel::Read => "repo:read",
-        GrantLevel::Write => "repo:write",
-        GrantLevel::Admin => "repo:admin",
-    };
-    if !may_hand_out(auth_user.as_deref(), right) {
+    let widest = level_rights(req.level).last();
+    if !widest.is_some_and(|right| may_hand_out(auth_user.as_deref(), right)) {
         return Err(StatusCode::FORBIDDEN);
     }
     // AU-6: refuse grants that reference something which does not exist.
@@ -290,16 +286,40 @@ pub async fn list_keys(
 /// An API key hands out only rights it holds itself. Sign-ins are not limited
 /// here, and there is no caller when auth is off.
 fn may_hand_out(caller: Option<&AuthUser>, right: &str) -> bool {
-    caller.is_none_or(|c| !matches!(c.auth_method, AuthMethod::ApiKey) || c.has_permission(right))
+    caller.is_none_or(|c| c.key_allows(right))
+}
+
+/// Rights from narrowest to widest: a role or a grant level holds a prefix.
+const RIGHTS: [&str; 4] = ["repo:read", "repo:write", "repo:admin", "user:manage"];
+
+fn level_rights(level: GrantLevel) -> &'static [&'static str] {
+    &RIGHTS[..match level {
+        GrantLevel::Read => 1,
+        GrantLevel::Write => 2,
+        GrantLevel::Admin => 3,
+    }]
+}
+
+/// What `owner` holds by role, or on some project by a grant.
+fn owner_rights(state: &AppState, owner: &User) -> Vec<String> {
+    let mut rights = owner.permissions();
+    for (_, level) in state.grants.list_for_user(&owner.id) {
+        for right in level_rights(level) {
+            if !rights.iter().any(|r| r == right) {
+                rights.push(right.to_string());
+            }
+        }
+    }
+    rights
 }
 
 /// Refuse a role that carries a right the calling key lacks.
 fn check_role(caller: Option<&AuthUser>, role: Role) -> Result<(), StatusCode> {
-    let rights: &[&str] = match role {
-        Role::Read => &["repo:read"],
-        Role::Write => &["repo:read", "repo:write"],
-        Role::Admin => &["repo:read", "repo:write", "repo:admin", "user:manage"],
-    };
+    let rights = &RIGHTS[..match role {
+        Role::Read => 1,
+        Role::Write => 2,
+        Role::Admin => 4,
+    }];
     if rights.iter().all(|r| may_hand_out(caller, r)) {
         Ok(())
     } else {
@@ -320,7 +340,11 @@ async fn refuse_narrow_key(state: &AppState, caller: &AuthUser) -> Result<(), St
         .get_user(&caller.user_id)
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
-    if owner.permissions().iter().all(|p| caller.has_permission(p)) {
+    // The key's own list: a right held by grant is not among its permissions.
+    if owner_rights(state, &owner)
+        .iter()
+        .all(|p| caller.key_allows(p))
+    {
         Ok(())
     } else {
         Err(StatusCode::FORBIDDEN)
@@ -416,7 +440,8 @@ pub async fn create_key(
         .get_user(&owner_id)
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
-    let owner_permissions = owner.permissions();
+    // A key only narrows: each request still needs the role or the grant.
+    let owner_permissions = owner_rights(&state, &owner);
 
     let requested = req.permissions.unwrap_or_else(|| owner_permissions.clone());
     let granted: Vec<String> = requested

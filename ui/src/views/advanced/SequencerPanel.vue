@@ -94,7 +94,7 @@ const targetLabel = computed(() => options.value.find((o) => o.value === target.
 
     <template v-if="seq.active">
       <div class="summary" :data-testid="`${kind}-summary`">
-        <strong>{{ seq.clashes.length - seq.resolved }} of {{ seq.clashes.length }} files need a decision · {{ seq.resolved }} resolved</strong>
+        <strong role="status">{{ seq.clashes.length - seq.resolved }} of {{ seq.clashes.length }} files need a decision · {{ seq.resolved }} resolved</strong>
         <ProgressBar label="Clashes resolved" :value="seq.resolved" :max="seq.clashes.length || 1" />
         <span class="muted">Stopped while replaying <span class="mono">{{ shortOid(seq.conflictCommit ?? '') }}</span>. Choose a version of each file, then continue.</span>
       </div>

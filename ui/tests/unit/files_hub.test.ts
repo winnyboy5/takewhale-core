@@ -80,9 +80,9 @@ describe('include mapping', () => {
     expect(c.selectedCount).toBe(2)
     await c.includeSelected()
     expect(api.add.mock.calls[0]![1]).toEqual(['c.png', 'art/b.psd'])
-    c.select('c.png')
+    c.select('art/a.psd')
     await c.excludeSelected()
-    expect(api.unstage).toHaveBeenLastCalledWith('/repos/hero', ['c.png'])
+    expect(api.unstage).toHaveBeenLastCalledWith('/repos/hero', ['art/a.psd'])
   })
 })
 

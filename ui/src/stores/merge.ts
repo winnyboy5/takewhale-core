@@ -1,8 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, type MergeOpts, type MergeReport, type MergeStrategy } from '@/api'
-import { followStatus } from '@/lib/followStatus'
-import { mergeSummary, toConflicts, type Conflict, type Side } from '@/lib/merge'
+import { followStatus, mergeUnresolved } from '@/lib/followStatus'
+import { mergeSummary, sideError, toConflicts, type Conflict, type Side } from '@/lib/merge'
 import { useAction } from './action'
 import { useBranchesStore } from './branches'
 import { useRepoStore } from './repo'
@@ -66,7 +66,7 @@ export const useMergeStore = defineStore('merge', () => {
     const ours = repo.status?.operation?.ours_commit ?? 'HEAD'
     const r = await run(
       `Keep ${label} of ${path}`,
-      (root) => api.mergeResolve(root, path, side, ours, oid ?? ''),
+      (root) => api.mergeResolve(root, path, side, ours, oid ?? '').catch(sideError(path, label)),
       () => `Kept ${label}`,
       undefined,
       false,
@@ -106,12 +106,15 @@ export const useMergeStore = defineStore('merge', () => {
         conflicts.value = (s.unresolved ?? []).map((path) => ({ path, kind: '', resolved: null }))
         theirsName.value = null
         theirsOid.value = null
+        last.value = null
       } else if (s.unresolved) {
-        conflicts.value = conflicts.value.map((c) => ({ ...c, resolved: s.unresolved!.includes(c.path) ? null : (c.resolved ?? 'staged') }))
+        conflicts.value = mergeUnresolved<Conflict>(conflicts.value, s.unresolved, (path) => ({ path, kind: '', resolved: null }))
       }
       from = theirs
     },
     () => {
+      // Still held as stopped, so it ended elsewhere: the old report says nothing about how.
+      if (active.value) last.value = null
       active.value = false
       conflicts.value = []
       theirsName.value = null

@@ -863,6 +863,26 @@ impl StorageBackend for LocalBackend {
 
 // Helper function for iterative directory traversal
 impl LocalBackend {
+    /// Whether a key below the folder `dir` (relative to the root) can start
+    /// with `prefix`. The names down to `objects`, `packs` or a category are
+    /// part of every such key (`objects` itself is not); the shards below are
+    /// not.
+    fn may_hold(dir: &Path, prefix: &str) -> bool {
+        let mut shared = String::new();
+        for part in dir.components() {
+            let part = part.as_os_str().to_string_lossy();
+            if part == "objects" {
+                break;
+            }
+            shared.push_str(&part);
+            shared.push('/');
+            if part == "packs" || Self::KNOWN_CATEGORIES.contains(&part.as_ref()) {
+                break;
+            }
+        }
+        shared.starts_with(prefix) || prefix.starts_with(&shared)
+    }
+
     /// Iteratively walk the storage root and collect matching keys.
     /// Uses a work queue to avoid recursive async function issues.
     ///
@@ -892,14 +912,29 @@ impl LocalBackend {
         while let Some(current_path) = work_queue.pop() {
             let mut entries = match fs::read_dir(&current_path).await {
                 Ok(entries) => entries,
-                Err(_) => continue, // Skip directories we can't read
+                // Removed during the walk. Anything else would pass part of
+                // the store off as all of it.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "cannot list {}: {e}",
+                        current_path.display()
+                    ));
+                }
             };
 
             while let Some(entry) = entries.next_entry().await? {
                 let path = entry.path();
 
                 if path.is_dir() {
-                    work_queue.push(path);
+                    // A folder outside the prefix is not entered: one that
+                    // cannot be read must not fail a listing it is no part of.
+                    if path
+                        .strip_prefix(root)
+                        .is_ok_and(|dir| Self::may_hold(dir, prefix))
+                    {
+                        work_queue.push(path);
+                    }
                     continue;
                 }
 
@@ -1841,5 +1876,100 @@ mod modified_at_tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// A listing that skips what it cannot read passes part of the store off
+    /// as all of it. A file in a folder's place cannot be read as one.
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_read_fails_the_listing() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("not-a-folder");
+        std::fs::write(&file, b"x").unwrap();
+        let mut found = Vec::new();
+        let unreadable = LocalBackend::walk_dir_iterative(&file, dir.path(), "", &mut found).await;
+        assert!(unreadable.is_err());
+        LocalBackend::walk_dir_iterative(&dir.path().join("gone"), dir.path(), "", &mut found)
+            .await
+            .unwrap();
+    }
+
+    fn set_listable(dir: &Path, listable: bool) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if listable { 0o755 } else { 0o000 };
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            // Deny "Everyone" the listing of this folder, or take that back.
+            let change: &[&str] = if listable {
+                &["/remove:d", "*S-1-1-0"]
+            } else {
+                &["/deny", "*S-1-1-0:(RD)"]
+            };
+            let done = std::process::Command::new("icacls")
+                .arg(dir)
+                .args(change)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_folder_outside_the_prefix_does_not_fail_a_listing() {
+        let dir = TempDir::new().unwrap();
+        let backend = LocalBackend::new(dir.path()).await.unwrap();
+        backend.put("repoA/chunks/abcdef", b"x").await.unwrap();
+        let foreign = dir.path().join("lost+found");
+        std::fs::create_dir(&foreign).unwrap();
+        set_listable(&foreign, false);
+        let denied = std::fs::read_dir(&foreign).is_err();
+        let under = backend.list_objects("repoA/").await;
+        let all = backend.list_objects("").await;
+        set_listable(&foreign, true);
+
+        assert!(denied, "fixture: the folder is still listable");
+        assert_eq!(under.unwrap(), ["repoA/chunks/abcdef"]);
+        assert!(all.is_err(), "the whole store includes that folder");
+    }
+
+    #[tokio::test]
+    async fn a_prefix_that_ends_inside_a_name_lists_the_same_keys() {
+        let dir = TempDir::new().unwrap();
+        let backend = LocalBackend::new(dir.path()).await.unwrap();
+        let mut keys = [
+            "repoA/abcdef",
+            "repoA/chunks/abcdef",
+            "repoA/chunk-deltas/abcdef.meta",
+            "repoA/packs/abcdef",
+            "repoA2/chunks/abcdef",
+            "chunks/objects-like",
+            "other",
+        ];
+        for key in keys {
+            backend.put(key, b"x").await.unwrap();
+        }
+        keys.sort_unstable();
+        for prefix in [
+            "",
+            "rep",
+            "repoA",
+            "repoA/",
+            "repoA/a",
+            "repoA/chu",
+            "repoA/chunks/ab",
+            "repoA/pack",
+            "chunks/obj",
+            "oth",
+        ] {
+            let expected: Vec<&str> = keys.into_iter().filter(|k| k.starts_with(prefix)).collect();
+            assert_eq!(
+                backend.list_objects(prefix).await.unwrap(),
+                expected,
+                "{prefix}"
+            );
+        }
     }
 }

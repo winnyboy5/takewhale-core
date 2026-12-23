@@ -453,6 +453,25 @@ impl ObjectDatabase {
         Ok(oid)
     }
 
+    /// Stores `data` over whatever is filed under its id, to repair a copy
+    /// that does not read. The write is atomic.
+    pub async fn rewrite(&self, data: &[u8]) -> anyhow::Result<Oid> {
+        let oid = Oid::hash(data);
+        let stored = match &self.smart_compressor {
+            Some(smart) => smart.compress_typed(data, CompressionObjectType::Unknown)?,
+            None => self.compressor.compress(data)?,
+        };
+        self.storage.put(&oid.to_hex(), &stored).await?;
+        // A delta filed under the id would still be read before this copy. Its
+        // bytes stay.
+        let delta_meta = format!("deltas/{}.meta", oid.to_hex());
+        if self.storage.exists(&delta_meta).await? {
+            self.storage.delete(&delta_meta).await?;
+        }
+        self.invalidate_cache(&oid).await;
+        Ok(oid)
+    }
+
     /// Write an object with smart compression based on filename
     ///
     /// Automatically detects file type and applies optimal compression strategy.

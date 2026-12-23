@@ -412,3 +412,53 @@ async fn a_server_with_encryption_off_tells_the_client_so() {
         "got: {err}"
     );
 }
+
+/// One flipped byte in a sealed object: the server keeps it, and `push --repair`
+/// replaces it with the upload, also when every object is damaged at once.
+#[tokio::test]
+async fn repair_replaces_a_damaged_sealed_object() {
+    let server_temp = TempDir::new().unwrap();
+    let client_temp = TempDir::new().unwrap();
+    let server_repos = server_temp.path().join("repos");
+    let server_repo = server_repos.join("secret-repo");
+    let client_repo = client_temp.path().join("secret-repo");
+    tokio::fs::create_dir_all(server_repo.join(".takewhale/refs/heads"))
+        .await
+        .unwrap();
+
+    let base_url = start_server(server_repos.clone(), Some(key(&SERVER_MASTER))).await;
+    let client = ProtocolClient::new(format!("{base_url}/secret-repo"));
+    let payload = b"a PSD nobody else gets to read".repeat(500);
+    let odb = odb_at(&client_repo, Some(key(&REPO_KEY))).await;
+    let commit = commit_one_file(&client_repo, &odb, &payload).await.unwrap();
+    client.put_encryption_key(&REPO_KEY).await.unwrap();
+    let (resp, _stats) = client.push(&odb, push_main(commit), false).await.unwrap();
+    assert!(resp.success, "{resp:?}");
+
+    let blob = Oid::hash(&payload);
+    let storage = open_storage(&server_repo).await.unwrap();
+    let mut stored = storage
+        .get(&blob.to_hex())
+        .await
+        .expect("fixture: loose blob");
+    assert!(takewhale_security::envelope::is_sealed(&stored), "fixture");
+    *stored.last_mut().unwrap() ^= 0xFF;
+    storage.put(&blob.to_hex(), &stored).await.unwrap();
+
+    // The same server, which wrote the object and may still hold it in memory.
+    let report = client.repair_remote(&odb, vec![commit]).await.unwrap();
+    assert_eq!((report.repaired, report.unrepairable.len()), (1, 0));
+
+    let server_odb = odb_at(&server_repo, Some(key(&REPO_KEY))).await;
+    assert_eq!(server_odb.read(&blob).await.unwrap(), payload);
+
+    // With every object damaged, and no other to compare with.
+    let tree = Commit::read(&server_odb, &commit).await.unwrap().tree;
+    for oid in [commit, tree, blob] {
+        let mut stored = storage.get(&oid.to_hex()).await.unwrap();
+        *stored.last_mut().unwrap() ^= 0xFF;
+        storage.put(&oid.to_hex(), &stored).await.unwrap();
+    }
+    let report = client.repair_remote(&odb, vec![commit]).await.unwrap();
+    assert_eq!((report.repaired, report.unrepairable.len()), (3, 0));
+}

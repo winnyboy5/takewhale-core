@@ -418,14 +418,12 @@ pub async fn repo_spelling_middleware(
 }
 
 /// 404 when `repos_dir` opens `repo` although no entry is spelled that way:
-/// other capitals, or any other folding Windows and macOS apply. Per-repo
+/// other capitals, or any other folding the file system applies. That is Windows
+/// and macOS, and on Linux a Docker Desktop or SMB mount. Per-repo
 /// grants are matched by the exact name. The listing shows link names too, and
 /// a name that opens nothing passes (unknown repos, a missing folder). Any
 /// other listing failure refuses the request.
 pub(crate) async fn refuse_other_spelling(repos_dir: &Path, repo: &str) -> Result<(), StatusCode> {
-    if !cfg!(any(windows, target_os = "macos")) {
-        return Ok(());
-    }
     let failed = |e: std::io::Error| {
         tracing::error!("Cannot list the repositories folder: {}", e);
         StatusCode::INTERNAL_SERVER_ERROR

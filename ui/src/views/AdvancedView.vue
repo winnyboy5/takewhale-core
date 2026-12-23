@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import Tabs from '@/components/Tabs.vue'
 import { useVersionsStore } from '@/stores/advanced'
 import { useBranchesStore } from '@/stores/branches'
+import { useRepoStore } from '@/stores/repo'
 import BisectPanel from './advanced/BisectPanel.vue'
 import ReflogPanel from './advanced/ReflogPanel.vue'
 import SequencerPanel from './advanced/SequencerPanel.vue'
@@ -21,6 +22,16 @@ const TABS = [
   { value: 'reflog', label: 'Undo log (reflog)' },
 ]
 const tab = ref('rebase')
+// "Decide the files" leads here: show the operation that is stopped.
+const repo = useRepoStore()
+watch(
+  () => repo.status?.operation?.kind,
+  (kind) => {
+    if (kind === 'rebase') tab.value = 'rebase'
+    else if (kind === 'cherry_pick') tab.value = 'pick'
+  },
+  { immediate: true },
+)
 </script>
 
 <template>

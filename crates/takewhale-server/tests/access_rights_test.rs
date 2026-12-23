@@ -476,12 +476,27 @@ async fn without_sign_in_other_capitals_reveal_no_names() {
 #[tokio::test]
 async fn other_capitals_of_a_link_name_are_refused() {
     let fx = fixture().await;
-    if !link_dir(&fx.repos_dir.join("studio"), &fx.repos_dir.join("mirror")) {
-        eprintln!("skipped: cannot create a directory link here");
+    if !link_or_skip(&fx) {
         return;
     }
     let s = status(&fx, "GET", "/MIRROR/info/refs", Token(&fx.admin)).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// Links `mirror` to `studio`. Says so where no link can be made, and fails
+/// there on CI, which must run these tests.
+fn link_or_skip(fx: &Fx) -> bool {
+    let made = link_dir(&fx.repos_dir.join("studio"), &fx.repos_dir.join("mirror"));
+    if !made {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "cannot create a directory link on CI"
+        );
+        // Written directly: the test harness would swallow `eprintln!`.
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "SKIPPED: cannot create a directory link");
+    }
+    made
 }
 
 /// A directory link, or a junction where Windows forbids symlinks.
@@ -505,10 +520,86 @@ fn link_dir(target: &std::path::Path, link: &std::path::Path) -> bool {
 #[tokio::test]
 async fn linked_repo_with_another_name_still_works() {
     let fx = fixture().await;
-    if !link_dir(&fx.repos_dir.join("studio"), &fx.repos_dir.join("mirror")) {
-        eprintln!("skipped: cannot create a directory link here");
+    if !link_or_skip(&fx) {
         return;
     }
     let s = status(&fx, "GET", "/mirror/info/refs", Token(&fx.admin)).await;
     assert_eq!(s, StatusCode::OK);
+}
+
+/// An account with role read and a write grant: its key pushes to that project,
+/// if the key itself may write.
+#[tokio::test]
+async fn a_write_grant_lets_a_write_key_of_a_reader_push_to_that_project_only() {
+    let fx = fixture().await;
+    create_repo(&fx, "other").await;
+    let user = User::new(
+        "read-user".into(),
+        "read-user".into(),
+        "read-user@example.com".into(),
+        Role::Read,
+    );
+    fx.state
+        .auth_service()
+        .unwrap()
+        .credentials_store
+        .register_user(user, PASSWORD)
+        .await
+        .unwrap();
+    fx.state
+        .grants
+        .grant("read-user", "studio", GrantLevel::Write)
+        .await
+        .unwrap();
+
+    let asked = r#"{"name":"w","permissions":["repo:read","repo:write","repo:admin"]}"#;
+    let token = JwtAuth::new("test-secret-key-for-access-rights")
+        .generate_token("read-user", vec!["repo:read".into()])
+        .unwrap();
+    assert_eq!(
+        minted(&fx, Token(&token), asked).await,
+        ["repo:read", "repo:write"]
+    );
+
+    let (_, write) = key(&fx, "read-user", &["repo:read", "repo:write"]).await;
+    let (_, read) = key(&fx, "read-user", &["repo:read"]).await;
+    let push = async |repo: &str, k: &str| {
+        let uri = format!("/{repo}/refs/update");
+        call(&fx, "POST", &uri, Key(k), Some(NO_UPDATES)).await.0
+    };
+    assert_eq!(push("studio", &write).await, StatusCode::OK);
+    assert_eq!(push("studio", &read).await, StatusCode::FORBIDDEN);
+    assert_eq!(push("other", &write).await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn deleting_a_project_with_an_api_key_needs_repo_admin() {
+    let fx = fixture().await;
+    let uri = "/admin/repos/studio?confirm=studio&force=true";
+    let (_, narrow) = key(&fx, "admin-user", &["repo:read", "user:manage"]).await;
+    let s = status(&fx, "DELETE", uri, Key(&narrow)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(fx.repos_dir.join("studio").is_dir());
+
+    let (_, full) = key(&fx, "admin-user", &ALL).await;
+    assert_eq!(status(&fx, "DELETE", uri, Key(&full)).await, StatusCode::OK);
+}
+
+/// An administrator's key narrowed to reading still reads a project whose
+/// grants name someone else.
+#[tokio::test]
+async fn a_read_key_of_an_admin_reads_but_does_not_write_a_granted_project() {
+    let fx = fixture().await;
+    fx.state
+        .grants
+        .grant("write-user", "studio", GrantLevel::Write)
+        .await
+        .unwrap();
+    let (_, read) = key(&fx, "admin-user", &["repo:read"]).await;
+
+    let s = status(&fx, "GET", "/studio/info/refs", Key(&read)).await;
+    assert_eq!(s, StatusCode::OK);
+    let uri = "/studio/refs/update";
+    let (s, _) = call(&fx, "POST", uri, Key(&read), Some(NO_UPDATES)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
 }

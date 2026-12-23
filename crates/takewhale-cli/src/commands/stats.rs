@@ -405,7 +405,7 @@ impl StatsCmd {
         storage: &Arc<dyn StorageBackend>,
     ) -> Result<StorageStats> {
         let mut stats = StorageStats::default();
-        let keys = storage.list_objects("").await.unwrap_or_default();
+        let keys = storage.list_objects("").await?;
 
         let mut manifest_keys: Vec<String> = Vec::new();
         // (category, shard1) -> count, for the fanout diagnostic.
