@@ -375,6 +375,7 @@ impl VerifyCmd {
             }
         }
 
+        let odb_storage = Arc::clone(&storage);
         // Tree contents: the loop above stops at `commit.tree`. Same
         // existence walk fsck uses, restricted to the selected commits.
         // Repo root so a partial clone's not-yet-downloaded files (#154) are
@@ -390,6 +391,18 @@ impl VerifyCmd {
             problems.push(issue.message.clone());
             if !self.quiet {
                 println!("  {} {}", style("✗").red(), issue.message);
+            }
+        }
+
+        if !self.quick {
+            let reader = ObjectDatabase::with_smart_compression(Arc::clone(&odb_storage), 16)
+                .without_fetcher();
+            for problem in crate::content_check::check_contents(&reader, &commits_in_range).await {
+                errors += 1;
+                if !self.quiet {
+                    println!("  {} {problem}", style("✗").red());
+                }
+                problems.push(problem);
             }
         }
 

@@ -69,6 +69,9 @@ gui = "ChangesView"
 [arg."add --all"]
 gui = "ChangesView/more"
 
+[arg."add --keep-markers"]
+gui = "TODO:ChangesView"
+
 [arg."add --dry-run"]
 gui = "ChangesView/more"
 
@@ -259,6 +262,9 @@ gui = "RemoteView"
 
 [arg."download --output"]
 gui = "RemoteView"
+
+[arg."download --force"]
+excluded = "the app downloads into a folder the artist picks and shows the refusal; replacing a file stays a terminal choice"
 
 [cmd."media"]
 gui = "HistoryView"

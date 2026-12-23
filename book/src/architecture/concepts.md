@@ -130,7 +130,7 @@ When you merge a branch, Takewhale compares three versions: yours, theirs and th
 | Both sides made the same change | The change is taken once |
 | Both sides changed the same file in different ways | A conflict is reported |
 
-Takewhale compares whole files, not lines. For a text conflict, it writes both whole versions into the file between `<<<<<<< ours` and `>>>>>>> theirs` lines. For a binary file, such as a PSD or a video, it keeps your side in the working folder and writes no markers. You make the file you want, run `takewhale add` on it, then run `takewhale merge --continue`.
+Takewhale compares whole files, not lines. For a text conflict, it writes both whole versions into the file between `<<<<<<< ours` and `>>>>>>> theirs` lines. For a binary file, such as a PSD or a video, it keeps your side in the working folder and writes no markers. You make the file you want, run `takewhale add` on it, then run `takewhale merge --continue`. `add` refuses a conflicted file that still holds those marker lines; pass `--keep-markers` to include it as it is.
 
 You can also choose a strategy with `takewhale merge -s`:
 

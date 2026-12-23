@@ -2138,3 +2138,125 @@ fn commit_refuses_during_stopped_rebase() {
     let after = fs::read_to_string(t.path().join(".takewhale/refs/heads/feature")).unwrap();
     assert_eq!(before, after);
 }
+
+// ============================================================================
+// A clash that still holds conflict markers is not staged.
+// ============================================================================
+
+/// A merge stopped on a text clash in `art/notes.txt`.
+fn setup_marked_clash(dir: &Path) {
+    init_repo(dir);
+    commit_file(dir, "art/notes.txt", "base\n", "base");
+    switch_new(dir, "other");
+    commit_file(dir, "art/notes.txt", "theirs\n", "their notes");
+    switch(dir, "main");
+    commit_file(dir, "art/notes.txt", "ours\n", "our notes");
+    assert!(!run(dir, &["merge", "other"]).status.success());
+    let text = fs::read_to_string(dir.join("art/notes.txt")).unwrap();
+    assert!(text.starts_with("<<<<<<< ours\n"), "{text}");
+}
+
+/// `args` must fail with `conflict_markers` and leave the clash undecided.
+fn assert_markers_refused(dir: &Path, args: &[&str]) {
+    let out = run(dir, &[&["--machine"][..], args].concat());
+    assert!(!out.status.success(), "{args:?} accepted conflict markers");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(v["error"]["code"], "conflict_markers", "{args:?}: {v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("art/notes.txt"), "{message}");
+    assert!(message.contains("--keep-markers"), "{message}");
+    assert_eq!(
+        status_data(dir)["unresolved"],
+        serde_json::json!(["art/notes.txt"]),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn markers_are_refused_by_name_and_once_edited() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    setup_marked_clash(d);
+    assert_markers_refused(d, &["add", "art/notes.txt"]);
+    let marked = fs::read_to_string(d.join("art/notes.txt")).unwrap();
+    fs::write(d.join("art/notes.txt"), format!("edited\n{marked}")).unwrap();
+    assert_markers_refused(d, &["add", "art"]);
+    assert_markers_refused(d, &["add", "."]);
+    // A plain commit refuses while the merge is stopped, so `-a` only reaches
+    // a clash once the operation file is gone and the path is still listed.
+    fs::remove_file(d.join(".takewhale/MERGE_HEAD")).unwrap();
+    assert_markers_refused(d, &["commit", "-a", "-m", "x"]);
+}
+
+#[test]
+fn an_untouched_clash_is_left_undecided_by_add_dot() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    setup_marked_clash(d);
+    fs::write(d.join("new.txt"), "new\n").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["add", "--keep-markers", "."],
+        &["add", "art"],
+    ] {
+        let add = run(d, args);
+        assert!(
+            add.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&add.stderr)
+        );
+        let status = status_data(d);
+        assert_eq!(
+            status["unresolved"],
+            serde_json::json!(["art/notes.txt"]),
+            "{args:?}"
+        );
+        assert!(status["staged"].to_string().contains("new.txt"), "{status}");
+    }
+}
+
+#[test]
+fn markers_repaired_are_accepted() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    setup_marked_clash(d);
+    fs::write(d.join("art/notes.txt"), "both\n").unwrap();
+    assert!(run(d, &["add", "art"]).status.success());
+    assert!(run(d, &["merge", "--continue"]).status.success());
+}
+
+#[test]
+fn keep_markers_stages_the_file_as_it_is() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    setup_marked_clash(d);
+    let add = run(d, &["add", "--keep-markers", "art/notes.txt"]);
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    assert_eq!(status_data(d)["unresolved"], serde_json::json!([]));
+}
+
+#[test]
+fn marker_text_outside_a_clash_and_in_a_binary_clash_is_accepted() {
+    let marked = "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    setup_binary_merge_clash(d);
+    fs::write(
+        d.join("art.bin"),
+        [marked.as_bytes(), &binary_blob(0x33)].concat(),
+    )
+    .unwrap();
+    fs::write(d.join("notes.txt"), marked).unwrap();
+    let add = run(d, &["add", "--", "art.bin", "notes.txt"]);
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    assert_eq!(status_data(d)["unresolved"], serde_json::json!([]));
+}

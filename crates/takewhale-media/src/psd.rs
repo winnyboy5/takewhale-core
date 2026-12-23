@@ -190,7 +190,9 @@ impl PsdParser {
         // rejects some real-world PSDs with "invalid channel id 3" — layers
         // carrying a spot-color channel, which its `ChannelKind` enum doesn't
         // model. Not fixed here; affected files fall back to generic chunking.
-        let psd = Psd::from_bytes(data)
+        // The crate slices without length checks, so a cut-off file panics in it.
+        let psd = std::panic::catch_unwind(|| Psd::from_bytes(data))
+            .map_err(|_| MediaError::PsdError("Failed to parse PSD: file is damaged".into()))?
             .map_err(|e| MediaError::PsdError(format!("Failed to parse PSD: {}", e)))?;
 
         use psd::PsdDepth;
@@ -645,5 +647,15 @@ mod tests {
         let layer_type = LayerType::Normal;
         let json = serde_json::to_string(&layer_type).unwrap();
         assert!(json.contains("Normal"));
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_psd_is_an_error_not_a_panic() {
+        // Header: signature, version 1, 6 reserved, 3 channels, 1x1, 8 bit, RGB.
+        let mut data = b"8BPS\0\x01\0\0\0\0\0\0\0\x03".to_vec();
+        data.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 0, 8, 0, 3]);
+        data.extend_from_slice(&0u32.to_be_bytes()); // colour mode data length
+        data.extend_from_slice(&100u32.to_be_bytes()); // image resources, missing
+        assert!(PsdParser::new().parse(&data).await.is_err());
     }
 }

@@ -476,37 +476,20 @@ pub struct InitOutcome {
     pub recovery_code: Zeroizing<String>,
 }
 
-/// Directories under `.takewhale` that hold object data. If any of them holds a
-/// file, the repository has content that a later `key init` could not have
-/// sealed.
-const OBJECT_DIRS: [&str; 4] = ["objects", "chunks", "packs", "chunk-deltas"];
-
-/// Bookkeeping files that live among the object directories without being
-/// objects. `takewhale init` writes `objects/<namespace>/LAYOUT` on a
-/// completely empty repository, so counting it would make every repository
-/// look non-empty and this gate would refuse everything.
-const NON_OBJECT_FILES: [&str; 1] = ["LAYOUT"];
-
-/// Does this repository already hold objects?
+/// Does the configured storage already hold objects?
 ///
-/// A shallow existence walk, not a count: the answer is only ever used as a
-/// yes/no gate, and a repository with a large ODB is exactly the case where
-/// counting would be slowest and least useful.
-fn repo_has_objects(repo_root: &Path) -> bool {
-    fn any_object(dir: &Path) -> bool {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-        entries.flatten().any(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => any_object(&e.path()),
-            Ok(t) if t.is_file() => !NON_OBJECT_FILES
-                .iter()
-                .any(|n| e.file_name().to_str() == Some(n)),
-            _ => false,
-        })
-    }
-    let base = repo_root.join(".takewhale");
-    OBJECT_DIRS.iter().any(|d| any_object(&base.join(d)))
+/// Asks the storage itself: where objects live depends on the config and the
+/// repository namespace. Any error stops `key init`.
+async fn repo_has_objects(repo_root: &Path) -> Result<bool> {
+    let storage = crate::repo::create_storage_backend(repo_root).await?;
+    let keys = storage
+        .list_objects("")
+        .await
+        .context("could not check that the repository is empty")?;
+    // Opening the storage writes the layout marker, so it is not an object.
+    Ok(keys
+        .iter()
+        .any(|k| k != takewhale_storage::LAYOUT_MARKER_KEY))
 }
 
 /// Generate this repository's key, wrap it under both slots, and store it.
@@ -520,7 +503,7 @@ fn repo_has_objects(repo_root: &Path) -> bool {
 /// rewriting every object and every pack, and the guarantee people read into
 /// the word "encrypted" is not one a half-converted repository can make.
 /// Lifting this needs the re-seal pass, which is deferred.
-pub fn init_repo_key(repo_root: &Path) -> Result<InitOutcome> {
+pub async fn init_repo_key(repo_root: &Path) -> Result<InitOutcome> {
     let path = key_file_path(repo_root);
     if path.exists() {
         bail!(
@@ -529,7 +512,7 @@ pub fn init_repo_key(repo_root: &Path) -> Result<InitOutcome> {
             path.display()
         );
     }
-    if repo_has_objects(repo_root) {
+    if repo_has_objects(repo_root).await? {
         bail!(
             "this repository already contains objects, and at-rest encryption can only \
              be enabled on an empty one.\n\
@@ -1086,14 +1069,14 @@ mod tests {
     /// A transfer command asks for the repo key twice (remote pre-flight, then
     /// `install_armed_key`). With a passphrase master each unwrap is a prompt,
     /// so the second ask must be served from the per-process memo (#96).
-    #[test]
-    fn the_repo_key_is_unwrapped_once_per_process() {
+    #[tokio::test]
+    async fn the_repo_key_is_unwrapped_once_per_process() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".takewhale")).unwrap();
         let keyfile = dir.path().join("master.key");
         std::fs::write(&keyfile, "ab".repeat(KEY_LEN)).unwrap();
         takewhale_test_utils::set_var(KEYFILE_ENV, &keyfile);
-        init_repo_key(dir.path()).unwrap();
+        init_repo_key(dir.path()).await.unwrap();
 
         let before = REAL_UNWRAPS.load(std::sync::atomic::Ordering::SeqCst);
         let bytes = load_repo_key_bytes(dir.path()).unwrap().unwrap();

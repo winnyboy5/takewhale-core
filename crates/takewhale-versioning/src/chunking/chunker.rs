@@ -44,12 +44,37 @@ impl ContentChunker {
             } => self.chunk_fastcdc(data, avg_size, min_size, max_size).await,
             ChunkStrategy::MediaAware => self.chunk_media_aware(data, filename).await,
         }?;
+        let chunks = self.tiled_or_cdc(data, chunks).await?;
         // #114: configured sizes and media-aware structures (one MP4 atom, a
         // fallback "keep whole") are not bounded, so cap them here.
         if chunks.iter().all(|c| c.data.len() <= MAX_CHUNK_BYTES) {
             return Ok(chunks);
         }
         Ok(chunks.into_iter().flat_map(split_oversized).collect())
+    }
+
+    /// Keep `chunks` only if they cover `data` exactly: start at 0, no gap, no
+    /// overlap, end at its length. A format parser misled by a wrong size field
+    /// can break that, and the file is then chunked by content instead.
+    async fn tiled_or_cdc(
+        &self,
+        data: &[u8],
+        chunks: Vec<ContentChunk>,
+    ) -> Result<Vec<ContentChunk>> {
+        let mut end = 0u64;
+        let tiled = chunks.iter().all(|c| {
+            let next = c.offset == end;
+            end += c.data.len() as u64;
+            next
+        });
+        if tiled && end == data.len() as u64 {
+            return Ok(chunks);
+        }
+        warn!("format-aware chunks do not cover the file, chunking by content");
+        // Freed before re-chunking, so memory never holds both sets.
+        drop(chunks);
+        let (avg, min, max) = get_chunk_params(data.len() as u64);
+        self.chunk_fastcdc(data, avg, min, max).await
     }
 
     /// Chunk a file with streaming callback pattern (constant memory)

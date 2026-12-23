@@ -461,6 +461,14 @@ impl ProtocolClient {
         let url = format!("{}/objects/pack", self.base_url);
         tracing::debug!("POST /objects/pack ({} bytes, streamed)", byte_len);
 
+        // Signed in like `self.client`, but with a time limit that grows with the
+        // pack: nothing is received while it uploads.
+        let client = super::build_control_plane_client(
+            &self.credentials,
+            &self.operation_id,
+            Some(byte_len),
+        );
+
         // idempotent: server writes through odb write-once; the closure re-opens the file per attempt.
         let response = crate::client::send_control(
             "POST /objects/pack",
@@ -479,7 +487,7 @@ impl ProtocolClient {
                 })
                 .try_flatten();
 
-                self.client
+                client
                     .post(&url)
                     .header("Content-Type", "application/octet-stream")
                     .header("Content-Length", byte_len)

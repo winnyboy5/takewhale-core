@@ -121,7 +121,7 @@ impl EncryptionKeyCmd {
         let repo_root = find_repo_root()?;
         match &self.subcommand {
             KeySubcommand::Init => {
-                let outcome = encryption::init_repo_key(&repo_root)?;
+                let outcome = encryption::init_repo_key(&repo_root).await?;
                 if output::machine_mode() {
                     // The one-time recovery code is part of the envelope: the
                     // caller must show it to the user, there is no second chance.

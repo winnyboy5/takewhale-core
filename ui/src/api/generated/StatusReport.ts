@@ -34,4 +34,9 @@ operation: OperationReport | null,
  * Paths of the stopped operation that still need a decision
  * (`takewhale add <path>` accepts one).
  */
-unresolved: Array<string>, };
+unresolved: Array<string>, 
+/**
+ * Tracked files that could not be read, for example while another program
+ * holds them open: whether they changed is unknown. Absent when none.
+ */
+unreadable?: Array<string>, };

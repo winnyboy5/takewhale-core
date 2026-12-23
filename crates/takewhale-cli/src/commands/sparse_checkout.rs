@@ -158,6 +158,8 @@ impl SetOpts {
         };
 
         let checkout_mgr = CheckoutManager::new(&odb, &repo_root);
+        // Before any of its paths is read, removed or written.
+        checkout_mgr.check_version(&head_oid).await?;
         let tracked = checkout_mgr
             .tracked_files_at(&head_oid)
             .await
@@ -196,6 +198,17 @@ impl SetOpts {
                 .collect();
             odb.prefetch(&wanted).await?;
         }
+
+        checkout_mgr.refuse_deletes_through_links(
+            tracked
+                .keys()
+                .filter(|p| old_filter.is_included(p) && !new_filter.is_included(p))
+                .map(std::path::PathBuf::as_path),
+            &tracked
+                .keys()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .collect(),
+        )?;
 
         SparseFilter::write(&repo_root, mode, &self.patterns)?;
 
@@ -306,6 +319,9 @@ impl DisableOpts {
         // Restoring the hidden files must not overwrite an untracked file the
         // user made at one of their paths. Refuse before the filter is removed.
         if let Ok(head_oid) = refdb.resolve("HEAD").await {
+            CheckoutManager::new(&odb, &repo_root)
+                .check_version(&head_oid)
+                .await?;
             let at_risk =
                 crate::worktree_guard::AtRisk::check(&repo_root, &odb, Some(&head_oid), None)
                     .await?;

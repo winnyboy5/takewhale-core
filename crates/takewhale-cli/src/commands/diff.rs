@@ -442,14 +442,16 @@ impl DiffCmd {
                 // Large files hash in constant memory (same threshold as status/add).
                 let large = std::fs::metadata(&full_path)
                     .is_ok_and(|m| m.len() >= super::utils::STREAMING_THRESHOLD);
-                let working_oid = if large {
-                    match Oid::from_file(&full_path) {
-                        Ok(oid) => oid,
-                        Err(_) => continue,
-                    }
-                } else if let Ok(content) = std::fs::read(&full_path) {
-                    Oid::hash(&content)
+                let hashed = if large {
+                    Oid::from_file(&full_path).ok()
                 } else {
+                    std::fs::read(&full_path).ok().map(|c| Oid::hash(&c))
+                };
+                let Some(working_oid) = hashed else {
+                    // stderr: the report on stdout stays as it is.
+                    if self.keep(&path.to_string_lossy()) {
+                        eprintln!("warning: '{}' could not be read", path.display());
+                    }
                     continue;
                 };
                 if working_oid != *head_oid {

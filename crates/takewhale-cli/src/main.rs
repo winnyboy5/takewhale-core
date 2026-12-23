@@ -7,6 +7,7 @@ mod author;
 mod auto_gc;
 mod chunks_lock;
 mod commands;
+mod content_check;
 mod encryption;
 mod ignore_rules;
 mod media_meta;

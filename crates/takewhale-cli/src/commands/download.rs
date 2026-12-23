@@ -15,6 +15,7 @@ use clap::Parser;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use takewhale_versioning::{Commit, ObjectDatabase, RefDatabase};
+use tokio::io::AsyncWriteExt;
 
 /// `--machine` data for `download`.
 #[derive(Debug, Clone, Serialize)]
@@ -78,6 +79,10 @@ pub struct DownloadCmd {
     #[arg(short, long, value_name = "PATH")]
     pub output: Option<String>,
 
+    /// Replace the output file if it already exists
+    #[arg(long)]
+    pub force: bool,
+
     /// Quiet mode - minimal output
     #[arg(short, long)]
     pub quiet: bool,
@@ -98,6 +103,7 @@ impl DownloadCmd {
             validate_no_path_traversal(&self.remote_path)?;
             if let Ok(repo_root) = crate::repo::find_repo_root() {
                 let out_path = self.output_path(&self.remote_path);
+                self.refuse_existing(&out_path)?;
                 if let Some(len) = self.try_local_extract(&repo_root, &out_path).await {
                     if !self.quiet {
                         output::success(&format!(
@@ -123,6 +129,8 @@ impl DownloadCmd {
         let (base_url, file_path, config, repo_root, attach_credentials) =
             self.resolve_source().await?;
         validate_no_path_traversal(&file_path)?;
+        let out_path = self.output_path(&file_path);
+        self.refuse_existing(&out_path)?;
 
         let (mut credentials, cred_source) = if attach_credentials {
             crate::repo::resolve_credentials_tiered(&repo_root, &config, "origin")
@@ -158,14 +166,17 @@ impl DownloadCmd {
             None => self.default_ref(&client).await?,
         };
 
-        let out_path = self.output_path(&file_path);
         if let Some(parent) = out_path.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent).context("Failed to create output directory")?;
         }
 
-        let mut file = tokio::fs::File::create(&out_path)
+        // Written beside the target and renamed once complete, so a failed
+        // download leaves an existing file as it was.
+        let part =
+            out_path.with_file_name(format!(".takewhale-download-{}.part", std::process::id()));
+        let mut file = tokio::fs::File::create(&part)
             .await
             .with_context(|| format!("Failed to create output file '{}'", out_path.display()))?;
 
@@ -202,7 +213,7 @@ impl DownloadCmd {
                 credentials = crate::repo::resolve_credentials(&repo_root, &config, "origin");
                 client = takewhale_protocol::ProtocolClient::new(base_url.clone())
                     .with_credentials(credentials.clone());
-                file = tokio::fs::File::create(&out_path).await.with_context(|| {
+                file = tokio::fs::File::create(&part).await.with_context(|| {
                     format!("Failed to recreate output file '{}'", out_path.display())
                 })?;
                 match client
@@ -218,7 +229,7 @@ impl DownloadCmd {
                     Ok(bytes) => bytes,
                     Err(e) => {
                         drop(file);
-                        let _ = tokio::fs::remove_file(&out_path).await;
+                        let _ = tokio::fs::remove_file(&part).await;
                         return Err(e);
                     }
                 }
@@ -226,10 +237,22 @@ impl DownloadCmd {
             Err(e) => {
                 // Don't leave a stray empty/partial file behind on failure.
                 drop(file);
-                let _ = tokio::fs::remove_file(&out_path).await;
+                let _ = tokio::fs::remove_file(&part).await;
                 return Err(e);
             }
         };
+        // The flush reports a write that failed late (a full disk).
+        let flushed = file.flush().await;
+        drop(file);
+        let moved = match flushed {
+            Ok(()) => tokio::fs::rename(&part, &out_path).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = moved {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(e)
+                .with_context(|| format!("Failed to write output file '{}'", out_path.display()));
+        }
         bar.finish_and_clear();
         if attach_credentials {
             crate::repo::remember_credentials(&config, "origin", &credentials);
@@ -345,6 +368,20 @@ impl DownloadCmd {
         // Streamed to disk: the blob may be far larger than RAM. A failure
         // leaves no partial file and falls through to the remote path.
         odb.read_to_file(&file_oid, out_path).await.ok()
+    }
+
+    fn refuse_existing(&self, out_path: &Path) -> Result<()> {
+        if !self.force && out_path.symlink_metadata().is_ok() {
+            return Err(crate::output::CodedError::new(
+                "file_exists",
+                format!(
+                    "'{}' already exists. Use --force to replace it, or -o to write elsewhere.",
+                    out_path.display()
+                ),
+            )
+            .into());
+        }
+        Ok(())
     }
 
     fn output_path(&self, file_path: &str) -> PathBuf {
@@ -503,6 +540,7 @@ mod tests {
             remote_path: "http://x/repo/a/b/c.bin".to_string(),
             r#ref: None,
             output: None,
+            force: false,
             quiet: false,
         };
         assert_eq!(cmd.output_path("a/b/c.bin"), PathBuf::from("c.bin"));
@@ -514,6 +552,7 @@ mod tests {
             remote_path: "http://x/repo/a/b/c.bin".to_string(),
             r#ref: None,
             output: Some("out/here.bin".to_string()),
+            force: false,
             quiet: false,
         };
         assert_eq!(cmd.output_path("a/b/c.bin"), PathBuf::from("out/here.bin"));

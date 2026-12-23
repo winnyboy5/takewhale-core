@@ -20,6 +20,67 @@ use takewhale_versioning::{
 /// #220: `commit --include` shows byte progress once its files reach this size.
 pub const INCLUDE_PROGRESS_MIN_BYTES: u64 = 8 * 1024 * 1024;
 
+/// True for a file that still holds the engine's conflict markers: a line
+/// starting `<<<<<<< ours` and a later one starting `>>>>>>> theirs` (see
+/// `apply_merge_to_workdir`). A NUL byte means binary, which never gets
+/// markers. Read in small pieces, so a huge file or line is never held whole.
+fn holds_markers(path: &Path) -> std::io::Result<bool> {
+    use std::io::{BufRead, Read};
+    if !std::fs::metadata(path)?.is_file() {
+        return Ok(false);
+    }
+    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut piece = Vec::new();
+    let (mut line_start, mut opened, mut closed) = (true, false, false);
+    loop {
+        piece.clear();
+        // Longer than either marker, so a line's first piece holds it whole.
+        if reader.by_ref().take(64).read_until(b'\n', &mut piece)? == 0 {
+            return Ok(closed);
+        }
+        if piece.contains(&0) {
+            return Ok(false);
+        }
+        if line_start {
+            closed |= opened && piece.starts_with(b">>>>>>> theirs");
+            opened |= piece.starts_with(b"<<<<<<< ours");
+        }
+        line_start = piece.ends_with(b"\n");
+    }
+}
+
+/// The repo-relative name of `file` if it is an unresolved clash that still
+/// holds conflict markers.
+fn still_marked(
+    repo_root: &Path,
+    file: &Path,
+    clashes: &HashSet<PathBuf>,
+) -> Result<Option<String>> {
+    let Ok(rel) = crate::repo::repo_relative(repo_root, file) else {
+        return Ok(None);
+    };
+    if !clashes.contains(&rel)
+        || !holds_markers(file).with_context(|| format!("Failed to read {}", rel.display()))?
+    {
+        return Ok(None);
+    }
+    Ok(Some(rel.to_string_lossy().replace('\\', "/")))
+}
+
+fn marked_refusal(marked: &[String]) -> anyhow::Error {
+    crate::output::CodedError::new(
+        "conflict_markers",
+        format!(
+            "{} file(s) still hold conflict markers and were not staged: {}. Repair the marked \
+             places (from `<<<<<<< ours` to `>>>>>>> theirs`) first, then run `takewhale add` \
+             again, or run `takewhale add --keep-markers <file>` to stage them as they are.",
+            marked.len(),
+            marked.join(", ")
+        ),
+    )
+    .into()
+}
+
 /// Stage files for commit (reusable by other commands like commit --include)
 ///
 /// This function performs the same staging logic as the add command, allowing
@@ -80,6 +141,17 @@ pub async fn stage_files_for_commit(
         let f: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |n| b.inc(n));
         f
     });
+
+    // Checked before anything is staged.
+    let clashes: HashSet<PathBuf> = index.unresolved_paths().into_iter().collect();
+    let mut marked = Vec::new();
+    for path in paths.iter().map(Path::new).filter(|p| p.is_file()) {
+        let abs = dunce::canonicalize(path)?;
+        marked.extend(still_marked(&repo_root, &abs, &clashes)?);
+    }
+    if !marked.is_empty() {
+        return Err(marked_refusal(&marked));
+    }
 
     // Stage each path sequentially
     let mut added_count = 0u64;
@@ -247,6 +319,10 @@ pub struct AddCmd {
     #[arg(short, long)]
     pub force: bool,
 
+    /// Stage a conflicted file even though it still holds conflict markers
+    #[arg(long)]
+    pub keep_markers: bool,
+
     /// Ignore removal of files in the index
     #[arg(long)]
     pub ignore_removal: bool,
@@ -337,8 +413,10 @@ fn folder_is_absent(e: &std::io::Error) -> bool {
 
 impl ExactNames {
     /// True when every component of `rel` is present under `root` with
-    /// exactly this spelling. A missing folder holds nothing; a folder that
-    /// cannot be read is an error naming it.
+    /// exactly this spelling and the last one is not a folder (a folder that
+    /// took a file's name means the file is gone; a link to a folder is not).
+    /// A missing folder holds nothing; a folder that cannot be read is an
+    /// error naming it.
     fn exists_exact(&mut self, root: &Path, rel: &Path) -> Result<bool> {
         let mut dir = root.to_path_buf();
         for part in rel.components() {
@@ -363,7 +441,7 @@ impl ExactNames {
             }
             dir.push(name);
         }
-        Ok(true)
+        Ok(!std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()))
     }
 }
 
@@ -578,7 +656,29 @@ impl AddCmd {
             .collect();
 
         // Expand paths (globs, directories) into file list
-        let (files_to_add, refused) = self.expand_paths(&repo_root, &tracked_paths)?;
+        let (mut files_to_add, refused) = self.expand_paths(&repo_root, &tracked_paths)?;
+        // Refused while it holds markers: a clash named directly, or an edited
+        // one however it was reached; the other files are staged and the command
+        // then fails, as for an untrackable file. An untouched one (still the
+        // bytes the merge wrote) met in a folder walk is skipped as unchanged.
+        let mut marked = Vec::new();
+        let mut undecided = 0usize;
+        if !all_unresolved.is_empty() {
+            for file in std::mem::take(&mut files_to_add) {
+                if let Some(rel) = still_marked(&repo_root, &file, &all_unresolved)? {
+                    let path = Path::new(&rel);
+                    let untouched = !unresolved.contains(path)
+                        && index_files.get(path).map(|e| e.2) == Some(Oid::from_file(&file)?);
+                    if untouched {
+                        undecided += 1;
+                    } else if !self.keep_markers {
+                        marked.push(rel);
+                        continue;
+                    }
+                }
+                files_to_add.push(file);
+            }
+        }
         // Files the walk refused up front (Windows-unstorable names, symlinks
         // that leave the repository): named now, counted into the exit status.
         let mut untrackable: Vec<String> = Vec::new();
@@ -778,20 +878,13 @@ impl AddCmd {
                             if note_untrackable(&e, &mut untrackable, self.quiet) {
                                 continue;
                             }
-                            if !self.force {
-                                // The stored images' pHashes outlive a failed run.
-                                crate::phash_index::flush(&repo_root).await;
-                                return Err(e);
-                            }
-                            if !self.quiet {
-                                output::warning(&format!("Error staging file: {}", e));
-                            }
+                            // The stored images' pHashes outlive a failed run.
+                            crate::phash_index::flush(&repo_root).await;
+                            return Err(e);
                         }
                         Err(e) => {
-                            if !self.force {
-                                crate::phash_index::flush(&repo_root).await;
-                                return Err(anyhow::anyhow!("Task panicked: {}", e));
-                            }
+                            crate::phash_index::flush(&repo_root).await;
+                            return Err(anyhow::anyhow!("Task panicked: {}", e));
                         }
                     }
                 }
@@ -878,14 +971,9 @@ impl AddCmd {
                             if note_untrackable(&e, &mut untrackable, self.quiet) {
                                 continue;
                             }
-                            if !self.force {
-                                // The stored images' pHashes outlive a failed run.
-                                crate::phash_index::flush(&repo_root).await;
-                                return Err(e);
-                            }
-                            if !self.quiet {
-                                output::warning(&format!("Error staging file: {}", e));
-                            }
+                            // The stored images' pHashes outlive a failed run.
+                            crate::phash_index::flush(&repo_root).await;
+                            return Err(e);
                         }
                     }
                 }
@@ -1049,6 +1137,17 @@ impl AddCmd {
                     output::warning("No files to stage");
                 }
             }
+        }
+
+        if undecided > 0 && !self.quiet {
+            output::info(&format!(
+                "{undecided} file(s) still need a decision: repair the conflict markers, then \
+                 `takewhale add <file>`"
+            ));
+        }
+
+        if !marked.is_empty() {
+            return Err(marked_refusal(&marked));
         }
 
         if !untrackable.is_empty() {

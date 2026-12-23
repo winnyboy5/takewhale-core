@@ -866,6 +866,7 @@ fn test_merge_continue_message_and_author() {
     let temp_dir = TempDir::new().unwrap();
     let dir = temp_dir.path();
     conflicted_merge(dir);
+    fs::write(dir.join("file.bin"), "resolved content").unwrap();
     takewhale()
         .args(["add", "file.bin"])
         .current_dir(dir)

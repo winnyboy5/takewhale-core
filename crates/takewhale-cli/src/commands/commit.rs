@@ -8,9 +8,11 @@
 use super::super::repo::{create_storage_backend, find_repo_root};
 use anyhow::{Context, Result};
 use clap::Parser;
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use takewhale_versioning::{
     Commit, FileMode, Index, ObjectDatabase, Oid, Ref, RefDatabase, Reflog, ReflogEntry, Signature,
-    Tree, TreeEntry,
+    SparseFilter, Tree, TreeEntry,
 };
 
 /// `--machine` data for `commit`.
@@ -190,17 +192,22 @@ impl CommitCmd {
 
         // Find repository root (needed for config loading, signoff identity resolution)
         let repo_root = find_repo_root()?;
+        let storage_path = repo_root.join(".takewhale");
+        let refdb = RefDatabase::new(&storage_path);
+        // Read before anything is staged: an unreadable branch stops here.
+        let parent_oid = current_tip(&refdb).await?;
 
         // `-a` is `add -u`: tracked files only, changed and deleted, and
         // never a sparse-excluded file (BUG-014).
-        if self.all {
+        // A dry run stages nothing; it works out below what would be staged.
+        if self.all && !self.dry_run {
             let mut add = <super::add::AddCmd as clap::Parser>::parse_from(["add", "-u"]);
             add.quiet = self.quiet;
             add.stage().await?;
         }
 
         // Stage paths if --include is used
-        if !self.include.is_empty() {
+        if !self.include.is_empty() && !self.dry_run {
             let staged_count =
                 super::add::stage_files_for_commit(&self.include, &repo_root, self.quiet).await?;
             if !self.quiet {
@@ -212,23 +219,42 @@ impl CommitCmd {
         // Defer actual appending until after author_name/email are resolved
 
         if self.dry_run {
+            let index = Index::load(&repo_root)?;
+            let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
+            let mut staged: BTreeSet<String> = index
+                .entries()
+                .map(|e| slashed(&e.path))
+                .filter(|p| !takewhale_versioning::is_stage_debris_key(p))
+                .collect();
+            let mut deleted: BTreeSet<String> = index.deleted_paths().map(|p| slashed(p)).collect();
+            if self.all || !self.include.is_empty() {
+                self.preview_staging(&repo_root, parent_oid, &index, &mut staged, &mut deleted)
+                    .await?;
+            }
+            let would_commit = !staged.is_empty() || !deleted.is_empty() || self.allow_empty;
             if output::machine_mode() {
-                let index = Index::load(&repo_root)?;
-                let mut staged_paths: Vec<String> = index
-                    .entries()
-                    .map(|e| e.path.to_string_lossy().replace('\\', "/"))
-                    .filter(|p| !takewhale_versioning::is_stage_debris_key(p))
-                    .collect();
-                staged_paths.sort();
                 return output::emit_ok(&CommitDryRunReport {
-                    would_commit: !index.is_empty() || self.allow_empty,
-                    staged: staged_paths.len() as u64,
-                    deleted: index.deleted_count() as u64,
-                    staged_paths,
+                    would_commit,
+                    staged: staged.len() as u64,
+                    deleted: deleted.len() as u64,
+                    staged_paths: staged.into_iter().collect(),
                     summary: message.lines().next().unwrap_or("").to_string(),
                 });
             }
             output::info("Running in dry-run mode");
+            if !self.quiet {
+                output::info(&format!(
+                    "Would commit {} file(s) and {} deletion(s)",
+                    staged.len(),
+                    deleted.len()
+                ));
+                for path in &staged {
+                    println!("  {path}");
+                }
+                for path in &deleted {
+                    println!("  deleted: {path}");
+                }
+            }
             return Ok(());
         }
 
@@ -237,10 +263,8 @@ impl CommitCmd {
         }
 
         // Initialize storage and databases
-        let storage_path = repo_root.join(".takewhale");
         let storage = create_storage_backend(&repo_root).await?;
         let odb = ObjectDatabase::with_smart_compression(storage.clone(), 1000);
-        let refdb = RefDatabase::new(&storage_path);
 
         // Load the index
         let index = Index::load(&repo_root)?;
@@ -252,9 +276,6 @@ impl CommitCmd {
             output::info("Use \"takewhale commit --allow-empty\" to create an empty commit");
             anyhow::bail!("nothing to commit");
         }
-
-        // Get current HEAD to find parent (resolve symbolic refs) - do this before building tree
-        let parent_oid = refdb.resolve("HEAD").await.ok();
 
         // Build tree from parent commit (if exists) + index entries
         // Each commit should be a complete snapshot, not just changes
@@ -509,6 +530,98 @@ impl CommitCmd {
             });
         }
 
+        Ok(())
+    }
+}
+
+/// The commit a new one builds on. `None` only for a branch with no file yet:
+/// an empty or unreadable one must not start a second history.
+async fn current_tip(refdb: &RefDatabase) -> Result<Option<Oid>> {
+    let head = refdb
+        .read("HEAD")
+        .await
+        .context("Failed to read .takewhale/HEAD")?;
+    let Some(branch) = head.target else {
+        return Ok(head.oid);
+    };
+    let file = format!(".takewhale/{branch}");
+    match refdb
+        .read_if_exists(&branch)
+        .await
+        .with_context(|| format!("Cannot read {file}"))?
+    {
+        None => Ok(None),
+        Some(r) => Ok(Some(
+            r.oid
+                .with_context(|| format!("{file} holds no version id"))?,
+        )),
+    }
+}
+
+impl CommitCmd {
+    /// For `--dry-run`: add to the two lists what `-a` and `--include` would
+    /// stage. Files are hashed and nothing is written.
+    async fn preview_staging(
+        &self,
+        repo_root: &Path,
+        parent: Option<Oid>,
+        index: &Index,
+        staged: &mut BTreeSet<String>,
+        deleted: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let root = dunce::canonicalize(repo_root)?;
+        let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
+
+        // What the next commit would hold as things stand.
+        let mut next: HashMap<String, Oid> = HashMap::new();
+        if let Some(parent) = parent {
+            let storage = create_storage_backend(repo_root).await?;
+            let odb = ObjectDatabase::with_smart_compression(storage, 1000);
+            let commit: Commit =
+                takewhale_versioning::format::deserialize(&odb.read(&parent).await?)
+                    .context("Failed to deserialize parent commit")?;
+            let tree: Tree =
+                takewhale_versioning::format::deserialize(&odb.read(&commit.tree).await?)
+                    .context("Failed to deserialize parent tree")?;
+            next.extend(tree.iter().map(|e| (e.name.replace('\\', "/"), e.oid)));
+        }
+        next.extend(index.entries().map(|e| (slashed(&e.path), e.oid)));
+
+        if self.all {
+            let sparse =
+                SparseFilter::load(repo_root).context("Failed to load sparse-checkout patterns")?;
+            for (path, oid) in &next {
+                if deleted.contains(path)
+                    || takewhale_versioning::is_stage_debris_key(path)
+                    || !sparse.is_included(Path::new(path))
+                {
+                    continue;
+                }
+                let full = root.join(path);
+                if !full.is_file() {
+                    staged.remove(path);
+                    deleted.insert(path.clone());
+                } else if Oid::from_file(&full)
+                    .with_context(|| format!("Failed to read '{path}'"))?
+                    != *oid
+                {
+                    staged.insert(path.clone());
+                }
+            }
+        }
+
+        for path in &self.include {
+            let path = Path::new(path);
+            if !path.is_file() {
+                continue;
+            }
+            let abs = dunce::canonicalize(path)?;
+            let rel = slashed(&crate::repo::repo_relative(&root, &abs)?);
+            if next.get(&rel) != Some(&Oid::from_file(&abs)?) {
+                deleted.remove(&rel);
+                staged.insert(rel);
+            }
+        }
         Ok(())
     }
 }

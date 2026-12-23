@@ -42,6 +42,11 @@ pub struct StatusReport {
     /// Paths of the stopped operation that still need a decision
     /// (`takewhale add <path>` accepts one).
     pub unresolved: Vec<String>,
+    /// Tracked files that could not be read, for example while another program
+    /// holds them open: whether they changed is unknown. Absent when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub unreadable: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -488,8 +493,9 @@ impl StatusCmd {
         // worktree guard still hashes every file. TAKEWHALE_STAT_CACHE=0 disables.
         let mut stat_cache = takewhale_versioning::StatCache::load(&repo_root);
 
-        // (path, modified vs HEAD, fresh stat to record when it was hashed)
-        type Hashed = (PathBuf, bool, Option<(std::fs::Metadata, Oid)>);
+        // (path, modified vs HEAD or None if unreadable, fresh stat to record
+        // when it was hashed)
+        type Hashed = (PathBuf, Option<bool>, Option<(std::fs::Metadata, Oid)>);
         let hashed: Vec<Hashed> = head_files_vec
             .par_iter() // Parallel iterator for multi-core processing
             .filter_map(|(path, head_oid)| {
@@ -509,7 +515,7 @@ impl StatusCmd {
                 // OPTIMIZATION 1: Size-based quick check and streaming for large files
                 if let Ok(metadata) = std::fs::symlink_metadata(&full_path) {
                     if let Some(oid) = stat_cache.lookup(&rel, &metadata) {
-                        return Some(((*path).clone(), oid != **head_oid, None));
+                        return Some(((*path).clone(), Some(oid != **head_oid), None));
                     }
                     let file_size = metadata.len();
                     // Matches add.rs STREAMING_THRESHOLD — both commands must agree on the
@@ -521,35 +527,38 @@ impl StatusCmd {
                         // STREAMING: Use constant-memory hash for large files
                         match Oid::from_file(&full_path) {
                             Ok(oid) => oid,
-                            Err(_) => return None,
+                            Err(_) => return Some(((*path).clone(), None, None)),
                         }
                     } else {
                         // IN-MEMORY: Faster for small files
                         if let Ok(content) = std::fs::read(&full_path) {
                             Oid::hash(&content)
                         } else {
-                            return None;
+                            return Some(((*path).clone(), None, None));
                         }
                     };
 
                     return Some((
                         (*path).clone(),
-                        working_oid != **head_oid,
+                        Some(working_oid != **head_oid),
                         Some((metadata, working_oid)),
                     ));
                 }
 
-                None
+                Some(((*path).clone(), None, None))
             })
             .collect();
 
         let mut modified_files = Vec::new();
+        let mut unreadable_files = Vec::new();
         for (path, modified, record) in hashed {
             if let Some((metadata, oid)) = record {
                 stat_cache.record(&path.to_string_lossy(), &metadata, oid);
             }
-            if modified {
-                modified_files.push(path);
+            match modified {
+                Some(true) => modified_files.push(path),
+                Some(false) => {}
+                None => unreadable_files.push(path),
             }
         }
         stat_cache.retain(|p| head_files.contains_key(Path::new(p)));
@@ -599,6 +608,7 @@ impl StatusCmd {
         deleted_files.sort();
         staged_deletions.sort();
         untracked_files.sort();
+        unreadable_files.sort();
 
         // --tracked / --untracked filter which sections are shown (default: both).
         // Requesting one alone hides the other; requesting both (or neither) shows both.
@@ -629,6 +639,10 @@ impl StatusCmd {
                 // Deleted files
                 for path in &deleted_files {
                     println!(" D {}", path.display());
+                }
+                // Could not be read: changed or not, nobody knows.
+                for path in &unreadable_files {
+                    println!(" ! {}", path.display());
                 }
             }
             // Untracked files
@@ -792,6 +806,12 @@ impl StatusCmd {
                     .filter(|t| !t.is_empty()),
             }),
             unresolved: unresolved.iter().map(|p| p.display().to_string()).collect(),
+            unreadable: (!unreadable_files.is_empty()).then(|| {
+                unreadable_files
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect()
+            }),
             summary: StatusSummaryReport {
                 staged: staged_count,
                 modified: modified_count,
@@ -874,6 +894,17 @@ impl StatusCmd {
             println!();
         }
 
+        if show_tracked
+            && !self.quiet
+            && let Some(paths) = &report.unreadable
+        {
+            output::header("Could not be read (open in another program?):");
+            for path in paths {
+                println!("{}", style(format!("  could not be read: {path}")).yellow());
+            }
+            println!();
+        }
+
         // Display untracked files (ISS-005 fix)
         if show_untracked && !report.untracked.is_empty() && !self.quiet {
             output::header("Untracked files:");
@@ -919,6 +950,7 @@ impl StatusCmd {
                 && report.modified.is_empty()
                 && report.deleted.is_empty()
                 && report.untracked.is_empty()
+                && report.unreadable.is_none()
             {
                 if !report.branch.has_commits {
                     output::info("No commits yet");

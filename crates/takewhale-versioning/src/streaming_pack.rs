@@ -135,31 +135,6 @@ impl<R: AsyncRead + Unpin> StreamingPackReader<R> {
         self.reader.read_exact(&mut obj_data).await?;
         self.hasher.update(&obj_data);
 
-        // Check for delta encoding
-        if obj_data.len() >= 5 && &obj_data[0..5] == DELTA_MAGIC {
-            // Delta object - extract base OID and delta data
-            if obj_data.len() < 37 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Delta object too small",
-                ));
-            }
-
-            // Extract base OID (32 bytes after DELTA magic)
-            let mut base_bytes = [0u8; 32];
-            base_bytes.copy_from_slice(&obj_data[5..37]);
-            let base_oid = Oid::from_bytes(base_bytes);
-            let _delta_data = &obj_data[37..];
-
-            // Note: Delta reconstruction requires base object lookup
-            // For streaming, we'll need to handle this differently
-            // For now, return error - will be addressed in Epic 1.1.4
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("Delta objects require base lookup: {}", base_oid),
-            ));
-        }
-
         // Parse object type
         let obj_type = ObjectType::from_u8(type_byte).ok_or_else(|| {
             io::Error::new(
@@ -664,6 +639,39 @@ mod tests {
         assert_eq!(read_type, ObjectType::Blob);
         assert_eq!(read_data, test_data);
         assert!(reader.next_object().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_file_that_starts_with_delta_is_a_plain_object() {
+        let temp_dir = TempDir::new().unwrap();
+        let pack_path = temp_dir.path().join("test.pack");
+        // Shorter and longer than a delta header (5 + 32 bytes).
+        let files: [&[u8]; 2] = [
+            b"DELTA notes",
+            b"DELTA is the fourth letter of the Greek alphabet.",
+        ];
+
+        {
+            let file = File::create(&pack_path).await.unwrap();
+            let mut writer = StreamingPackWriter::new(file, 2, temp_dir.path())
+                .await
+                .unwrap();
+            for data in files {
+                writer
+                    .write_object(Oid::hash(data), ObjectType::Blob, data)
+                    .await
+                    .unwrap();
+            }
+            writer.finalize().await.unwrap();
+        }
+
+        let file = File::open(&pack_path).await.unwrap();
+        let mut reader = StreamingPackReader::new(file).await.unwrap();
+        for data in files {
+            let (oid, _, read) = reader.next_object().await.unwrap().unwrap();
+            assert_eq!(oid, Oid::hash(data));
+            assert_eq!(read, data);
+        }
     }
 
     /// Helper: re-hash all bytes of a file except the trailing 32-byte BLAKE3 checksum.

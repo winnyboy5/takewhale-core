@@ -135,6 +135,8 @@ impl RestoreCmd {
         let index = Index::load(&repo_root)?;
         let cwd = std::env::current_dir()?;
         let mut plan: BTreeMap<String, Step> = BTreeMap::new();
+        // Delete targets as typed: `rel` below has its links already resolved.
+        let mut doomed: Vec<PathBuf> = Vec::new();
         for p in &self.paths {
             let invalid =
                 |e: anyhow::Error| output::CodedError::new("invalid_args", format!("{e:#}"));
@@ -176,6 +178,9 @@ impl RestoreCmd {
                     .into());
                 }
             };
+            if matches!(step, Step::Delete) {
+                doomed.push(spelled);
+            }
             plan.insert(key, step);
         }
 
@@ -195,6 +200,11 @@ impl RestoreCmd {
             )
             .into());
         }
+
+        checkout.refuse_deletes_through_links(
+            doomed.iter().map(PathBuf::as_path),
+            &source_files.keys().cloned().collect(),
+        )?;
 
         if !self.yes {
             self.confirm(&repo_root, &restore, &delete)?;
@@ -364,7 +374,7 @@ async fn head_is_unborn(refdb: &RefDatabase) -> Result<bool> {
 }
 
 /// Delete one new file, then any folders it leaves empty (never the repo root).
-fn delete_new_file(repo_root: &Path, rel: &Path) -> Result<()> {
+pub(super) fn delete_new_file(repo_root: &Path, rel: &Path) -> Result<()> {
     let abs = repo_root.join(rel);
     match std::fs::remove_file(&abs) {
         Ok(()) => {}

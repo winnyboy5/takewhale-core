@@ -1211,7 +1211,19 @@ impl BranchCmd {
         let mut protected: Vec<String> = Vec::new();
         let mut current: Vec<String> = Vec::new();
 
-        for branch_name in &opts.branches {
+        let current_branch = match current_branch
+            .as_deref()
+            .and_then(|t| t.strip_prefix("refs/heads/"))
+        {
+            Some(name) => Some(format!(
+                "refs/heads/{}",
+                Self::stored_spelling(&refdb, name).await?
+            )),
+            None => current_branch,
+        };
+
+        for typed in &opts.branches {
+            let branch_name = &Self::stored_spelling(&refdb, typed).await?;
             let branch_ref_name = format!("refs/heads/{}", branch_name);
 
             // Check if trying to delete current branch
@@ -1319,6 +1331,46 @@ impl BranchCmd {
             );
         }
 
+        Ok(())
+    }
+
+    /// How the disk spells the branch that `name` finds. Windows and macOS find
+    /// `main` when asked for `MAIN`, so the typed name is not always the stored one.
+    async fn stored_spelling(refdb: &RefDatabase, name: &str) -> Result<String> {
+        let full = format!("refs/heads/{name}");
+        let all = refdb.list_branches().await?;
+        if all.contains(&full) || refdb.read(&full).await.is_err() {
+            return Ok(name.to_string());
+        }
+        let lower = full.to_lowercase();
+        Ok(all
+            .iter()
+            .find(|b| b.to_lowercase() == lower)
+            .and_then(|b| b.strip_prefix("refs/heads/"))
+            .unwrap_or(name)
+            .to_string())
+    }
+
+    /// Give the existing folders and file of `ref_name` the capitals it is
+    /// written with. Each step is one rename, so the branch is never absent.
+    fn respell(storage_path: &std::path::Path, ref_name: &str) -> std::io::Result<()> {
+        let mut dir = storage_path.to_path_buf();
+        for part in ref_name.split('/') {
+            let wanted = dir.join(part);
+            if wanted.exists() {
+                let lower = part.to_lowercase();
+                let mut names = Vec::new();
+                for entry in std::fs::read_dir(&dir)? {
+                    names.push(entry?.file_name().to_string_lossy().into_owned());
+                }
+                if !names.iter().any(|n| n == part)
+                    && let Some(found) = names.iter().find(|n| n.to_lowercase() == lower)
+                {
+                    std::fs::rename(dir.join(found), &wanted)?;
+                }
+            }
+            dir = wanted;
+        }
         Ok(())
     }
 
@@ -1449,6 +1501,11 @@ impl BranchCmd {
             (current, opts.first_arg.clone())
         };
 
+        let old_branch = Self::stored_spelling(&refdb, &old_branch).await?;
+        // Both names then mean one file (Windows, macOS): only the capitals change.
+        let capitals_only = new_branch != old_branch
+            && Self::stored_spelling(&refdb, &new_branch).await? == old_branch;
+
         let old_ref_name = format!("refs/heads/{}", old_branch);
         let new_ref_name = format!("refs/heads/{}", new_branch);
 
@@ -1477,11 +1534,32 @@ impl BranchCmd {
         }
 
         // Check if new branch already exists (unless force)
-        if !opts.force && refdb.read(&new_ref_name).await.is_ok() {
+        if !opts.force && !capitals_only && refdb.read(&new_ref_name).await.is_ok() {
             anyhow::bail!(
                 "Branch '{}' already exists. Use --force to overwrite.",
                 new_branch
             );
+        }
+
+        // Windows and macOS keep the capitals a file or folder already has, so
+        // a name that differs only there from another branch cannot be written.
+        let ignores_case = storage_path.join("REFS").is_dir();
+        if ignores_case {
+            for other in refdb.list_branches().await? {
+                let differs = other
+                    .split('/')
+                    .zip(new_ref_name.split('/'))
+                    .find(|(a, b)| a != b);
+                if other != old_ref_name
+                    && differs.is_some_and(|(a, b)| a.to_lowercase() == b.to_lowercase())
+                {
+                    anyhow::bail!(
+                        "Cannot rename to '{new_branch}': this disk ignores capitals, and \
+                         branch '{}' already spells that name differently",
+                        other.trim_start_matches("refs/heads/")
+                    );
+                }
+            }
         }
 
         // Get the OID from the old branch
@@ -1489,19 +1567,39 @@ impl BranchCmd {
             .oid
             .ok_or_else(|| anyhow::anyhow!("Branch has no commit"))?;
 
-        // Create new branch reference
-        let new_ref = Ref::new_direct(new_ref_name.clone(), branch_oid);
-        refdb.write(&new_ref).await?;
+        let head = refdb.read("HEAD").await?;
+        let on_old = match head
+            .target
+            .as_deref()
+            .and_then(|t| t.strip_prefix("refs/heads/"))
+        {
+            Some(name) => Self::stored_spelling(&refdb, name).await? == old_branch,
+            None => false,
+        };
+
+        if ignores_case {
+            Self::respell(&storage_path, &new_ref_name)
+                .with_context(|| format!("Failed to rename to '{new_branch}'"))?;
+        }
+
+        // With one file for both names, respelling it was the whole rename.
+        let same_file = capitals_only || new_branch == old_branch;
+        if !same_file {
+            refdb
+                .write(&Ref::new_direct(new_ref_name.clone(), branch_oid))
+                .await?;
+        }
 
         // Update HEAD if renaming current branch
-        let head = refdb.read("HEAD").await?;
-        if head.target.as_ref() == Some(&old_ref_name) {
+        if on_old {
             let new_head = Ref::new_symbolic("HEAD".to_string(), new_ref_name.clone());
             refdb.write(&new_head).await?;
         }
 
         // Delete old branch reference
-        refdb.delete(&old_ref_name).await?;
+        if !same_file {
+            refdb.delete(&old_ref_name).await?;
+        }
 
         if !opts.quiet {
             output::success(&format!(

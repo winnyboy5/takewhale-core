@@ -162,6 +162,11 @@ pub async fn ensure_no_unsafe_paths(
                 anyhow::anyhow!("Commit {} holds an unsafe path: {e}", oid.to_hex())
             })?;
         }
+        // Checkout's own rules, so the refusal comes before any state moves.
+        takewhale_versioning::CheckoutManager::new(odb, repo_root)
+            .check_version(oid)
+            .await
+            .map_err(|e| anyhow::anyhow!("Commit {} holds an unsafe path: {e:#}", oid.to_hex()))?;
     }
     Ok(())
 }

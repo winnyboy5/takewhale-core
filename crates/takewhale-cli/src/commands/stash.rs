@@ -9,9 +9,12 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use takewhale_versioning::{
-    CheckoutManager, Commit, Index, ObjectDatabase, ObjectType, Oid, RefDatabase, Tree,
+    CheckoutManager, Commit, FileMode, Index, ObjectDatabase, ObjectType, Oid, RefDatabase,
+    SparseFilter, Tree,
 };
 
+use super::restore::delete_new_file;
+use crate::ignore_rules::IgnoreMatcher;
 use crate::output;
 
 /// `--machine` data for every `stash` subcommand.
@@ -75,6 +78,32 @@ fn entry_report(index: usize, e: &StashEntry) -> StashEntryReport {
         branch: e.branch.clone(),
         timestamp: e.timestamp.clone(),
     }
+}
+
+/// Path -> (oid, mode), as a version's tree lists them.
+type Files = HashMap<PathBuf, (Oid, FileMode)>;
+
+/// `/`-separated, as the tracked sets spell paths.
+fn key_of(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Compares names that differ only in capitals as equal.
+fn fold(path: &Path) -> String {
+    key_of(path).to_lowercase()
+}
+
+/// Delete the files among `paths` that are on disk, with the folders that empties.
+fn delete_files(repo_root: &Path, paths: &[&PathBuf]) -> Result<usize> {
+    let mut count = 0;
+    for path in paths {
+        let meta = repo_root.join(path).symlink_metadata();
+        if meta.is_ok_and(|m| !m.is_dir()) {
+            delete_new_file(repo_root, path)?;
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 fn quiet(flag: bool) -> bool {
@@ -335,13 +364,16 @@ impl StashCmd {
             }
         };
 
+        let ignore = IgnoreMatcher::new(&repo_root)?;
+        let sparse = SparseFilter::load(&repo_root)?;
+
         // Scan working directory for modifications against HEAD
         let working_files = self.scan_working_directory(&repo_root)?;
         let mut working_tree_changes: Vec<(PathBuf, Oid)> = Vec::new();
 
         for (path, head_oid) in &head_files {
             if !working_files.contains(path) {
-                continue; // Deleted file — tracked by absence
+                continue; // Deleted file — collected below
             }
             let full_path = repo_root.join(path);
             let Some(working_oid) = hash_worktree_file(&full_path) else {
@@ -352,14 +384,25 @@ impl StashCmd {
             }
         }
 
-        // Untracked/new files: `checkout_commit` below (restore to HEAD) removes
-        // ANY file not in the target tree, with no concept of "untracked" - so
-        // an untracked WIP file is silently destroyed unless stash captures it
-        // first (DES-3). Captured by default since the reset is destructive
-        // regardless of `-u`; the flag is accepted for git-compatible parsing.
+        // Untracked/new files are captured by default (DES-3): the cleanup
+        // below takes them off disk. `-u` is accepted for git-compatible parsing.
         let mut untracked_changes: Vec<(PathBuf, Oid)> = Vec::new();
         for path in &working_files {
-            if head_files.contains_key(path) || index.contains(path) {
+            // An ignored file is not saved, so it must also stay on disk.
+            if head_files.contains_key(path)
+                || index.contains(path)
+                || ignore.is_ignored(path, false)
+            {
+                continue;
+            }
+            // Behind a link: a whole-tree stash leaves those alone. Named
+            // paths are kept here so that the link check below refuses them.
+            if whole_tree
+                && path
+                    .ancestors()
+                    .skip(1)
+                    .any(|a| !a.as_os_str().is_empty() && repo_root.join(a).is_symlink())
+            {
                 continue;
             }
             let full_path = repo_root.join(path);
@@ -388,8 +431,59 @@ impl StashCmd {
         let staged: Vec<&takewhale_versioning::IndexEntry> =
             index.entries().filter(|e| selected(&e.path)).collect();
 
+        // A file edited after it was staged: the cleanup takes the bytes on
+        // disk, so those are saved. The staged version is kept beside them.
+        let mut edited: Vec<&takewhale_versioning::IndexEntry> = Vec::new();
+        for entry in &staged {
+            if let Some(oid) = hash_worktree_file(&repo_root.join(&entry.path))
+                && oid != entry.oid
+            {
+                let path = PathBuf::from(key_of(&entry.path));
+                if !head_files.contains_key(&path) {
+                    untracked_changes.push((path, oid));
+                }
+                edited.push(entry);
+            }
+        }
+
+        // New names, to tell a rename of capitals only: where the file system
+        // ignores case, the old name still "exists" then.
+        let new_names: HashSet<String> = untracked_changes
+            .iter()
+            .map(|(p, _)| p.as_path())
+            .chain(staged.iter().map(|e| e.path.as_path()))
+            .filter(|p| !head_files.contains_key(*p))
+            .map(fold)
+            .collect();
+
+        // Staged as deleted, or gone from disk. A file that the sparse filter
+        // hides is absent on purpose, not deleted.
+        let deleted: HashSet<PathBuf> = head_files
+            .iter()
+            .filter(|(path, head_oid)| {
+                if !selected(path) || index.contains(path) {
+                    return false;
+                }
+                if !working_files.contains(*path) && new_names.contains(&fold(path)) {
+                    return true;
+                }
+                let full = repo_root.join(path);
+                if index.is_deleted(path) {
+                    // Written again with other content: save that instead.
+                    hash_worktree_file(&full).is_none_or(|oid| oid == **head_oid)
+                } else {
+                    sparse.is_included(path) && full.symlink_metadata().map_or(true, |m| m.is_dir())
+                }
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+
         // BUG-3 fix: Check index, working-tree changes, AND untracked files
-        if staged.is_empty() && working_tree_changes.is_empty() && untracked_changes.is_empty() {
+        if staged.is_empty()
+            && working_tree_changes.is_empty()
+            && untracked_changes.is_empty()
+            && deleted.is_empty()
+        {
             if !quiet(opts.quiet) {
                 println!("{} No changes to stash", style("ℹ").blue());
             }
@@ -399,11 +493,36 @@ impl StashCmd {
             return Ok(());
         }
 
+        // What went into the stash, for the report and for the cleanup.
+        let mut stashed: Vec<PathBuf> = working_tree_changes
+            .iter()
+            .map(|(p, _)| p.clone())
+            .chain(untracked_changes.iter().map(|(p, _)| p.clone()))
+            .chain(
+                staged
+                    .iter()
+                    .map(|e| PathBuf::from(e.path.to_string_lossy().replace('\\', "/"))),
+            )
+            .chain(deleted.iter().cloned())
+            .collect();
+        stashed.sort();
+        stashed.dedup();
+
+        // The cleanup must not write or delete through a link that no version
+        // created.
+        CheckoutManager::new(&odb, &repo_root).refuse_deletes_through_links(
+            stashed.iter().map(PathBuf::as_path),
+            &head_files.keys().map(|p| key_of(p)).collect(),
+        )?;
+
         // Build stash tree: start from HEAD tree as base, then overlay modifications
         let mut tree = takewhale_versioning::Tree::new();
 
         // 1. Start with all HEAD tree entries as base
         for entry in head_tree.iter() {
+            if deleted.contains(Path::new(&entry.name)) {
+                continue;
+            }
             tree.add_entry(takewhale_versioning::TreeEntry::new(
                 entry.name.clone(),
                 entry.mode,
@@ -431,7 +550,10 @@ impl StashCmd {
                     takewhale_versioning::FileMode::Regular,
                     blob_oid,
                 ));
-            } else if let Ok(content) = std::fs::read(&full_path) {
+            } else {
+                // Fail here: the cleanup removes every path in `stashed`.
+                let content = std::fs::read(&full_path)
+                    .context(format!("Failed to read {}", path.display()))?;
                 let blob_oid = odb
                     .write(ObjectType::Blob, &content)
                     .await
@@ -446,27 +568,19 @@ impl StashCmd {
         drop(chunks_lock);
 
         // 3. Override with index entries (staged changes take priority)
+        let mut staged_versions = takewhale_versioning::Tree::new();
         for entry in &staged {
-            tree.add_entry(takewhale_versioning::TreeEntry::new(
+            let version = takewhale_versioning::TreeEntry::new(
                 entry.path.to_string_lossy().to_string(),
                 takewhale_versioning::FileMode::Regular,
                 entry.oid,
-            ));
+            );
+            if edited.iter().any(|e| e.path == entry.path) {
+                staged_versions.add_entry(version);
+            } else {
+                tree.add_entry(version);
+            }
         }
-
-        // What went into the stash, for the report and for the partial cleanup.
-        let mut stashed: Vec<PathBuf> = working_tree_changes
-            .iter()
-            .map(|(p, _)| p.clone())
-            .chain(untracked_changes.iter().map(|(p, _)| p.clone()))
-            .chain(
-                staged
-                    .iter()
-                    .map(|e| PathBuf::from(e.path.to_string_lossy().replace('\\', "/"))),
-            )
-            .collect();
-        stashed.sort();
-        stashed.dedup();
 
         let tree_oid = tree.write(&odb).await?;
 
@@ -485,9 +599,23 @@ impl StashCmd {
             timestamp: chrono::Utc::now(),
         };
 
+        // As git does: a second parent holds the staged versions that differ
+        // from the disk. It also keeps them from `gc`.
+        let mut parents = vec![current_oid];
+        if !edited.is_empty() {
+            let staged_commit = Commit {
+                tree: staged_versions.write(&odb).await?,
+                parents: vec![current_oid],
+                author: stash_signature.clone(),
+                committer: stash_signature.clone(),
+                message: "staged".to_string(),
+            };
+            parents.push(staged_commit.write(&odb).await?);
+        }
+
         let commit = Commit {
             tree: tree_oid,
-            parents: vec![current_oid],
+            parents,
             author: stash_signature.clone(),
             committer: stash_signature,
             message: message.clone(),
@@ -504,6 +632,12 @@ impl StashCmd {
             staged: staged
                 .iter()
                 .map(|e| e.path.to_string_lossy().replace('\\', "/"))
+                .chain(
+                    deleted
+                        .iter()
+                        .filter(|p| index.is_deleted(p))
+                        .map(|p| key_of(p)),
+                )
                 .collect(),
         };
 
@@ -511,28 +645,65 @@ impl StashCmd {
 
         // Clean working directory
         let mut index = Index::load(&repo_root)?;
-        let checkout_mgr = CheckoutManager::new(&odb, &repo_root);
         if whole_tree {
             index.clear();
-            index.save(&repo_root)?;
-
-            // Restore to HEAD state
-            checkout_mgr.checkout_commit(&current_oid).await?;
         } else {
-            // Only the stashed paths go back to HEAD; every other change stays.
             for path in &stashed {
-                match (head_files.get(path), head_modes.get(path)) {
-                    (Some(oid), Some(mode)) => {
-                        checkout_mgr.materialize_file(path, oid, *mode).await?;
-                    }
-                    // New file: it exists only in the stash now.
-                    _ => {
-                        let _ = std::fs::remove_file(repo_root.join(path));
-                    }
-                }
                 index.remove_entry(path);
+                index.unmark_deleted(path);
             }
-            index.save(&repo_root)?;
+        }
+        index.save(&repo_root)?;
+
+        // Only a file whose bytes the stash (or HEAD) holds is touched.
+        let kept: Vec<&PathBuf> = stashed
+            .iter()
+            .filter(|path| {
+                // The same file as its new name: judged there.
+                if deleted.contains(*path) && new_names.contains(&fold(path)) {
+                    return false;
+                }
+                let full = repo_root.join(path);
+                if !full.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+                    return false;
+                }
+                let held = tree.get_entry(&key_of(path)).map(|e| e.oid);
+                !hash_worktree_file(&full)
+                    .is_some_and(|disk| held == Some(disk) || head_files.get(*path) == Some(&disk))
+            })
+            .collect();
+        let in_the_way = |path: &Path| {
+            let path = PathBuf::from(fold(path));
+            kept.iter().any(|k| {
+                let k = PathBuf::from(fold(k));
+                path.starts_with(&k) || k.starts_with(&path)
+            })
+        };
+
+        // Only the stashed paths go back to HEAD; every other file stays.
+        // New files first (they exist only in the stash now): one may stand
+        // where a HEAD file or folder goes back.
+        let new_files: Vec<&PathBuf> = stashed
+            .iter()
+            .filter(|p| !head_files.contains_key(*p) && !kept.contains(p))
+            .collect();
+        delete_files(&repo_root, &new_files)?;
+        let checkout_mgr = CheckoutManager::new(&odb, &repo_root)
+            .with_tracked_paths(head_files.keys().chain(&stashed).cloned());
+        for path in &stashed {
+            if let (Some(oid), Some(mode)) = (head_files.get(path), head_modes.get(path))
+                && (sparse.is_included(path) || repo_root.join(path).exists())
+                && !in_the_way(path)
+            {
+                checkout_mgr.materialize_file(path, oid, *mode).await?;
+            }
+        }
+        if !kept.is_empty() {
+            let names: Vec<String> = kept.iter().map(|p| key_of(p)).collect();
+            output::warning(&format!(
+                "Left in place, changed while stashing: {}",
+                names.join(", ")
+            ));
         }
 
         if !quiet(opts.quiet) {
@@ -585,24 +756,29 @@ impl StashCmd {
         let stash_entry = self.load_stash_entry(&takewhale_dir, stash_index)?;
 
         let stash_oid = Oid::from_hex(&stash_entry.commit_oid)?;
+        // Before any of its paths is read from or written to disk.
+        CheckoutManager::new(&odb, &repo_root)
+            .check_version(&stash_oid)
+            .await?;
 
         // WT-7: refuse to overwrite divergent uncommitted work.
         //
-        // The overlay below writes every stashed path unconditionally. If you
+        // The overlay below writes and deletes unconditionally. If you
         // stashed an edit and then made a *different* edit to the same file,
         // that second edit was silently destroyed — and unlike the stashed
         // version, it existed nowhere else. Stash is supposed to be the safe
         // place to park work, so losing work to it is especially bad.
         //
         // A path is at risk when the working copy differs from BOTH the
-        // stashed content (so applying would change it) and from HEAD (so the
-        // difference is unsaved work rather than a clean checkout).
-        let clobbered = Self::paths_at_risk(&repo_root, &odb, &stash_oid).await?;
+        // stashed content (so applying would change it) and from the version
+        // the stash was taken on (so it changed since, committed or not).
+        let (changed, removed, base) = Self::stash_changes(&repo_root, &odb, &stash_oid).await?;
+        let clobbered = Self::paths_at_risk(&repo_root, &changed, &removed, &base);
         if !clobbered.is_empty() && !opts.force {
             anyhow::bail!(
-                "Refusing to apply: {} path(s) have uncommitted changes that differ \
-                 from the stash and would be overwritten:\n  {}\n\
-                 Commit or stash them first, or re-run with --force to discard them.",
+                "Refusing to apply: {} path(s) changed since the stash was saved and \
+                 would be overwritten or deleted:\n  {}\n\
+                 Re-run with --force to take the stash version.",
                 clobbered.len(),
                 clobbered
                     .iter()
@@ -612,25 +788,58 @@ impl StashCmd {
             );
         }
 
+        let checkout_mgr = CheckoutManager::new(&odb, &repo_root);
+        checkout_mgr.refuse_deletes_through_links(
+            removed.iter().chain(changed.keys()).map(PathBuf::as_path),
+            &base.keys().map(|p| key_of(p)).collect(),
+        )?;
+
         // Apply stash tree on top of current working directory (overlay, not replace).
         // checkout_commit would wipe files not in the stash tree.
         // Only paths the stash changed relative to where it was taken: a
         // partial stash's tree also carries every untouched file at its HEAD
         // content, and writing those back would destroy later edits to them.
-        let checkout_mgr = CheckoutManager::new(&odb, &repo_root);
-        let changed = Self::stash_changes(&repo_root, &odb, &stash_oid).await?;
-        // --index: restage what was staged at save time (only paths the stash changed).
-        let restage: Vec<(PathBuf, Oid, u32)> = if opts.index {
+        // --index: restage what was staged at save time. A file edited after
+        // staging has its staged version in the second parent.
+        let mut restage: Vec<(PathBuf, Oid, u32)> = Vec::new();
+        if opts.index {
+            let mut versions = match Commit::read(&odb, &stash_oid).await?.parents.get(1) {
+                Some(commit) => checkout_mgr.tracked_files_at(commit).await?,
+                None => Files::new(),
+            };
             let staged: HashSet<PathBuf> = stash_entry.staged.iter().map(PathBuf::from).collect();
-            changed
-                .iter()
-                .filter(|(p, _)| staged.contains(*p))
-                .map(|(p, (oid, mode))| (p.clone(), *oid, mode.as_u32()))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let files_updated = checkout_mgr
+            for (path, version) in &changed {
+                if staged.contains(path) {
+                    versions.entry(path.clone()).or_insert(*version);
+                }
+            }
+            restage = versions
+                .into_iter()
+                .map(|(p, (oid, mode))| (p, oid, mode.as_u32()))
+                .collect();
+        }
+
+        // A rename of capitals only is a rename: without case, deleting the old
+        // name would delete the new file.
+        let targets: HashSet<PathBuf> = changed.keys().cloned().collect();
+        let renamed = checkout_mgr.move_case_twins(&removed, &targets)?;
+        // Write first and delete afterwards, except where a deletion makes room
+        // (a file becomes a folder, or the reverse).
+        let new_files: HashSet<String> = changed.keys().map(|p| fold(p)).collect();
+        let new_folders: HashSet<String> = changed
+            .keys()
+            .flat_map(|p| p.ancestors().skip(1))
+            .map(fold)
+            .collect();
+        let (before, after): (Vec<&PathBuf>, Vec<&PathBuf>) = removed
+            .iter()
+            .filter(|p| !renamed.contains(p))
+            .partition(|p| {
+                new_folders.contains(&fold(p))
+                    || p.ancestors().skip(1).any(|a| new_files.contains(&fold(a)))
+            });
+        let mut deleted = delete_files(&repo_root, &before)?;
+        let written = checkout_mgr
             .write_entries(
                 changed
                     .into_iter()
@@ -638,8 +847,17 @@ impl StashCmd {
                     .collect(),
             )
             .await?;
-        if !restage.is_empty() {
+        deleted += delete_files(&repo_root, &after)?;
+        let files_updated = written + deleted;
+        let unstage: Vec<&PathBuf> = removed
+            .iter()
+            .filter(|p| opts.index && stash_entry.staged.contains(&key_of(p)))
+            .collect();
+        if !restage.is_empty() || !unstage.is_empty() {
             let mut index = Index::load(&repo_root)?;
+            for path in unstage {
+                index.mark_deleted(path.clone());
+            }
             for (path, oid, mode) in restage {
                 index.add_entry(takewhale_versioning::IndexEntry::new(
                     path, oid, mode, 0, None,
@@ -658,72 +876,66 @@ impl StashCmd {
         Ok((stash_index, files_updated as usize, stash_entry))
     }
 
-    /// Files whose content in the stash differs from the commit it was taken on.
+    /// What the stash changed: the files whose content differs from the commit
+    /// it was taken on, the files it deleted, and that commit's files.
     async fn stash_changes(
         repo_root: &Path,
         odb: &ObjectDatabase,
         stash_oid: &Oid,
-    ) -> Result<HashMap<PathBuf, (Oid, takewhale_versioning::FileMode)>> {
+    ) -> Result<(Files, Vec<PathBuf>, Files)> {
         let mgr = CheckoutManager::new(odb, repo_root);
         let mut files = mgr.tracked_files_at(stash_oid).await?;
         let stash_commit = Commit::read(odb, stash_oid).await?;
-        if let Some(parent) = stash_commit.parents.first()
-            && let Ok(base) = mgr.tracked_files_at(parent).await
-        {
-            files.retain(|path, (oid, _)| base.get(path).map(|(o, _)| o) != Some(oid));
+        let mut base = Files::new();
+        if let Some(parent) = stash_commit.parents.first() {
+            // Its paths are deleted from disk, so they are checked too.
+            mgr.check_version(parent).await?;
+            base = mgr.tracked_files_at(parent).await?;
         }
-        Ok(files)
+        let removed = base
+            .keys()
+            .filter(|path| !files.contains_key(*path))
+            .cloned()
+            .collect();
+        files.retain(|path, (oid, _)| base.get(path).map(|(o, _)| o) != Some(oid));
+        Ok((files, removed, base))
     }
 
-    /// WT-7: stashed paths whose working copy holds unsaved work that the
-    /// overlay would destroy.
+    /// WT-7: stashed paths whose working copy holds work that applying would
+    /// destroy.
     ///
     /// At risk means the working file differs from BOTH:
     ///   - the stashed content (so applying would actually change it), and
-    ///   - HEAD (so the difference is unsaved work, not a clean checkout).
-    ///
-    /// Files matching the stash are already applied; files matching HEAD are
-    /// clean and safe to overwrite. Only the third case is unrecoverable —
-    /// that content exists nowhere else in the repository.
+    ///   - the version the stash was taken on (so it changed since).
     ///
     /// Compares content hashes rather than scanning for text markers, so it
     /// behaves identically for media and binary assets.
-    async fn paths_at_risk(
+    fn paths_at_risk(
         repo_root: &Path,
-        odb: &ObjectDatabase,
-        stash_oid: &Oid,
-    ) -> Result<Vec<PathBuf>> {
-        let stash_commit = Commit::read(odb, stash_oid).await?;
-        let stash_files = Self::stash_changes(repo_root, odb, stash_oid).await?;
-
-        // HEAD content for the same paths, to tell "unsaved work" from "clean".
-        let refdb = RefDatabase::new(repo_root.join(".takewhale"));
-        let head_files = match refdb.resolve("HEAD").await {
-            Ok(head_oid) => CheckoutManager::new(odb, repo_root)
-                .tracked_files_at(&head_oid)
-                .await
-                .unwrap_or_default(),
-            Err(_) => Default::default(),
-        };
-        let _ = stash_commit;
-
-        let mut at_risk = Vec::new();
-        for (path, (stash_entry_oid, _)) in &stash_files {
-            let full = repo_root.join(path);
-            // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- read-only probe of local worktree
-            let Some(working) = hash_worktree_file(&full) else {
-                continue; // absent: the overlay creates it, nothing to lose
-            };
-            if working == *stash_entry_oid {
-                continue; // already matches the stash
-            }
-            if head_files.get(path).map(|(o, _)| *o) == Some(working) {
-                continue; // clean checkout of HEAD — safe to overwrite
-            }
-            at_risk.push(path.clone());
-        }
+        changed: &Files,
+        removed: &[PathBuf],
+        base: &Files,
+    ) -> Vec<PathBuf> {
+        let mut at_risk: Vec<PathBuf> = changed
+            .iter()
+            .map(|(path, (oid, _))| (path, Some(*oid)))
+            .chain(removed.iter().map(|path| (path, None)))
+            .filter(|(path, stashed)| {
+                // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- read-only probe of local worktree
+                // Absent: there is nothing to lose.
+                hash_worktree_file(&repo_root.join(path)).is_some_and(|working| {
+                    Some(working) != *stashed
+                        && base.get(*path).map(|(o, _)| *o) != Some(working)
+                        // The same file under its old capitals.
+                        && !base
+                            .iter()
+                            .any(|(b, (o, _))| *o == working && fold(b) == fold(path))
+                })
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
         at_risk.sort();
-        Ok(at_risk)
+        at_risk
     }
 
     async fn list(&self, opts: &ListOpts) -> Result<()> {
@@ -913,7 +1125,8 @@ impl StashCmd {
             }
         }
 
-        // Clear stash list
+        // Clear stash list. A list that cannot be read is not overwritten.
+        self.load_all_stashes(&takewhale_dir)?;
         let stash_path = takewhale_dir.join("STASH_LIST");
         if stash_path.exists() {
             std::fs::remove_file(&stash_path)?;
@@ -956,15 +1169,23 @@ impl StashCmd {
     fn load_all_stashes(&self, takewhale_dir: &std::path::Path) -> Result<Vec<StashEntry>> {
         let stash_path = takewhale_dir.join("STASH_LIST");
 
-        if !stash_path.exists() {
-            return Ok(Vec::new());
-        }
-
         // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- repo-internal constant path
-        let stash_json = std::fs::read_to_string(&stash_path)?;
-        let stash_list: Vec<StashEntry> = serde_json::from_str(&stash_json)?;
-
-        Ok(stash_list)
+        let stash_json = match std::fs::read_to_string(&stash_path) {
+            Ok(json) => json,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!("Cannot read the stash list {}", stash_path.display())
+                });
+            }
+        };
+        serde_json::from_str(&stash_json).with_context(|| {
+            format!(
+                "The stash list {} is damaged; it was not changed. Repair it, or delete \
+                 that file to go on: deleting it drops every stash",
+                stash_path.display()
+            )
+        })
     }
 
     fn save_all_stashes(
@@ -974,7 +1195,7 @@ impl StashCmd {
     ) -> Result<()> {
         let stash_path = takewhale_dir.join("STASH_LIST");
         let stash_json = serde_json::to_string_pretty(stash_list)?;
-        std::fs::write(&stash_path, stash_json)?;
+        takewhale_versioning::atomic_write::write_atomic(&stash_path, stash_json.as_bytes())?;
 
         Ok(())
     }

@@ -11,7 +11,7 @@
 use crate::sparse::SparseFilter;
 use crate::{Commit, FileMode, ObjectDatabase, Oid, Tree, is_stage_debris_key};
 use anyhow::{Context, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -185,11 +185,22 @@ async fn checkout_entry_differential(
 ///
 /// Tree entry names come from remotes and are untrusted: a name like
 /// `../evil.txt` or `C:/x` would otherwise make checkout write or delete
-/// outside the repository.
-pub(crate) fn worktree_path(root: &Path, rel: &Path) -> Result<PathBuf> {
+/// outside the repository. Takewhale's own folder is refused too, at any depth
+/// (no working-tree scan ever tracks a nested one), since a version could
+/// otherwise replace the repository's configuration.
+pub fn worktree_path(root: &Path, rel: &Path) -> Result<PathBuf> {
     let s = rel
         .to_str()
         .with_context(|| format!("non-UTF-8 tree path: {}", rel.display()))?;
+    // NTFS reads `name:stream` as a stream of `name`. A drive path (`C:/x`)
+    // is left to the validator below.
+    let drive = matches!(s.as_bytes(), [c, b':', b'/' | b'\\', ..] if c.is_ascii_alphabetic());
+    anyhow::ensure!(
+        !cfg!(windows) || drive || !s.contains(':'),
+        "unsafe tree path: {}: Windows cannot store ':' in a file name. Rename the file on \
+         Mac or Linux, commit, and try again",
+        rel.display()
+    );
     // `X:` is a drive prefix only on Windows; elsewhere `a:b.txt` is an
     // ordinary name, so mask the letter before the drive-letter check.
     let probe = match s.as_bytes() {
@@ -198,7 +209,39 @@ pub(crate) fn worktree_path(root: &Path, rel: &Path) -> Result<PathBuf> {
     };
     takewhale_storage::validate_object_key(&probe)
         .with_context(|| format!("unsafe tree path: {}", rel.display()))?;
+    for name in s.split(|c| c == '/' || (cfg!(windows) && c == '\\')) {
+        anyhow::ensure!(
+            !names_repo_dir(name),
+            "unsafe tree path: {}: '{name}' is reserved for Takewhale's own folder",
+            rel.display()
+        );
+    }
     Ok(root.join(rel))
+}
+
+/// Does a filesystem open `.takewhale` for this name? Windows ignores case,
+/// trailing dots and spaces and a `:stream` suffix, and also answers to the
+/// short name `TAKEWH~1`; macOS (HFS+) ignores some invisible characters.
+fn names_repo_dir(name: &str) -> bool {
+    let name: String = name
+        .chars()
+        .filter(|c| {
+            !matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
+        })
+        .collect();
+    let base = name.split(':').next().unwrap_or_default();
+    let base = base.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    base == ".takewhale"
+        || base
+            .strip_prefix("takewh~")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Remove a file or a link itself (a folder link on Windows needs `remove_dir`).
+fn remove_file_or_link(path: &Path) -> Result<()> {
+    fs::remove_file(path)
+        .or_else(|e| fs::remove_dir(path).map_err(|_| e))
+        .with_context(|| format!("Failed to remove: {}", path.display()))
 }
 
 /// Checkout manager for working directory operations
@@ -279,6 +322,10 @@ impl<'a> CheckoutManager<'a> {
     /// explicitly materialize a newly-included file.
     pub async fn materialize_file(&self, rel_path: &Path, oid: &Oid, mode: FileMode) -> Result<()> {
         let full_path = worktree_path(&self.repo_root, rel_path)?;
+        self.clear_way(
+            std::iter::once((rel_path, mode)),
+            Some(&self.tracked_or_none()),
+        )?;
         write_entry_to_disk(self.odb, &full_path, oid, mode).await
     }
 
@@ -349,6 +396,165 @@ impl<'a> CheckoutManager<'a> {
         })
     }
 
+    /// Check a whole version's names and links without writing anything.
+    pub async fn check_version(&self, commit_oid: &Oid) -> Result<()> {
+        let files = self.tracked_files_at(commit_oid).await?;
+        self.check_entries(files.iter().map(|(p, (_, m))| (p.as_path(), *m)))
+    }
+
+    /// Refuse unsafe names, and a link that is the parent of another entry:
+    /// writing that entry would go wherever the link points.
+    fn check_entries<'p>(
+        &self,
+        entries: impl Iterator<Item = (&'p Path, FileMode)> + Clone,
+    ) -> Result<()> {
+        // One spelling per folder, as the filesystem would resolve it.
+        let key = |p: &Path| {
+            let parts: Vec<String> = p
+                .components()
+                .filter(|c| !matches!(c, std::path::Component::CurDir))
+                .map(|c| {
+                    let name = c.as_os_str().to_string_lossy();
+                    if cfg!(windows) {
+                        name.trim_end_matches(['.', ' ']).to_lowercase()
+                    } else if cfg!(target_os = "macos") {
+                        name.to_lowercase()
+                    } else {
+                        name.into_owned()
+                    }
+                })
+                .collect();
+            parts.join("/")
+        };
+        let links: HashSet<String> = entries
+            .clone()
+            .filter(|(_, m)| *m == FileMode::Symlink)
+            .map(|(p, _)| key(p))
+            .collect();
+        for (path, _) in entries {
+            worktree_path(&self.repo_root, path)?;
+            let k = key(path);
+            if let Some((i, _)) = k.match_indices('/').find(|(i, _)| links.contains(&k[..*i])) {
+                anyhow::bail!(
+                    "unsafe tree path: {}: '{}' is a link, so nothing can be stored below it",
+                    path.display(),
+                    &k[..i]
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The tracked set as given by [`Self::with_tracked_paths`], or empty.
+    fn tracked_or_none(&self) -> HashSet<String> {
+        self.deletable.clone().unwrap_or_default()
+    }
+
+    /// A delete never goes through a link the version being left did not
+    /// create (`tracked`): the files behind it may be outside the project.
+    /// Call before the first change to the working tree.
+    pub fn refuse_deletes_through_links<'p>(
+        &self,
+        doomed: impl Iterator<Item = &'p Path>,
+        tracked: &HashSet<String>,
+    ) -> Result<()> {
+        for path in doomed {
+            if self.repo_root.join(path).symlink_metadata().is_err() {
+                continue; // nothing there to delete
+            }
+            for parent in path.ancestors().skip(1) {
+                if parent.as_os_str().is_empty() || !self.repo_root.join(parent).is_symlink() {
+                    continue;
+                }
+                let rel = parent.to_string_lossy().replace('\\', "/");
+                anyhow::ensure!(tracked.contains(&rel), link_refusal(&rel));
+            }
+        }
+        Ok(())
+    }
+
+    /// Make room for `targets` before they are written: remove a tracked file
+    /// or link that stands where a folder is needed (a link is never followed),
+    /// and a tracked folder that stands where a file is needed. Anything
+    /// untracked in the way refuses the checkout before anything is removed.
+    /// `tracked: None` allows every file, as the clean-up does without a set.
+    fn clear_way<'p>(
+        &self,
+        targets: impl Iterator<Item = (&'p Path, FileMode)>,
+        tracked: Option<&HashSet<String>>,
+    ) -> Result<usize> {
+        let mut blocked: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut folders: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut links: BTreeSet<PathBuf> = BTreeSet::new();
+        for (target, mode) in targets {
+            let mut at = self.repo_root.clone();
+            let mut parts = target.components().peekable();
+            while let Some(part) = parts.next() {
+                at.push(part);
+                let Ok(meta) = fs::symlink_metadata(&at) else {
+                    break;
+                };
+                if parts.peek().is_some() {
+                    if !meta.is_dir() {
+                        blocked.insert(at.clone());
+                        break;
+                    }
+                } else if meta.is_dir() {
+                    collect_folder(&at, &mut blocked, &mut folders)?;
+                } else if meta.is_symlink() && mode != FileMode::Symlink {
+                    links.insert(at.clone());
+                }
+            }
+        }
+        if blocked.is_empty() && links.is_empty() {
+            for dir in folders.iter().rev() {
+                fs::remove_dir(dir)
+                    .with_context(|| format!("Failed to remove folder: {}", dir.display()))?;
+            }
+            return Ok(0);
+        }
+
+        let fold = fs_is_case_insensitive(&self.repo_root);
+        let norm = |s: String| {
+            let s = s.replace('\\', "/");
+            if fold { s.to_lowercase() } else { s }
+        };
+        let tracked: Option<HashSet<String>> =
+            tracked.map(|t| t.iter().map(|p| norm(p.clone())).collect());
+        let is_tracked = |path: &Path| {
+            let rel = path.strip_prefix(&self.repo_root).unwrap_or(path);
+            let rel = norm(rel.to_string_lossy().into_owned());
+            // A nested repository's own data is never ours to remove.
+            !rel.split('/').any(names_repo_dir) && tracked.as_ref().is_none_or(|t| t.contains(&rel))
+        };
+        for path in &blocked {
+            if is_tracked(path) {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&self.repo_root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            anyhow::ensure!(!path.is_symlink(), link_refusal(&rel));
+            anyhow::bail!(
+                "Cannot check out: '{rel}' is not tracked and is in the way. Move it and try again."
+            );
+        }
+        // An untracked link at a file's own path is simply replaced by the write.
+        blocked.extend(links.into_iter().filter(|p| is_tracked(p)));
+
+        for path in &blocked {
+            debug!("Removing to make room: {}", path.display());
+            remove_file_or_link(path)?;
+        }
+        for dir in folders.iter().rev() {
+            fs::remove_dir(dir)
+                .with_context(|| format!("Failed to remove folder: {}", dir.display()))?;
+        }
+        Ok(blocked.len())
+    }
+
     /// Check every target path (unsafe names, case collisions) before any
     /// delete, rename or write, so a refused checkout touches nothing.
     fn validate_targets<'p>(&self, paths: impl Iterator<Item = &'p PathBuf> + Clone) -> Result<()> {
@@ -366,7 +572,11 @@ impl<'a> CheckoutManager<'a> {
     /// rename keeps the content). Nothing is removed, so if a later write
     /// fails the path still holds the file. Returns the old paths handled.
     /// Targets must be validated already.
-    fn move_case_twins(&self, old: &[PathBuf], targets: &HashSet<PathBuf>) -> Result<Vec<PathBuf>> {
+    pub fn move_case_twins(
+        &self,
+        old: &[PathBuf],
+        targets: &HashSet<PathBuf>,
+    ) -> Result<Vec<PathBuf>> {
         if old.is_empty() {
             return Ok(Vec::new());
         }
@@ -499,10 +709,8 @@ impl<'a> CheckoutManager<'a> {
                 };
                 debug!("Removing file not in target: {}", file.display());
 
-                if file_path.exists() {
-                    fs::remove_file(&file_path).with_context(|| {
-                        format!("Failed to remove file: {}", file_path.display())
-                    })?;
+                if file_path.symlink_metadata().is_ok() {
+                    remove_file_or_link(&file_path)?;
                     removed.push(file_path);
                 }
             }
@@ -536,7 +744,9 @@ impl<'a> CheckoutManager<'a> {
                 continue;
             }
 
-            if path.is_file() {
+            // A link counts as one file: walking into it would reach, and
+            // delete, files outside the repository.
+            if path.is_file() || entry.file_type()?.is_symlink() {
                 // Store relative path from repo root
                 let rel_path = path
                     .strip_prefix(&self.repo_root)
@@ -618,6 +828,11 @@ impl<'a> CheckoutManager<'a> {
 
         // Validate every path before the first write, so an unsafe entry
         // fails the checkout without leaving it half-applied.
+        self.check_entries(entries.iter().map(|(p, _, m)| (p.as_path(), *m)))?;
+        self.clear_way(
+            entries.iter().map(|(p, _, m)| (p.as_path(), *m)),
+            Some(&self.tracked_or_none()),
+        )?;
         let entries = entries
             .into_iter()
             .map(|(path, oid, mode)| Ok((worktree_path(&self.repo_root, &path)?, oid, mode)))
@@ -727,12 +942,31 @@ impl<'a> CheckoutManager<'a> {
         prefix: &Path,
     ) -> Result<(HashSet<PathBuf>, usize)> {
         let flat = self.get_tree_files_with_oid(tree_oid, prefix).await?;
+        self.check_entries(flat.iter().map(|(p, (_, m))| (p.as_path(), *m)))?;
         let flat = self.filter_sparse(flat);
         let file_paths: HashSet<PathBuf> = flat.keys().cloned().collect();
         let entries: Vec<(PathBuf, Oid, FileMode)> =
             flat.into_iter().map(|(p, (o, m))| (p, o, m)).collect();
         // Validate everything before the first change to the working tree.
         self.validate_targets(file_paths.iter())?;
+        if let Some(tracked) = &self.deletable {
+            let kept: HashSet<String> = file_paths
+                .iter()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .collect();
+            self.refuse_deletes_through_links(
+                tracked
+                    .iter()
+                    .filter(|p| !kept.contains(p.as_str()))
+                    .map(Path::new)
+                    .filter(|p| self.sparse.is_included(p)),
+                tracked,
+            )?;
+        }
+        self.clear_way(
+            entries.iter().map(|(p, _, m)| (p.as_path(), *m)),
+            self.deletable.as_ref(),
+        )?;
         // BUG-011: the old spelling of a case-only rename is the same file as
         // the new one; move it before the writes, since the clean-up that
         // follows them would otherwise delete the file just written.
@@ -793,6 +1027,8 @@ impl<'a> CheckoutManager<'a> {
         let flat = self
             .get_tree_files_with_oid(&commit.tree, Path::new(""))
             .await?;
+        // Over the whole version: a batch cannot see a link in the other one.
+        self.check_entries(flat.iter().map(|(p, (_, m))| (p.as_path(), *m)))?;
         let flat = self.filter_sparse(flat);
         let entries: Vec<(PathBuf, Oid, FileMode)> =
             flat.into_iter().map(|(p, (o, m))| (p, o, m)).collect();
@@ -912,6 +1148,7 @@ impl<'a> CheckoutManager<'a> {
         let to_files = self
             .get_tree_files_with_oid(&to_commit.tree, Path::new(""))
             .await?;
+        self.check_entries(to_files.iter().map(|(p, (_, m))| (p.as_path(), *m)))?;
         let to_files = self.filter_sparse(to_files);
 
         // Classify every target-tree file (cheap, sequential, includes the
@@ -954,6 +1191,29 @@ impl<'a> CheckoutManager<'a> {
                 .into_iter(),
         )?;
 
+        // D13: before the stale list is built, so a path removed here is not
+        // deleted again (or, below a new link, through that link).
+        let mut tracked = self.tracked_or_none();
+        tracked.extend(
+            from_files
+                .keys()
+                .map(|p| p.to_string_lossy().replace('\\', "/")),
+        );
+        self.refuse_deletes_through_links(
+            from_files
+                .keys()
+                .filter(|p| !to_files.contains_key(*p))
+                .map(PathBuf::as_path),
+            &tracked,
+        )?;
+        let cleared = self.clear_way(
+            to_add
+                .iter()
+                .chain(to_modify.iter())
+                .map(|(p, _, m)| (p.as_path(), *m)),
+            Some(&tracked),
+        )?;
+
         // Files not in target tree - delete.
         let mut stale: Vec<(PathBuf, PathBuf)> = Vec::new();
         for path in from_files.keys() {
@@ -991,7 +1251,7 @@ impl<'a> CheckoutManager<'a> {
         let mut stats = CheckoutStats {
             files_added,
             files_modified,
-            files_deleted,
+            files_deleted: files_deleted + cleared,
             files_unchanged,
             elapsed_ms: 0,
         };
@@ -1058,6 +1318,33 @@ impl<'a> CheckoutManager<'a> {
             Ok(files)
         })
     }
+}
+
+fn link_refusal(rel: &str) -> String {
+    format!(
+        "Cannot check out: '{rel}' is a link (or junction), and Takewhale does not write or \
+         delete through links. Replace it with a real folder holding its files and try again."
+    )
+}
+
+/// Every file and link below `dir` (into `files`) and every folder, `dir`
+/// included (into `folders`). Links are not followed.
+fn collect_folder(
+    dir: &Path,
+    files: &mut BTreeSet<PathBuf>,
+    folders: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
+    folders.insert(dir.to_path_buf());
+    // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- local worktree walk
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            collect_folder(&entry.path(), files, folders)?;
+        } else {
+            files.insert(entry.path());
+        }
+    }
+    Ok(())
 }
 
 /// A fresh checkout split by [`CheckoutManager::plan_fresh`] into the entries

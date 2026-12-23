@@ -156,7 +156,11 @@ fn generate_operation_id() -> String {
 /// through this client instance). Shared by `ProtocolClient::new` and
 /// `with_credentials` so both construct the client identically apart from
 /// the credentials header.
-fn build_control_plane_client(creds: &Credentials, op_id: &str) -> reqwest::Client {
+fn build_control_plane_client(
+    creds: &Credentials,
+    op_id: &str,
+    upload_bytes: Option<u64>,
+) -> reqwest::Client {
     let pool_max = http_pool_max();
     crate::ensure_crypto_provider();
     let mut builder = reqwest::Client::builder()
@@ -223,8 +227,13 @@ fn build_control_plane_client(creds: &Credentials, op_id: &str) -> reqwest::Clie
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(300);
-    if read_timeout_secs > 0 {
-        builder = builder.read_timeout(std::time::Duration::from_secs(read_timeout_secs));
+    // With `upload_bytes` the client sends one body of that size, so it gets a
+    // total limit from the size; see `data_plane_upload_client_builder`.
+    if let Some(bound) = upload_limit(read_timeout_secs, upload_bytes.unwrap_or(0)) {
+        builder = builder.read_timeout(bound);
+        if upload_bytes.is_some() {
+            builder = builder.timeout(bound);
+        }
     }
     let mut headers = reqwest::header::HeaderMap::new();
     if let Some((name, value)) = creds.header()
@@ -450,6 +459,15 @@ pub fn data_plane_read_timeout_secs() -> u64 {
 /// change should not.
 const MIN_UPLOAD_BYTES_PER_SEC: u64 = 16 * 1024;
 
+/// Time limit for sending a body of `max_body_bytes`: never below `base_secs`,
+/// and none at all when `base_secs` is 0.
+fn upload_limit(base_secs: u64, max_body_bytes: u64) -> Option<std::time::Duration> {
+    // Never TIGHTER than the flat bound: this only ever buys a large body more
+    // room, so a small-body upload keeps exactly the behaviour it has today.
+    let need = max_body_bytes / MIN_UPLOAD_BYTES_PER_SEC;
+    (base_secs > 0).then(|| std::time::Duration::from_secs(base_secs.max(need)))
+}
+
 /// Data-plane client for UPLOADING a body of known, bounded size.
 ///
 /// WHY THIS EXISTS. `read_timeout` bounds the gap between bytes RECEIVED. On a
@@ -481,14 +499,9 @@ const MIN_UPLOAD_BYTES_PER_SEC: u64 = 16 * 1024;
 /// documented escape hatch keeps working.
 pub fn data_plane_upload_client_builder(max_body_bytes: u64) -> reqwest::ClientBuilder {
     let builder = data_plane_client_builder();
-    let base = data_plane_read_timeout_secs();
-    if base == 0 {
+    let Some(bound) = upload_limit(data_plane_read_timeout_secs(), max_body_bytes) else {
         return builder;
-    }
-    // Never TIGHTER than the flat bound: this only ever buys a large body more
-    // room, so a small-body upload keeps exactly the behaviour it has today.
-    let need = max_body_bytes / MIN_UPLOAD_BYTES_PER_SEC;
-    let bound = std::time::Duration::from_secs(base.max(need));
+    };
     // BOTH, and the read one is the whole point. `data_plane_client_builder`
     // has already installed read_timeout(300); leaving it would fire at 300s no
     // matter what total ceiling is set beside it, which is the exact bug this
@@ -1085,7 +1098,7 @@ impl ProtocolClient {
         base_url.truncate(base_url.find(['?', '#']).unwrap_or(base_url.len()));
         Self {
             base_url,
-            client: build_control_plane_client(&credentials, &operation_id),
+            client: build_control_plane_client(&credentials, &operation_id, None),
             credentials,
             operation_id,
             concurrent_uploads: None,
@@ -1105,7 +1118,7 @@ impl ProtocolClient {
     /// `Credentials::None` (the default) attaches no header at all. Keeps
     /// the same OP-7 operation id minted in `new`.
     pub fn with_credentials(mut self, credentials: Credentials) -> Self {
-        self.client = build_control_plane_client(&credentials, &self.operation_id);
+        self.client = build_control_plane_client(&credentials, &self.operation_id, None);
         self.credentials = credentials;
         self
     }

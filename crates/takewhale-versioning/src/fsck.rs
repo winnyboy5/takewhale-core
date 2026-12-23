@@ -308,7 +308,8 @@ impl FsckOptions {
     }
 }
 
-/// Every 64-char hex run in `text`, parsed as an OID.
+/// Every object id a state file or reflog line names: each 64-char hex run
+/// and, in JSON, each 32-byte list (how the rebase state stores an `Oid`).
 ///
 /// Handles JSON, newline-delimited and bare-OID state files uniformly without
 /// knowing any of their schemas. That is deliberate: a state file whose format
@@ -317,7 +318,7 @@ impl FsckOptions {
 /// Shared by `fsck`'s dangling detection and the CLI's `gc`, which must agree
 /// on which objects are rooted — the two having drifted apart on exactly that
 /// question is what let `fsck --repair` delete staged work.
-pub fn scan_hex_oids(text: &str) -> Vec<Oid> {
+pub fn scan_state_oids(text: &str) -> Vec<Oid> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut start = 0usize;
@@ -342,7 +343,27 @@ pub fn scan_hex_oids(text: &str) -> Vec<Oid> {
     {
         out.push(oid);
     }
+    if let Ok(value) = serde_json::from_str(text) {
+        byte_list_oids(&value, &mut out);
+    }
     out
+}
+
+fn byte_list_oids(value: &serde_json::Value, out: &mut Vec<Oid>) {
+    match value {
+        serde_json::Value::Array(items) => {
+            let bytes: Option<Vec<u8>> = items
+                .iter()
+                .map(|i| u8::try_from(i.as_u64()?).ok())
+                .collect();
+            match bytes.and_then(|b| <[u8; 32]>::try_from(b).ok()) {
+                Some(bytes) => out.push(Oid::from_bytes(bytes)),
+                None => items.iter().for_each(|i| byte_list_oids(i, out)),
+            }
+        }
+        serde_json::Value::Object(map) => map.values().for_each(|v| byte_list_oids(v, out)),
+        _ => {}
+    }
 }
 
 /// Ids already handled during one graph walk. Trees are flat (full path
@@ -1631,7 +1652,7 @@ impl FsckChecker {
     /// Commit OIDs held by stashes, in-progress operation state and the
     /// reflog.
     ///
-    /// State files are scanned for 64-char hex runs rather than parsed:
+    /// State files are scanned for ids ([`scan_state_oids`]) rather than parsed:
     /// deliberately format-agnostic, so a state file whose schema changes
     /// cannot silently stop protecting the operation it describes. Mirrors
     /// the same choice in the CLI's `gc`.
@@ -1649,7 +1670,7 @@ impl FsckChecker {
             "ORIG_HEAD",
         ] {
             if let Ok(text) = std::fs::read_to_string(takewhale.join(name)) {
-                roots.extend(scan_hex_oids(&text));
+                roots.extend(scan_state_oids(&text));
             }
         }
 

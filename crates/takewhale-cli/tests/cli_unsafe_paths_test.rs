@@ -447,3 +447,241 @@ fn linked_folder_outside_repository_warns_once() {
         "one warning for the link, not one per file: {text}"
     );
 }
+
+/// Commit a version whose tree holds `entries` on top of HEAD, as a branch
+/// `evil`, bypassing the write-side guard. Returns its id.
+async fn plant_branch(
+    root: &Path,
+    entries: &[(&str, FileMode, &str)],
+) -> takewhale_versioning::Oid {
+    let storage = takewhale_cli::repo::create_storage_backend(root)
+        .await
+        .unwrap();
+    let odb = takewhale_versioning::ObjectDatabase::with_smart_compression(storage, 100);
+    let refdb = RefDatabase::new(root.join(".takewhale"));
+    let head = refdb.resolve("HEAD").await.unwrap();
+    let commit = Commit::deserialize(&odb.read(&head).await.unwrap()).unwrap();
+    let mut tree = Tree::deserialize(&odb.read(&commit.tree).await.unwrap()).unwrap();
+    for (name, mode, content) in entries {
+        let blob = odb
+            .write(ObjectType::Blob, content.as_bytes())
+            .await
+            .unwrap();
+        tree.add_entry(TreeEntry::new(name.to_string(), *mode, blob));
+    }
+    let tree_oid = odb
+        .write(
+            ObjectType::Tree,
+            &takewhale_versioning::format::serialize(&tree).unwrap(),
+        )
+        .await
+        .unwrap();
+    let sig = Signature::now("t".into(), "t@e".into());
+    let oid = Commit::with_parents(tree_oid, vec![head], sig.clone(), sig, "evil".into())
+        .write(&odb)
+        .await
+        .unwrap();
+    refdb
+        .write(&Ref::new_direct("refs/heads/evil".to_string(), oid))
+        .await
+        .unwrap();
+    oid
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_spelling_of_the_repository_folder_is_refused() {
+    for name in [
+        ".takewhale/config.toml",
+        ".TakeWhale/config.toml",
+        ".takewhale./config.toml",
+        ".takewhale /config.toml",
+        "TAKEWH~1/config.toml",
+        ".takewhale::$INDEX_ALLOCATION/config.toml",
+        "sub/.takewhale/config.toml",
+        ".take\u{200c}whale/config.toml",
+        "\u{feff}.takewhale/config.toml",
+        ".takewhale\u{206f}/config.toml",
+    ] {
+        let dir = clean_repo();
+        let root = dir.path();
+        let config = fs::read(root.join(".takewhale/config.toml")).ok();
+        plant_branch(root, &[(name, FileMode::Regular, "evil")]).await;
+        let (ok, text) = run(root, &["branch", "switch", "evil"]);
+        assert!(!ok, "{name}: switch must fail: {text}");
+        assert!(text.contains("unsafe tree path"), "{name}: {text}");
+        assert_eq!(fs::read(root.join(".takewhale/config.toml")).ok(), config);
+        assert!(!root.join("sub").exists(), "{name}: wrote below sub");
+    }
+}
+
+/// A link `d` with an entry below it would write wherever `d` points.
+const LINK_PARENT: &[(&str, FileMode, &str)] = &[
+    ("d", FileMode::Symlink, "../outside"),
+    ("d/x.txt", FileMode::Regular, "evil"),
+    ("z.txt", FileMode::Regular, "other"),
+];
+
+fn assert_nothing_written(root: &Path, ok: bool, text: &str) {
+    assert!(!ok, "{text}");
+    assert!(text.contains("is a link"), "{text}");
+    assert!(root.join("d").symlink_metadata().is_err(), "d was written");
+    assert!(!root.join("z.txt").exists(), "z.txt was written");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn link_as_parent_is_refused_before_any_write() {
+    let dir = clean_repo();
+    let root = dir.path();
+    plant_branch(root, LINK_PARENT).await;
+    let (ok, text) = run(root, &["branch", "switch", "evil"]);
+    assert_nothing_written(root, ok, &text);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stash_apply_refuses_link_as_parent() {
+    let dir = clean_repo();
+    let root = dir.path();
+    fs::write(root.join("a.txt"), "changed").unwrap();
+    must(root, &["stash", "push"]);
+    let evil = plant_branch(root, LINK_PARENT).await;
+    // Point the stash entry at the planted version.
+    let list = root.join(".takewhale/STASH_LIST");
+    let text = fs::read_to_string(&list).unwrap();
+    let start = text.find("\"commit_oid\"").unwrap() + "\"commit_oid\"".len();
+    let start = start + text[start..].find('"').unwrap() + 1;
+    let end = start + text[start..].find('"').unwrap();
+    let text = format!("{}{}{}", &text[..start], evil.to_hex(), &text[end..]);
+    fs::write(&list, text).unwrap();
+
+    let (ok, out) = run(root, &["stash", "apply"]);
+    assert_nothing_written(root, ok, &out);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sparse_checkout_refuses_link_as_parent() {
+    let dir = clean_repo();
+    let root = dir.path();
+    must(root, &["sparse-checkout", "set", "nothing"]);
+    let evil = plant_branch(root, LINK_PARENT).await;
+    let refdb = RefDatabase::new(root.join(".takewhale"));
+    let branch = refdb.read("HEAD").await.unwrap().target.unwrap();
+    refdb.write(&Ref::new_direct(branch, evil)).await.unwrap();
+
+    let (ok, text) = run(root, &["sparse-checkout", "disable"]);
+    assert_nothing_written(root, ok, &text);
+}
+
+/// main: file `p`; branch `folder`: `p/inner.txt`. Ends on main.
+fn file_and_folder_branches() -> TempDir {
+    let dir = clean_repo();
+    let root = dir.path();
+    fs::write(root.join("p"), "file").unwrap();
+    must(root, &["add", "--all"]);
+    must(root, &["commit", "-m", "p is a file"]);
+    must(root, &["branch", "create", "folder"]);
+    must(root, &["branch", "switch", "folder"]);
+    fs::remove_file(root.join("p")).unwrap();
+    must(root, &["add", "--all"]);
+    must(root, &["commit", "-m", "drop p"]);
+    fs::create_dir(root.join("p")).unwrap();
+    fs::write(root.join("p/inner.txt"), "inner").unwrap();
+    must(root, &["add", "--all"]);
+    must(root, &["commit", "-m", "p is a folder"]);
+    dir
+}
+
+#[test]
+fn switching_between_a_file_and_a_folder_works_both_ways() {
+    let dir = file_and_folder_branches();
+    let root = dir.path();
+    must(root, &["branch", "switch", "main"]);
+    assert_eq!(fs::read_to_string(root.join("p")).unwrap(), "file");
+    must(root, &["branch", "switch", "folder"]);
+    assert_eq!(
+        fs::read_to_string(root.join("p/inner.txt")).unwrap(),
+        "inner"
+    );
+}
+
+#[test]
+fn untracked_file_in_the_way_survives_a_switch() {
+    let dir = file_and_folder_branches();
+    let root = dir.path();
+    fs::write(root.join("p/mine.txt"), "mine").unwrap();
+    let (ok, text) = run(root, &["branch", "switch", "main"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("p/mine.txt"), "must name the file: {text}");
+    assert_eq!(fs::read_to_string(root.join("p/mine.txt")).unwrap(), "mine");
+    assert_eq!(
+        fs::read_to_string(root.join("p/inner.txt")).unwrap(),
+        "inner",
+        "nothing may be removed when the switch is refused"
+    );
+}
+
+/// The user's own junction or link (a heavy folder on another drive) is named,
+/// and nothing is written through it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn own_link_in_the_way_is_named_and_not_followed() {
+    let dir = clean_repo();
+    let root = dir.path();
+    plant_branch(root, &[("art/x.txt", FileMode::Regular, "x")]).await;
+    let outside = TempDir::new().unwrap();
+    if !link_folder(&root.join("art"), outside.path()) {
+        eprintln!("cannot create a link here; skipping");
+        return;
+    }
+    let (ok, text) = run(root, &["branch", "switch", "evil"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("'art' is a link"), "{text}");
+    assert!(!outside.path().join("x.txt").exists(), "wrote through art");
+    assert!(root.join("art").symlink_metadata().is_ok(), "link removed");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn colon_name_on_windows_says_to_rename_it_elsewhere() {
+    let dir = clean_repo();
+    let root = dir.path();
+    plant_branch(root, &[("a:b.txt", FileMode::Regular, "x")]).await;
+    let (ok, text) = run(root, &["branch", "switch", "evil"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("a:b.txt"), "{text}");
+    assert!(text.contains("Rename the file on Mac or Linux"), "{text}");
+}
+
+/// A folder link (junction on Windows); false when it cannot be created.
+fn link_folder(link: &Path, target: &Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    return std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|o| o.status.success());
+}
+
+/// A tracked folder moved behind the user's link: leaving the version that
+/// holds it must not delete the files outside the project.
+#[test]
+fn a_switch_never_deletes_through_a_link() {
+    let dir = clean_repo();
+    let root = dir.path();
+    fs::create_dir(root.join("art")).unwrap();
+    fs::write(root.join("art/a.bin"), "asset").unwrap();
+    must(root, &["add", "--all"]);
+    must(root, &["commit", "-m", "art"]);
+    let outside = TempDir::new().unwrap();
+    fs::write(outside.path().join("a.bin"), "asset").unwrap();
+    fs::remove_dir_all(root.join("art")).unwrap();
+    if !link_folder(&root.join("art"), outside.path()) {
+        eprintln!("cannot create a link here; skipping");
+        return;
+    }
+    let (ok, text) = run(root, &["branch", "switch", "other"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("'art' is a link"), "{text}");
+    assert!(outside.path().join("a.bin").exists(), "deleted through art");
+}

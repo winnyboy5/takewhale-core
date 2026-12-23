@@ -26,6 +26,7 @@ takewhale download [OPTIONS] <REMOTE_PATH>
 |---|---|---|
 | `--ref <REF>` | Branch, tag or version id to take the file from. | the server's `main`, else `master`, else its first branch |
 | `-o`, `--output <PATH>` | Where to write the file. | the file's name, in the current folder |
+| `--force` | Replace the output file if it already exists. | off |
 | `-q`, `--quiet` | Print less. | off |
 | `-v`, `--verbose` | Print more. | off |
 
@@ -76,6 +77,12 @@ Inside a repository, from `origin`:
 takewhale download assets/logo.png
 ```
 
+## Existing files
+
+`download` does not replace a file that is already there. Add `--force` to replace it, or `-o` to write somewhere else.
+
+The bytes go to a temporary file beside the target first. If the download fails, the old file stays as it was.
+
 ## Logins and safety
 
 Inside a repository with a repository path, `download` uses your login like `fetch` does: `TAKEWHALE_TOKEN` or `TAKEWHALE_API_KEY`, then the remote's config, then the OS keychain.
@@ -89,6 +96,7 @@ A path that holds `..` or a backslash is refused before anything is sent.
 | Message | What to do |
 |---|---|
 | `Remote 'origin' not found in configuration` | Add `origin`, or use a full URL. |
+| `'<file>' already exists` | Add `--force` to replace it, or `-o` to write elsewhere. |
 | `Empty remote file path` | Give the file's path. |
 | `Remote file path must not contain '..'` | Give the plain path inside the repository. |
 | `Remote file path must not contain backslashes` | Use `/` between folders. |

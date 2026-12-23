@@ -25,6 +25,7 @@ takewhale add [OPTIONS] [PATHS]...
 | `--ignore-removal` | Stage new and changed files, but not deletions. | off |
 | `--dry-run` | Show what would be staged. Changes nothing. | off |
 | `-f`, `--force` | Add a file even if `.takewhaleignore` lists it. | off |
+| `--keep-markers` | Add a conflicted file that still holds conflict markers. | off |
 | `--no-chunking` | Store large files whole instead of in chunks. | chunking on |
 | `--no-delta` | Do not store files as differences. | delta on |
 | `--no-parallel` | Process one file at a time. | parallel |

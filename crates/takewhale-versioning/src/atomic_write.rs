@@ -85,32 +85,38 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     }
 
     if let Err(first) = std::fs::rename(&tmp, path) {
-        // Windows can transiently refuse a rename when the destination is
-        // held open by an AV scanner or a concurrent reader. One
-        // remove-and-retry, then give up cleanly.
-        let _ = std::fs::remove_file(path);
-        if let Err(retry) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            // Keep the OS error as the source (not just its text), so the CLI
-            // can say "in use" or "denied" in plain words (R-12).
-            // The retry's OS text follows in the chain (it is the source).
-            let msg = format!(
-                "failed to rename {} -> {} (first attempt: {first}; retried)",
-                tmp.display(),
-                path.display()
-            );
-            return Err(io::Error::new(
-                retry.kind(),
-                RenameFailed { msg, source: retry },
-            ));
+        // Windows can refuse a rename for a short time while a virus scanner or
+        // a reader holds one of the two files. Wait and try again. The target
+        // is never removed first: if every try fails, the old file stays.
+        let mut retry = None;
+        for pause_ms in [10, 50, 100, 200, 400] {
+            std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(e) => retry = Some(e),
+            }
         }
+        let _ = std::fs::remove_file(&tmp);
+        // Keep the OS error as the source (not just its text), so the CLI
+        // can say "in use" or "denied" in plain words (R-12).
+        // The last try's OS text follows in the chain (it is the source).
+        let msg = format!(
+            "failed to rename {} -> {} (first attempt: {first}; retried)",
+            tmp.display(),
+            path.display()
+        );
+        let retry = retry.unwrap_or(first);
+        return Err(io::Error::new(
+            retry.kind(),
+            RenameFailed { msg, source: retry },
+        ));
     }
 
     Ok(())
 }
 
-/// Both rename attempts failed: the message names both, the source is the
-/// retry's OS error (code and kind intact).
+/// Every rename attempt failed: the message names the first, the source is the
+/// last one's OS error (code and kind intact).
 #[derive(Debug)]
 struct RenameFailed {
     msg: String,
@@ -242,5 +248,53 @@ mod tests {
             "file is a torn mix of concurrent writes (len {})",
             final_bytes.len()
         );
+    }
+
+    /// D11: a scanner that holds the target for a moment only delays the write.
+    #[cfg(windows)]
+    #[test]
+    fn a_briefly_held_target_is_replaced_once_it_is_free() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let target = dir.path().join("index");
+        std::fs::write(&target, b"old").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&target)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+
+        write_atomic(&target, b"new").unwrap();
+
+        release.join().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    }
+
+    /// Guard: a target that stays held keeps its old content, and no temp file
+    /// is left behind.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_target_keeps_the_old_file_and_no_temp() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let target = dir.path().join("index");
+        std::fs::write(&target, b"old").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&target)
+            .unwrap();
+
+        assert!(write_atomic(&target, b"new").is_err());
+
+        drop(held);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

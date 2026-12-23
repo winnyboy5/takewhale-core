@@ -1942,8 +1942,14 @@ impl ObjectDatabase {
         let producer_similarity_detector = self.similarity_detector.clone();
         let producer_delta_enabled = self.delta_enabled;
         let producer_base_chunk_cache = self.base_chunk_cache.clone();
+        // Chunks arrive here in file order, so this is the hash of the bytes
+        // that are actually stored; the file may have changed since `file_oid`.
+        let mut stored_hasher = crate::hash::Hasher::new();
+        let mut stored_len = 0u64;
         while let Some(chunk) = blocking_rx.recv().await {
             let seq_id = seq_counter.fetch_add(1, Ordering::SeqCst) as usize;
+            stored_hasher.update(&chunk.data);
+            stored_len += chunk.data.len() as u64;
 
             // Producer-side similarity: replicate the delta-eligibility predicate,
             // then query the detector for the best base.
@@ -2042,6 +2048,13 @@ impl ObjectDatabase {
         // Sort by sequence ID to restore original chunk order
         all_refs.sort_by_key(|(seq_id, _)| *seq_id);
         let chunk_refs_final: Vec<ChunkRef> = all_refs.into_iter().map(|(_, r)| r).collect();
+
+        if stored_len != file_size || Oid::from_bytes(stored_hasher.finalize()) != file_oid {
+            anyhow::bail!(
+                "{}: the file changed while it was being added, try again",
+                path.display()
+            );
+        }
 
         // Create and store manifest
         let manifest = ChunkManifest {
@@ -4974,6 +4987,24 @@ mod add_memory_tests {
         )
         .await;
         assert!(got.expect("must not wait forever").is_ok());
+    }
+
+    /// The id was taken from other bytes than the ones now on disk: the file
+    /// changed during `add`. No manifest may be saved under that id.
+    #[tokio::test]
+    async fn file_changed_since_it_was_hashed_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.bin");
+        std::fs::write(&path, vec![7u8; 6 * 1024 * 1024]).unwrap();
+        let odb = ObjectDatabase::new(StdArc::new(MockBackend::new()), 100);
+        let stale = Oid::hash(b"what the file held when it was hashed");
+
+        let err = odb
+            .write_chunked_from_file(&path, "r.bin", None, Some(stale))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("changed while it was being added"));
+        assert!(!odb.exists(&stale).await.unwrap());
     }
 
     /// Wiring: the real pipeline takes budget for every chunk and never holds
