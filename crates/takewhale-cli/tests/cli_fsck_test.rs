@@ -219,6 +219,17 @@ fn fsck_fails_when_a_chunk_of_a_chunked_file_is_missing() {
 /// into the store, and a restored object must be sealed like its neighbours.
 #[test]
 fn fsck_repair_on_keyed_repo_never_writes_plaintext() {
+    keyed_repair_restores(64 * 1024, false);
+}
+
+/// Same for one piece of a large file: its broken seal must count as damage
+/// that the working file can restore, not as an unreadable piece.
+#[test]
+fn fsck_repair_on_keyed_repo_restores_a_damaged_chunk() {
+    keyed_repair_restores(6 * 1024 * 1024, true);
+}
+
+fn keyed_repair_restores(size: usize, damage_a_chunk: bool) {
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -234,18 +245,27 @@ fn fsck_repair_on_keyed_repo_never_writes_plaintext() {
 
     go(&["init", "-q"]).success();
     go(&["key", "init"]).success();
-    let data = random_bytes(64 * 1024);
+    let data = random_bytes(size);
     std::fs::write(repo.join("photo.bin"), &data).unwrap();
     let before = object_files(&repo);
     go(&["add", "photo.bin"]).success();
     let added: Vec<PathBuf> = object_files(&repo).difference(&before).cloned().collect();
     go(&["commit", "-m", "c"]).success();
-    assert_eq!(added.len(), 1);
+    let target = if damage_a_chunk {
+        added
+            .iter()
+            .find(|p| p.components().any(|c| c.as_os_str() == "chunks"))
+            .expect("fixture: file was not chunked")
+            .clone()
+    } else {
+        assert_eq!(added.len(), 1);
+        added[0].clone()
+    };
     assert!(
-        std::fs::read(&added[0]).unwrap().starts_with(b"MGEN"),
+        std::fs::read(&target).unwrap().starts_with(b"MGEN"),
         "fixture: sealed"
     );
-    flip_byte(&added[0]);
+    flip_byte(&target);
 
     let out = keyed()
         .args(["fsck", "--repair"])

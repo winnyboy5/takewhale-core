@@ -45,6 +45,14 @@ pub enum CompressionError {
     #[error("decompressed output is over the {0}-byte limit")]
     OutputTooLarge(usize),
 
+    /// A sealed (MGEN) object did not open with the configured key: a byte
+    /// was changed or the envelope was cut short. The key itself was checked
+    /// against the repository before use, so this is damage, not a wrong key,
+    /// and readers may treat it like a failed hash check. A missing key is
+    /// not this: it stays [`CompressionError::DecompressionFailed`].
+    #[error("sealed object does not open: {0}")]
+    SealBroken(String),
+
     /// Generic error for opaque error types
     #[error(transparent)]
     Other(#[from] anyhow::Error),

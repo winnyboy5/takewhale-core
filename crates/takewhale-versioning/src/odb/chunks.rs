@@ -3030,12 +3030,23 @@ impl ObjectDatabase {
             // Use smart compressor for auto-detection of compression type. It
             // returns bytes that are no codec stream as they are, so it fails
             // only when a sealed object cannot be opened, or its task fails.
-            // Neither says anything about the content, so neither may reach the
-            // integrity check: `push --repair` deletes on that check's failure.
+            // A missing key or a failed task says nothing about the content.
+            // A seal the repository's own key cannot open does: those bytes
+            // are damaged. Neither wording matches the server's wrong-hash
+            // test, so `push --repair` never deletes on either.
             let storage_size = storage_data.len();
             let decompressed = decompress_typed_blocking(smart_comp.clone(), storage_data)
                 .await
-                .map_err(|e| anyhow::anyhow!("object {oid} could not be decoded: {e}"))?;
+                .map_err(|e| match e {
+                    // The repository's own key did not open these bytes: they
+                    // are damaged, so `fsck --repair` may restore them. The
+                    // wording stays off the server's "expected <oid>," test,
+                    // so `push --repair` still deletes only on a wrong hash.
+                    takewhale_compression::CompressionError::SealBroken(_) => {
+                        anyhow::anyhow!("object {oid} failed integrity check: {e}")
+                    }
+                    _ => anyhow::anyhow!("object {oid} could not be decoded: {e}"),
+                })?;
             debug!(
                 oid = %oid,
                 storage_size,
@@ -3504,7 +3515,18 @@ impl ObjectDatabase {
                 if let Some(smart_comp) = &self.smart_compressor {
                     decompress_typed_blocking(smart_comp.clone(), compressed_base)
                         .await
-                        .map_err(|e| anyhow::anyhow!("Failed to decompress base chunk: {}", e))?
+                        .map_err(|e| match e {
+                            // Damaged bytes: worded as an integrity failure so
+                            // fsck can restore the chunk.
+                            takewhale_compression::CompressionError::SealBroken(_) => {
+                                anyhow::anyhow!(
+                                    "base chunk {} failed integrity check: {}",
+                                    base_id,
+                                    e
+                                )
+                            }
+                            _ => anyhow::anyhow!("Failed to decompress base chunk: {}", e),
+                        })?
                 } else {
                     let algo = CompressionAlgorithm::detect(&compressed_base);
                     match algo {
@@ -5949,6 +5971,30 @@ mod sealed_read_tests {
             .unwrap();
         storage.put(&oid.to_hex(), &sealed).await.unwrap();
         let err = odb.read(&oid).await.unwrap_err().to_string();
-        assert!(!err.contains("integrity check failed"), "{err}");
+        assert!(!err.contains("integrity check"), "{err}");
+    }
+
+    /// With the key, a changed byte is damage that `fsck --repair` restores,
+    /// but never the wrong-hash text the server deletes on.
+    #[tokio::test]
+    async fn a_damaged_sealed_object_with_its_key_is_an_integrity_failure() {
+        let storage = Arc::new(MockBackend::new());
+        let key = EncryptionKey::from_bytes(vec![7; 32]).unwrap();
+        let oid = Oid::hash(b"content");
+        let mut sealed = SmartCompressor::new()
+            .with_key(key.clone())
+            .seal_bytes(b"content".to_vec())
+            .unwrap();
+        let last = sealed.len() - 1;
+        sealed[last] ^= 1;
+        storage.put(&oid.to_hex(), &sealed).await.unwrap();
+        let odb =
+            ObjectDatabase::with_smart_compression(storage.clone(), 10).with_at_rest_key(Some(key));
+        let err = odb.read(&oid).await.unwrap_err().to_string();
+        assert!(err.contains("failed integrity check"), "{err}");
+        assert!(
+            !err.starts_with(&format!("Object integrity check failed: expected {oid},")),
+            "{err}"
+        );
     }
 }
