@@ -107,6 +107,20 @@ impl CompressionError {
     }
 }
 
+impl CompressionError {
+    /// Why an envelope did not open. A failed tag or a cut-short envelope
+    /// means the bytes or the key are wrong; anything else is a failed
+    /// decompression.
+    pub(crate) fn from_open(context: &str, e: &EncryptionError) -> Self {
+        match e {
+            EncryptionError::DecryptionFailed(_) | EncryptionError::InvalidCiphertext(_) => {
+                Self::SealBroken(format!("{context}: {e}"))
+            }
+            _ => Self::decompression_failed(format!("{context}: {e}")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,19 +156,5 @@ mod tests {
         let io_err = std::io::Error::other("read failed");
         let comp_err = CompressionError::from(io_err);
         assert!(comp_err.is_io());
-    }
-}
-
-impl CompressionError {
-    /// Why an envelope did not open. A failed tag or a cut-short envelope
-    /// means the bytes or the key are wrong; anything else is a failed
-    /// decompression.
-    pub(crate) fn from_open(context: &str, e: EncryptionError) -> Self {
-        match e {
-            EncryptionError::DecryptionFailed(_) | EncryptionError::InvalidCiphertext(_) => {
-                Self::SealBroken(format!("{context}: {e}"))
-            }
-            _ => Self::decompression_failed(format!("{context}: {e}")),
-        }
     }
 }

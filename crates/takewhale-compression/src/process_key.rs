@@ -167,5 +167,5 @@ pub fn open_at_rest(data: &[u8]) -> CompressionResult<Cow<'_, [u8]>> {
     };
     takewhale_security::envelope::open(key, data)
         .map(Cow::Owned)
-        .map_err(|e| CompressionError::from_open("open at rest", e))
+        .map_err(|e| CompressionError::from_open("open at rest", &e))
 }
