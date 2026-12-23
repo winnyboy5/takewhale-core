@@ -570,11 +570,12 @@ describe('late answers of another project', () => {
 describe('a stopped undo', () => {
   // As the engine reports it. `art/bin.psd` clashed and was edited since the stop; `art/notes.txt`
   // clashed and holds markers (so it is in `staged` too); `art/done.psd` was decided and ticked;
-  // `art/clean.txt` and `other.psd` have nothing to do with the clash; `new.psd` is new.
+  // `art/clean.txt` and `other.psd` have nothing to do with the clash; `art/added.psd` is new and
+  // ticked, so Skip and Abandon delete it too; `new.psd` is new and not ticked, so it stays.
   const stopped = () =>
     (useRepoStore().status = {
       branch: { name: 'main' }, operation: { kind: 'revert', theirs: 'c1' }, unresolved: ['art/bin.psd', 'art/notes.txt'],
-      staged: [{ path: 'art/notes.txt', kind: 'modified' }, { path: 'art/done.psd', kind: 'modified' }],
+      staged: [{ path: 'art/notes.txt', kind: 'modified' }, { path: 'art/done.psd', kind: 'modified' }, { path: 'art/added.psd', kind: 'added' }],
       modified: ['art/bin.psd', 'art/clean.txt', 'other.psd'], deleted: [], untracked: ['new.psd'],
     } as never)
   const diff = (path: string, file: Record<string, unknown> | null) => ({ mode: 'working', from: 'c0', to: null, files: file ? [{ path, status: 'modified', binary: false, ...file }] : [] })
@@ -669,8 +670,8 @@ describe('a stopped undo', () => {
   })
 
   it.each([
-    ['Skip this version', 'skip', '3 files (art/bin.psd, art/notes.txt, art/done.psd)'],
-    ['Abandon undo', 'abort', '5 files (art/bin.psd, art/notes.txt, art/done.psd, art/clean.txt, other.psd)'],
+    ['Skip this version', 'skip', '4 files (art/bin.psd, art/notes.txt, art/done.psd, art/added.psd)'],
+    ['Abandon undo', 'abort', '6 files (art/bin.psd, art/notes.txt, art/done.psd, art/added.psd, art/clean.txt, other.psd)'],
   ])('%s asks first, naming what is lost', async (name, action, lost) => {
     api.revertControl = vi.fn().mockResolvedValue({ status: 'completed', conflicts: [] })
     stopped()
@@ -680,7 +681,7 @@ describe('a stopped undo', () => {
     await flushPromises()
     expect(api.revertControl).not.toHaveBeenCalled()
     const dialog = document.querySelector('[role="alertdialog"]')!
-    expect(dialog.textContent).toContain(`: ${lost}. New files are kept.`)
+    expect(dialog.textContent).toContain(`: ${lost}. Files you never included are kept.`)
     ;[...dialog.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!.click()
     await flushPromises()
     expect(api.revertControl).toHaveBeenCalledWith('/repos/a', action)

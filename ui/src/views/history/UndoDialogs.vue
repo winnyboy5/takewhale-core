@@ -65,18 +65,19 @@ function askEnd(action: 'skip' | 'abort') {
   endingOpen.value = true
 }
 watch(() => repo.path, () => (endingOpen.value = false))
-// What the engine throws away, named from the status. A new file is not a saved one: it stays.
+// What the engine throws away, named from the status. Skip and Abandon both put the index back,
+// so a ticked new file goes too; only files never included stay.
 const endText = computed(() => {
   const skip = ending.value === 'skip'
   const st = repo.status
   const unresolved = st?.unresolved ?? []
-  const ticked = (st?.staged ?? []).filter((f) => f.kind !== 'added').map((f) => f.path)
+  const ticked = (st?.staged ?? []).map((f) => f.path)
   const lost = [...new Set([...unresolved, ...ticked, ...(skip ? [] : [...(st?.modified ?? []), ...(st?.deleted ?? [])])])]
   const what = skip
     ? 'This version is left as it is and the undo goes on with the rest. Your changes to the files of this version are lost, whether you ticked them or not'
-    : 'The undo is cancelled. All changes to saved files since it started are lost, also to files that did not clash, and also to files you already repaired and ticked'
+    : 'The undo is cancelled. All changes since it started are lost, new files from the undo included, also to files that did not clash, and also to files you already repaired and ticked'
   const files = lost.length ? `: ${lost.length} ${lost.length === 1 ? 'file' : 'files'} (${names(lost)})` : ''
-  return `${what}${files}. New files are kept.`
+  return `${what}${files}. Files you never included are kept.`
 })
 const understood = ref<boolean | 'indeterminate'>(false)
 watch(hardOpen, (o) => o && (understood.value = false))

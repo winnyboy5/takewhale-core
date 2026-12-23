@@ -140,3 +140,21 @@
 - E: guard_sparse_hidden_files_are_not_deletions, guard_untracked_file_outside_the_given_paths_stays, guard_failed_pop_keeps_the_stash_entry
 - A round 3: good_objects_under_another_key_are_never_evicted, a_server_without_a_master_refuses_a_repository_with_a_key, files_that_are_not_refs_are_left_out_of_the_list
 - For the C reviewer: `reset .` no longer clears clash markers (before: index.clear() did, so --continue went through); `reset HEAD -- ART` finds nothing on Windows although `add ART` works.
+
+## Cloud session, 2026-12-23 (A round 7, reviewer a-review-cloud1, new)
+- A-CL1 (blocking): `push --repair --dry-run` deletes on the server and uploads (cli push.rs:786 calls repair_remote without dry_run; protocol push.rs:2655, :2687 pass delete=true). Owned by D (G1, "repair (:752)"); D gets a test that the damaged server copy survives a dry run.
+- A-CL2 (minor): one unreadable local item still aborts the whole repair at protocol client push.rs:2629, :2637, :2675; should count as unrepairable. Listed.
+- A-CL3 (minor): codec fallback compressor.rs:563-579 turns a decode failure into raw bytes; safe today (window 27 = decoder default). Listed for S1/S2 follow-up.
+- A-CL4 (minor, old): a passing storage error counts as "not sealed" (repo.rs:203, chunks.rs:192). Listed.
+- A-CL5 (minor): an ordinary upload of an object held only as a sealed delta on a keyless server writes a loose unsealed copy (repo.rs:338). Listed.
+- A-CL6 (minor): reported_bad entries for objects kept sealed are never removed (repo.rs:340); bounded. Listed.
+- A-CL7 (test gaps): exists guard transfer.rs:1455, cleanup on project delete repos_admin.rs:341, removal after write repo.rs:354. Listed.
+- Ledger tick-off by the same reviewer: A-V1, A-V2, A-S2, A-S4 fixed; A-U1 partly (A-CL1); A-S6 open (needs the PC's S3 store).
+
+## Cloud session, F round 8 (reviewer f-review-cloud1, new; correction check f-review-cloud2, new)
+- F-CL1 (blocking, fixed): UndoDialogs.vue endText promised "New files are kept" before Skip and Abandon, but both delete staged new files (worktree_guard.rs:478-507, revert.rs:746-755). Now names staged added files and says "Files you never included are kept"; fixture in late_and_stale.test.ts has a staged added file. Red 2/75 before, green 1288/1288 after. Approved by f-review-cloud2.
+- F-CL2 (open, follow-up): SequencerPanel.vue:114 Skip of a stopped rebase or cherry-pick runs drop_skipped_step with no confirmation and no list of what is lost.
+- F-CL3 (minor, listed): Abandon of a multi-version revert also deletes files added by finished steps; the dialog can't list them; text now says "new files from the undo included".
+- F-CL4 (minor, listed): changes.ts ~273 a part-way failed Include doesn't say earlier batches were included; changes.ts:236 Include by name during a conflict drops ignored files with Force; changes.ts:242 mayBeMarked shows no progress; errors_sync_status.spec.ts:161-172 pill check only at 1024 (F-B1 was at 1280).
+- Ledger tick-off by f-review-cloud1: F-B1 fixed in CSS (browser run open), F-B2 needs browser run, F-R1 app side fixed (engine side in C), F-R2..R5, F-T1, F-W1, F-W3, F-W4 fixed; F-W2 = F-CL1 fixed; F-U1 engine part in B.
+- Not run here: Playwright mocked run, pictures at 1024. They stay for the PC.
