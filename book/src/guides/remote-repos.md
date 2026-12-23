@@ -21,6 +21,8 @@ flowchart LR
 - The server keeps the data on its disk or in a cloud bucket.
 - With some cloud buckets, the server hands out short-lived links. Your computer then sends large files straight to the bucket.
 
+**Server storage is not freed in this version.** Do not run `takewhale gc` in a server folder: the server does not wait for it, so it can delete data that a push in progress is about to use. `gc` on your own computer is safe to run.
+
 ## Get a copy of a repository
 
 Clone copies a repository from a server to a new folder.

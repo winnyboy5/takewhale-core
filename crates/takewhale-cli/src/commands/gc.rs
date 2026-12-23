@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (C) 2025-2026 Aswin Krishnamoorthy
 
+use crate::commands::rebase_state::RebaseState;
 use crate::progress::ProgressTracker;
 use crate::repo::create_storage_backend;
 use anyhow::Result;
@@ -13,10 +14,13 @@ use std::sync::Arc;
 use std::time::Instant;
 use takewhale_storage::StorageBackend;
 use takewhale_versioning::{
-    BranchManager, Commit, FileMode, Index, ObjectType, Oid, RefDatabase, RefType, Reflog, Tag,
-    Tree,
+    BranchManager, Commit, FileMode, Index, ObjectType, Oid, RefDatabase, RefType, Reflog,
+    ReflogEntry, Tag, Tree, scan_state_oids,
 };
 use tracing::{debug, info, warn};
+
+/// A state file and the test that its text is well formed.
+type StateCheck<'a> = (&'a str, &'a dyn Fn(&str) -> bool);
 
 // In machine mode stdout carries only the envelope, so every human `println!`
 // in this module (including auto-gc triggered from other commands) goes quiet.
@@ -443,13 +447,53 @@ impl GcStats {
     }
 }
 
+/// gc deletes only what it has proven unused, so a file it cannot read stops it.
+fn damaged(file: &str, why: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!(
+        "cannot read {file}: {why}; aborting gc without deleting anything. \
+         Repair it or restore it from a copy, then run gc again. Deleting it also \
+         works, but the next gc then removes what only it kept."
+    )
+}
+
+/// An object that reads but is not what its place says: nothing below it is known.
+fn unparsed(oid: &Oid, what: &str, why: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!(
+        "cannot read object {oid} as {what}: {why}; aborting gc without deleting anything. \
+         Run `takewhale fsck --full`."
+    )
+}
+
+/// The text of a state file; `None` only when the file is absent.
+fn read_state(path: &Path, shown: &str) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(damaged(shown, e)),
+    }
+}
+
+/// An absent folder is fine; one that cannot be looked at is not.
+fn ensure_listable(dir: &Path, shown: &str) -> Result<()> {
+    match std::fs::metadata(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(damaged(shown, e)),
+        _ => Ok(()),
+    }
+}
+
 /// Garbage collector for unreferenced objects
 struct GarbageCollector {
     storage: Arc<dyn StorageBackend>,
     odb: takewhale_versioning::ObjectDatabase,
     refdb: RefDatabase,
+    /// The repository's `.takewhale` folder
+    root: std::path::PathBuf,
     branch_mgr: BranchManager,
     reflog: Reflog,
+    /// `Some` while walking from the refs: a version or tree missing there
+    /// stops gc, unless it is one of these (branches a clone did not download).
+    /// `None` for the other roots, which may name versions already collected.
+    may_be_absent: std::sync::Mutex<Option<HashSet<Oid>>>,
     /// Every key in storage, listed once for the duration of one [`Self::scan`]
     /// (the scan runs inside every 100th commit via auto-gc, and listing the
     /// store seven times made it cost O(repo) times seven). `None` outside a
@@ -507,8 +551,10 @@ impl GarbageCollector {
             storage: storage.clone(),
             odb,
             refdb: RefDatabase::new(root_path),
+            root: root_path.to_path_buf(),
             branch_mgr: BranchManager::new(root_path),
             reflog: Reflog::new(root_path),
+            may_be_absent: Default::default(),
             snapshot: std::sync::Mutex::new(None),
         }
     }
@@ -558,74 +604,112 @@ impl GarbageCollector {
         Ok(tips)
     }
 
+    /// The names under `refs/<namespace>`. A folder that cannot be listed stops
+    /// gc; only an absent one holds nothing.
+    async fn ref_names(&self, namespace: &str) -> Result<Vec<String>> {
+        let shown = format!(".takewhale/refs/{namespace}");
+        ensure_listable(&self.root.join("refs").join(namespace), &shown)?;
+        self.refdb
+            .list(namespace)
+            .await
+            .map_err(|e| damaged(&shown, e))
+    }
+
+    /// The object `name` points at, following symbolic refs. `None` only when a
+    /// ref on the way is absent (an unborn branch, a dangling remote HEAD).
+    async fn ref_root(&self, name: &str) -> Result<Option<Oid>> {
+        let mut current = name.to_string();
+        for _ in 0..10 {
+            let read = self.refdb.read_if_exists(&current).await;
+            let Some(r) = read.map_err(|e| damaged(&format!(".takewhale/{current}"), e))? else {
+                return Ok(None);
+            };
+            match (r.oid, r.target) {
+                (Some(oid), _) => return Ok(Some(oid)),
+                (None, Some(target)) => current = target,
+                (None, None) => break,
+            }
+        }
+        Err(damaged(
+            &format!(".takewhale/{name}"),
+            "it leads to no version",
+        ))
+    }
+
+    /// [`Self::ref_root`] for every ref in `namespace`.
+    async fn ref_roots(&self, namespace: &str) -> Result<Vec<Oid>> {
+        let mut oids = Vec::new();
+        for name in self.ref_names(namespace).await? {
+            match self.ref_root(&name).await {
+                Ok(oid) => oids.extend(oid),
+                // A temporary file left by a ref write that crashed is not a ref.
+                Err(_) if name.ends_with(".mgtmp") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(oids)
+    }
+
     /// Build reachability graph from all branch refs AND current index
     async fn build_reachability_set(&self, repo_root: &Path) -> Result<HashSet<Oid>> {
         info!("Building reachability graph from refs");
         let mut reachable = HashSet::new();
+        let lazy = takewhale_versioning::lazy_refs::load(repo_root);
+        *self.may_be_absent.lock().unwrap() = Some(lazy.into_values().collect());
 
-        // Get all branches
-        let branches = self.branch_mgr.list().await?;
-        debug!("Found {} branches to traverse", branches.len());
-
-        // Get HEAD ref
-        if let Ok(head) = self.refdb.read("HEAD").await {
-            if let Some(oid) = head.oid {
-                self.traverse_commit_chain(&oid, &mut reachable).await?;
-            } else if head.ref_type == RefType::Symbolic {
-                // HEAD is symbolic, resolve it
-                if let Ok(oid) = self.refdb.resolve("HEAD").await {
-                    self.traverse_commit_chain(&oid, &mut reachable).await?;
-                }
-            }
+        // HEAD (detached, or through the branch it names)
+        if let Some(oid) = self.ref_root("HEAD").await? {
+            self.traverse_commit_chain(&oid, &mut reachable).await?;
         }
 
         // Traverse from all branch refs
-        for branch in branches {
-            self.traverse_commit_chain(&branch.oid, &mut reachable)
-                .await?;
+        let branches = self.ref_roots("heads").await?;
+        debug!("Found {} branches to traverse", branches.len());
+        for oid in branches {
+            self.traverse_commit_chain(&oid, &mut reachable).await?;
         }
 
         // Get all tags
-        let tags = self.branch_mgr.list_tags().await?;
+        let tags = self.ref_roots("tags").await?;
         debug!("Found {} tags to traverse", tags.len());
 
-        for tag_name in tags {
-            if let Ok(tag_ref) = self.refdb.read(&format!("refs/tags/{}", tag_name)).await
-                && let Some(oid) = tag_ref.oid
-            {
-                // `oid` is either a lightweight tag (points straight at a
-                // commit) or an annotated tag (points at a Tag object).
-                // Protect the ref target itself either way, then walk
-                // THROUGH a Tag object to its target — otherwise a
-                // commit reachable only via an annotated tag would be
-                // collected as garbage.
-                reachable.insert(oid);
-                let tag_obj = match self.odb.read(&oid).await {
-                    Ok(data) => Tag::deserialize(&data).ok(),
-                    Err(_) => None,
+        for mut oid in tags {
+            // A lightweight tag names the commit itself; an annotated tag names
+            // a Tag object, which is walked THROUGH to its target. The id must
+            // not be marked before the walk, or the walk takes it as done.
+            let mut kind = ObjectType::Commit;
+            loop {
+                let data = self.read_for_walk(&oid).await?;
+                let Some(tag) = data.and_then(|data| Tag::deserialize(&data).ok()) else {
+                    break;
                 };
-                match tag_obj {
-                    Some(tag) => match tag.target_type {
-                        ObjectType::Commit => {
-                            self.traverse_commit_chain(&tag.target, &mut reachable)
-                                .await?;
-                        }
-                        ObjectType::Tree => {
-                            self.traverse_tree(&tag.target, &mut reachable).await?;
-                        }
-                        ObjectType::Blob | ObjectType::Tag => {
-                            // Leaf or tag-of-a-tag target: existence is
-                            // all gc protects for non-commit targets.
-                            reachable.insert(tag.target);
-                        }
-                    },
-                    None => {
-                        // Lightweight tag: oid IS the commit directly.
-                        self.traverse_commit_chain(&oid, &mut reachable).await?;
-                    }
+                reachable.insert(oid);
+                (oid, kind) = (tag.target, tag.target_type);
+                if kind != ObjectType::Tag {
+                    break;
                 }
             }
+            match kind {
+                ObjectType::Tree => self.traverse_tree(&oid, &mut reachable).await?,
+                ObjectType::Blob => {
+                    reachable.insert(oid);
+                }
+                _ => self.traverse_commit_chain(&oid, &mut reachable).await?,
+            }
         }
+
+        // Remote-tracking branches (VC-1): a commit fetched but not merged into
+        // any local branch has no other root.
+        let remotes = self.ref_roots("remotes").await?;
+        for oid in &remotes {
+            self.traverse_commit_chain(oid, &mut reachable).await?;
+        }
+        if !remotes.is_empty() {
+            debug!("Protected {} remote-tracking ref(s) from gc", remotes.len());
+        }
+
+        // The roots below may name versions an earlier gc already collected.
+        *self.may_be_absent.lock().unwrap() = None;
 
         // Protect reflog-referenced commits from gc, so `reflog`-based
         // recovery of a branch reset/rebase/etc. keeps working. Only
@@ -637,22 +721,30 @@ impl GarbageCollector {
                 .then(|| chrono::Utc::now() - chrono::Duration::days(horizon_days));
             let zero_oid = Oid::from_bytes([0u8; 32]);
 
-            let reflog_refs = self.reflog.list_refs().await.unwrap_or_default();
+            ensure_listable(&self.root.join("logs"), ".takewhale/logs")?;
+            ensure_listable(&self.root.join("logs/refs"), ".takewhale/logs/refs")?;
+            let reflog_refs = self
+                .reflog
+                .list_refs()
+                .await
+                .map_err(|e| damaged(".takewhale/logs", e))?;
             let mut reflog_roots = 0usize;
             for ref_name in reflog_refs {
-                let entries = match self.reflog.read(&ref_name, None).await {
-                    Ok(entries) => entries,
-                    Err(_) => continue,
-                };
-                for entry in entries {
-                    // Entries with no parseable timestamp already never
-                    // reach here (Reflog::read drops unparseable lines) —
-                    // treat any entry we do get as in-horizon by default.
-                    let in_horizon = cutoff.is_none_or(|c| entry.committer.timestamp >= c);
-                    if !in_horizon {
-                        continue;
-                    }
-                    for oid in [entry.old_oid, entry.new_oid] {
+                let shown = format!(".takewhale/logs/{ref_name}");
+                let text = read_state(&self.root.join("logs").join(&ref_name), &shown)?;
+                for line in text.unwrap_or_default().lines() {
+                    let (named, scanned) = match ReflogEntry::from_line(line) {
+                        Ok(entry) => {
+                            if cutoff.is_some_and(|c| entry.committer.timestamp < c) {
+                                continue;
+                            }
+                            (vec![entry.old_oid, entry.new_oid], false)
+                        }
+                        // A damaged entry, or a later line of a long message:
+                        // keep every id still readable in it.
+                        Err(_) => (scan_state_oids(line), true),
+                    };
+                    for oid in named {
                         if oid == zero_oid {
                             continue;
                         }
@@ -669,6 +761,13 @@ impl GarbageCollector {
                         if !reachable.contains(&oid) {
                             reflog_roots += 1;
                         }
+                        // An id found in free text (a message can name a file's
+                        // id) is kept, and walked only if it is a version:
+                        // anything else is no damage and must not stop gc.
+                        if scanned && !self.reads_as_version(&oid).await? {
+                            reachable.insert(oid);
+                            continue;
+                        }
                         self.traverse_commit_chain(&oid, &mut reachable).await?;
                     }
                 }
@@ -681,32 +780,11 @@ impl GarbageCollector {
             }
         }
 
-        // Remote-tracking branches (VC-1). `branch_mgr.list()` only walks
-        // `refs/heads`, so a commit fetched but not yet merged into any local
-        // branch had no root at all and was collected — silently undoing the
-        // fetch and breaking the next `merge origin/<branch>`.
-        match self.refdb.list("remotes").await {
-            Ok(remote_refs) => {
-                let mut rooted = 0usize;
-                for name in &remote_refs {
-                    // `list` yields ref names; resolve each to its commit.
-                    if let Ok(oid) = self.refdb.resolve(name).await {
-                        self.traverse_commit_chain(&oid, &mut reachable).await?;
-                        rooted += 1;
-                    }
-                }
-                if rooted > 0 {
-                    debug!("Protected {} remote-tracking ref(s) from gc", rooted);
-                }
-            }
-            Err(e) => debug!("No remote-tracking refs to protect: {}", e),
-        }
-
         // Stashes (WT-6). Stash entries live only in `.takewhale/STASH_LIST`
         // and are never refs, so nothing rooted them — `gc` after a
         // `stash push` deleted the stashed tree and blobs, and the later
         // `stash pop` failed with "object not found".
-        let stash_roots = self.stash_roots(repo_root);
+        let stash_roots = self.stash_roots(repo_root)?;
         for oid in &stash_roots {
             self.traverse_commit_chain(oid, &mut reachable).await?;
         }
@@ -723,7 +801,7 @@ impl GarbageCollector {
         // the user's own not-yet-replayed commits, which no ref points at
         // once the branch has moved. Same exposure for cherry-pick, revert,
         // merge and bisect state.
-        let op_roots = self.in_progress_roots(repo_root);
+        let op_roots = self.in_progress_roots(repo_root)?;
         for oid in &op_roots {
             self.traverse_commit_chain(oid, &mut reachable).await?;
         }
@@ -737,14 +815,12 @@ impl GarbageCollector {
         // Protect currently-staged index entries from gc.
         // Without this, running gc between `add` and `commit` would delete
         // the staged objects, corrupting the next commit.
-        if let Ok(index) = Index::load(repo_root) {
-            let index_count = index.len();
-            for entry in index.entries() {
-                reachable.insert(entry.oid);
-            }
-            if index_count > 0 {
-                debug!("Protected {} staged index entries from gc", index_count);
-            }
+        let index = Index::load(repo_root).map_err(|e| damaged(".takewhale/index", e))?;
+        for entry in index.entries() {
+            reachable.insert(entry.oid);
+        }
+        if !index.is_empty() {
+            debug!("Protected {} staged index entries from gc", index.len());
         }
 
         info!(
@@ -755,92 +831,58 @@ impl GarbageCollector {
     }
 
     /// Commit OIDs referenced by stash entries (`.takewhale/STASH_LIST`).
-    ///
-    /// Parsed leniently on purpose: an unreadable or malformed stash list must
-    /// never cause gc to protect *less*, but it also must not abort gc. Any
-    /// hex-looking `commit_oid` is taken as a root.
-    fn stash_roots(&self, repo_root: &Path) -> Vec<Oid> {
-        let path = repo_root.join(".takewhale").join("STASH_LIST");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Vec::new();
+    fn stash_roots(&self, repo_root: &Path) -> Result<Vec<Oid>> {
+        let shown = ".takewhale/STASH_LIST";
+        let Some(text) = read_state(&repo_root.join(shown), shown)? else {
+            return Ok(Vec::new());
         };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-            warn!("STASH_LIST is unparseable; stashed objects cannot be protected from gc");
-            return Vec::new();
-        };
-        value
-            .as_array()
-            .map(|entries| {
+        serde_json::from_str::<Vec<serde_json::Value>>(&text)
+            .ok()
+            .and_then(|entries| {
                 entries
                     .iter()
-                    .filter_map(|e| e.get("commit_oid")?.as_str())
-                    .filter_map(|s| Oid::from_hex(s).ok())
+                    .map(|e| Oid::from_hex(e.get("commit_oid")?.as_str()?).ok())
                     .collect()
             })
-            .unwrap_or_default()
+            .ok_or_else(|| damaged(shown, "it is not a complete stash list"))
     }
 
-    /// Commit OIDs held by in-progress operation state files.
-    ///
-    /// Covers rebase (`rebase-apply/state.json`), cherry-pick, revert, merge
-    /// (`MERGE_HEAD`/`ORIG_HEAD`) and bisect. These reference commits that a
-    /// user can still `--continue` or `--abort` back to, but which no ref
-    /// points at while the operation is mid-flight.
-    ///
-    /// Deliberately format-agnostic: every value that parses as a 64-char hex
-    /// OID is treated as a root. A state file whose schema changes must not
-    /// silently stop protecting the operation it describes.
-    fn in_progress_roots(&self, repo_root: &Path) -> Vec<Oid> {
-        let dir = repo_root.join(".takewhale");
-        let candidates = [
-            dir.join("rebase-apply").join("state.json"),
-            dir.join("CHERRY_PICK_STATE"),
-            dir.join("REVERT_STATE"),
-            dir.join("BISECT_STATE"),
-            dir.join("MERGE_HEAD"),
-            dir.join("ORIG_HEAD"),
-        ];
-
+    /// Commit OIDs held by in-progress operation state files: rebase,
+    /// cherry-pick, revert, bisect and merge (`MERGE_HEAD`/`ORIG_HEAD`). A user
+    /// can still `--continue` or `--abort` back to them, but no ref points at
+    /// them while the operation is mid-flight.
+    fn in_progress_roots(&self, repo_root: &Path) -> Result<Vec<Oid>> {
         let mut oids = Vec::new();
-        for path in candidates {
-            let Ok(text) = std::fs::read_to_string(&path) else {
+
+        // Every id found is a root, so a new field stays protected; the check
+        // only tells a whole file from a damaged one.
+        let json = |t: &str| serde_json::from_str::<serde_json::Value>(t).is_ok();
+        let is_oid = |l: &str| Oid::from_hex(l.trim()).is_ok();
+        let revert = |t: &str| {
+            let lines: Vec<&str> = t.lines().collect();
+            lines.len() >= 3 && is_oid(lines[0]) && lines[2..].iter().all(|l| is_oid(l))
+        };
+        let rebase = |t: &str| serde_json::from_str::<RebaseState>(t).is_ok();
+        let states: [StateCheck<'_>; 6] = [
+            (".takewhale/rebase-apply/state.json", &rebase),
+            (".takewhale/CHERRY_PICK_STATE", &json),
+            (".takewhale/BISECT_STATE", &json),
+            (".takewhale/REVERT_STATE", &revert),
+            (".takewhale/MERGE_HEAD", &is_oid),
+            (".takewhale/ORIG_HEAD", &is_oid),
+        ];
+        for (shown, whole) in states {
+            let Some(text) = read_state(&repo_root.join(shown), shown)? else {
                 continue;
             };
-            oids.extend(Self::scan_hex_oids(&text));
+            if !whole(&text) {
+                return Err(damaged(shown, "it is incomplete or not in its format"));
+            }
+            oids.extend(scan_state_oids(&text));
         }
         oids.sort_by_key(|o| o.to_hex());
         oids.dedup();
-        oids
-    }
-
-    /// Every 64-char hex run in `text`, parsed as an OID. Handles JSON, the
-    /// newline-delimited REVERT_STATE format, and bare-OID files uniformly.
-    fn scan_hex_oids(text: &str) -> Vec<Oid> {
-        let bytes = text.as_bytes();
-        let mut out = Vec::new();
-        let mut start = 0usize;
-        let mut run = 0usize;
-        for (i, b) in bytes.iter().enumerate() {
-            if b.is_ascii_hexdigit() {
-                if run == 0 {
-                    start = i;
-                }
-                run += 1;
-            } else {
-                if run == 64
-                    && let Ok(oid) = Oid::from_hex(&text[start..i])
-                {
-                    out.push(oid);
-                }
-                run = 0;
-            }
-        }
-        if run == 64
-            && let Ok(oid) = Oid::from_hex(&text[start..])
-        {
-            out.push(oid);
-        }
-        out
+        Ok(oids)
     }
 
     /// Read an object the reachability walk must descend into.
@@ -869,6 +911,26 @@ impl GarbageCollector {
         }
     }
 
+    /// A version or tree the walk did not find.
+    fn absent(&self, oid: &Oid) -> Result<()> {
+        match &*self.may_be_absent.lock().unwrap() {
+            Some(lazy) if !lazy.contains(oid) => Err(anyhow::anyhow!(
+                "object {oid}, which a branch or tag needs, is missing; aborting gc without deleting anything. \
+                 Run `takewhale fsck --full`, then restore it from a remote or a copy."
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `oid` reads as a version. A large object is a file, never a
+    /// version, and is not loaded. A failed read is an error: a version named
+    /// only here must not lose its files.
+    async fn reads_as_version(&self, oid: &Oid) -> Result<bool> {
+        Ok(self.odb.read_unless_large(oid).await?.is_some_and(|data| {
+            takewhale_versioning::format::deserialize_exact::<Commit>(&data).is_ok()
+        }))
+    }
+
     /// Traverse commit → tree → blob chains
     fn traverse_commit_chain<'a>(
         &'a self,
@@ -885,18 +947,18 @@ impl GarbageCollector {
 
             // Try to read commit (will check both loose objects and pack files)
             let Some(data) = self.read_for_walk(start_oid).await? else {
-                return Ok(());
+                return self.absent(start_oid);
             };
 
-            // Try to deserialize as commit
-            if let Ok(commit) = takewhale_versioning::format::deserialize_exact::<Commit>(&data) {
-                // Traverse tree to mark tree + all blobs as reachable
-                self.traverse_tree(&commit.tree, reachable).await?;
+            let commit = takewhale_versioning::format::deserialize_exact::<Commit>(&data)
+                .map_err(|e| unparsed(start_oid, "a version", e))?;
 
-                // Traverse parent commits
-                for parent in &commit.parents {
-                    self.traverse_commit_chain(parent, reachable).await?;
-                }
+            // Traverse tree to mark tree + all blobs as reachable
+            self.traverse_tree(&commit.tree, reachable).await?;
+
+            // Traverse parent commits
+            for parent in &commit.parents {
+                self.traverse_commit_chain(parent, reachable).await?;
             }
 
             Ok(())
@@ -919,21 +981,12 @@ impl GarbageCollector {
             reachable.insert(*tree_oid);
 
             // Read tree object (will check both loose objects and pack files)
-            let data = match self.read_for_walk(tree_oid).await? {
-                Some(d) => d,
-                None => {
-                    return Ok(());
-                }
+            let Some(data) = self.read_for_walk(tree_oid).await? else {
+                return self.absent(tree_oid);
             };
 
-            // Deserialize tree
-            let tree = match takewhale_versioning::format::deserialize_exact::<Tree>(&data) {
-                Ok(t) => t,
-                Err(e) => {
-                    debug!("Failed to deserialize tree {}: {}", tree_oid, e);
-                    return Ok(());
-                }
-            };
+            let tree = takewhale_versioning::format::deserialize_exact::<Tree>(&data)
+                .map_err(|e| unparsed(tree_oid, "a file list", e))?;
 
             // Mark all entries as reachable and traverse subtrees
             for entry in tree.entries.values() {
@@ -2069,6 +2122,9 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
         chunked::load_pending(&repo_root, &mut stats);
     }
     if opts.repack && !opts.dry_run && !opts.auto {
+        // The step below rewrites manifests: a damaged ref or state file must
+        // stop the run before it, not after.
+        gc.build_reachability_set(&repo_root).await?;
         gc.chunked_differences_step(&repo_root, opts, &mut stats)
             .await;
     }
