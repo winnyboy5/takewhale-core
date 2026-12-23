@@ -1,0 +1,639 @@
+diff --git a/ui/src/shell/ActivityPill.vue b/ui/src/shell/ActivityPill.vue
+index fdaac39..f62174f 100644
+--- a/ui/src/shell/ActivityPill.vue
++++ b/ui/src/shell/ActivityPill.vue
+@@ -140,5 +140,9 @@ const show = computed(() => !!op.value || !!ended.value)
+   [data-testid='pill-bytes'] {
+     display: none;
+   }
++  /* a step that is not counted in bytes: the text says more than the bar */
++  .pill:not(:has([data-testid='pill-bytes'])):has(.phase[aria-live]:not(:empty)) .mini {
++    display: none;
++  }
+ }
+ </style>
+diff --git a/ui/src/shell/HubView.vue b/ui/src/shell/HubView.vue
+index c23d7a0..225ac03 100644
+--- a/ui/src/shell/HubView.vue
++++ b/ui/src/shell/HubView.vue
+@@ -106,7 +106,6 @@ h1 {
+ .seg {
+   flex: 0 1 auto;
+   min-width: 96px;
+-  padding-inline-end: 0;
+   overflow-x: auto;
+   scroll-padding-inline: 24px;
+   scrollbar-width: none;
+diff --git a/ui/src/stores/changes.ts b/ui/src/stores/changes.ts
+index 6525e56..2e6098e 100644
+--- a/ui/src/stores/changes.ts
++++ b/ui/src/stores/changes.ts
+@@ -121,6 +121,7 @@ export const useChangesStore = defineStore('changes', () => {
+     () => {
+       error.value = null
+       preview.value = null
++      marked.value = null
+     },
+   )
+ 
+@@ -206,19 +207,43 @@ export const useChangesStore = defineStore('changes', () => {
+ 
+   const adding = computed(() => ops.running.find((o) => o.kind === 'add'))
+ 
++  /** An undecided text file picked on its own that still has, or may have, clash markers: ask first. */
++  const marked = shallowRef<{ path: string; include: () => unknown } | null>(null)
++
++  /** Whether `path` may still hold clash markers: the working file against HEAD, as Compare reads it. */
++  async function mayBeMarked(root: string, path: string): Promise<boolean> {
++    try {
++      const file = (await api.diffFile(root, null, null, false, path))?.files.find((f) => f.path === path)
++      // No difference from HEAD: nothing was written into it. Media is never written into.
++      if (!file || file.binary || file.text?.kind === 'binary') return false
++      if (!file.text || file.text.kind !== 'text' || file.text.truncated) return true
++      return file.text.hunks.some((h) => h.lines.some((l) => l.kind === '+' && /^(<{7}|>{7})( |$)/.test(l.text)))
++    } catch {
++      return true
++    }
++  }
++
+   /** `opts`: the add choices; a Retry passes those of the first start. */
+-  async function stagePaths(paths: string[], label: string, opts = { ...addOpts }) {
++  async function stagePaths(paths: string[], label: string, opts = { ...addOpts }, checked = false) {
+     if (!repo.path || busy.value || !paths.length) return
+     const root = repo.path
+     // Only a file picked on its own is decided: a folder or a bulk action leaves it, and says so.
+     const undecided = new Set(repo.status?.unresolved)
+-    const left = paths.length === 1 && undecided.has(paths[0]!) ? 0 : [...undecided].filter(covers(paths)).length
+-    const send = left ? paths.filter((p) => !undecided.has(p)) : paths
++    const single = paths.length === 1 && undecided.has(paths[0]!)
++    const covered = covers(paths)
++    const left = single ? 0 : [...undecided].filter(covered).length
++    // While anything is undecided, "." or a folder could decide it: send the other files by name.
++    const send = single || !undecided.size ? paths : entries.value.unstaged.filter((e) => !undecided.has(e.path) && covered(e.path)).map((e) => e.path)
+     const waiting = `${plural(left, 'file')} still ${left === 1 ? 'needs' : 'need'} a decision. Tick ${left === 1 ? 'it' : 'each one'} to decide it.`
+     // The given label counts the undecided files too.
+     const title = left ? 'Including files' : label
+-    if (!send.length) return void useToast().push({ kind: 'info', title: 'Nothing was included', description: waiting })
++    if (!send.length) return void useToast().push({ kind: 'info', title: 'Nothing was included', description: left ? waiting : 'There is nothing new to include.' })
+     busy.value = 'add'
++    if (single && !checked && !opts.dryRun && (await mayBeMarked(root, send[0]!))) {
++      busy.value = null
++      if (stillOpen(root)) marked.value = { path: send[0]!, include: () => stagePaths(paths, label, opts, true) }
++      return
++    }
+     error.value = null
+     preview.value = null
+     let dry = 0
+@@ -399,16 +424,22 @@ export const useChangesStore = defineStore('changes', () => {
+     busy.value = 'unstage'
+     error.value = null
+     preview.value = null
+-    // The person is told what the engine says it took out, not how many rows were sent.
++    // Never "." or a folder: that would also make the engine forget every undecided file below.
+     const covered = covers(paths)
+-    const asked = list.value.filter((e) => e.included && covered(e.path)).length
++    const send = list.value.filter((e) => e.included && covered(e.path)).map((e) => e.path)
++    const asked = send.length
++    if (!asked) {
++      busy.value = null
++      return void useToast().push({ kind: 'info', title: 'Nothing was excluded', description: 'None of these files is included.' })
++    }
++    // The person is told what the engine says it took out, not how many rows were sent.
+     let excluded = 0
+     try {
+       await ops.track(
+         { kind: 'other', label, bannered: true, retry: sameRepo(root, () => void unstagePaths(paths, label)) },
+         async () => {
+           let done = 0
+-          for (const batch of batchPaths(paths)) {
++          for (const batch of batchPaths(send)) {
+             try {
+               excluded += (await api.unstage(root, batch)).unstaged ?? 0
+             } catch (e) {
+@@ -418,8 +449,8 @@ export const useChangesStore = defineStore('changes', () => {
+             done += batch.length
+           }
+         },
+-        () => (!excluded ? 'Nothing was excluded' : excluded < asked ? `Excluded ${excluded} of ${asked} files` : `Excluded ${plural(excluded, 'file')}`),
+-        () => !excluded || excluded < asked,
++        () => (!excluded ? (asked === 1 ? `${send[0]} was not excluded; it is still included.` : 'Nothing was excluded') : excluded < asked ? `Excluded ${excluded} of ${asked} files` : `Excluded ${plural(excluded, 'file')}`),
++        () => excluded < asked,
+       )
+       if (stillOpen(root)) clearSelection()
+     } catch (e) {
+@@ -435,6 +466,7 @@ export const useChangesStore = defineStore('changes', () => {
+ 
+   return {
+     stopped,
++    marked,
+     mode,
+     addOpts,
+     preview,
+diff --git a/ui/src/stores/files.ts b/ui/src/stores/files.ts
+index e25b026..39d75f0 100644
+--- a/ui/src/stores/files.ts
++++ b/ui/src/stores/files.ts
+@@ -18,11 +18,14 @@ const STATUS: Record<LsFilesEntry['status'], FileStatus | null> = {
+ 
+ /** ls-files entries as tree entries: only changed files carry a status. */
+ export function toEntries(files: LsFilesEntry[], undecided: ReadonlySet<string> = new Set()): FileEntry[] {
+-  return files.map((f) => {
++  const missing = new Set(undecided)
++  const out: FileEntry[] = files.map((f) => {
+     // An undecided file is not included, whatever the index says, and can be ticked to decide it.
+-    const clash = undecided.has(f.path)
++    const clash = missing.delete(f.path)
+     return { path: f.path, status: clash ? 'conflict' : STATUS[f.status], size: f.size, included: !clash && f.staged, ignored: f.status === 'ignored' }
+   })
++  // One the listing does not name (gone on this side) still needs its row to be decided.
++  return [...out, ...[...missing].map((path) => ({ path, status: 'conflict' as const, included: false }))]
+ }
+ 
+ /** Entries whose path contains every word of the query (case-insensitive); all of them for a blank query. */
+diff --git a/ui/src/views/changes/SaveDock.vue b/ui/src/views/changes/SaveDock.vue
+index fe2640d..15ae4bf 100644
+--- a/ui/src/views/changes/SaveDock.vue
++++ b/ui/src/views/changes/SaveDock.vue
+@@ -1,13 +1,18 @@
+ <script setup lang="ts">
+ // "Save a version": the dock under both Files sections. Included changes become the next version.
+ // Only what an artist needs: what is included, a message, Save. The rest stays in `takewhale commit` (#204).
+-import { computed } from 'vue'
++import { computed, watch } from 'vue'
++import AlertDialog from '@/components/AlertDialog.vue'
+ import Button from '@/components/Button.vue'
+ import Kbd from '@/components/Kbd.vue'
+ import Textarea from '@/components/Textarea.vue'
+ import { useChangesStore } from '@/stores/changes'
+ 
+ const changes = useChangesStore()
++// The dialog closes (and forgets the file) as it confirms, so the action is taken before that.
++let pending: (() => unknown) | undefined
++watch(() => changes.marked, (m) => m && (pending = m.include))
++const include = () => pending?.()
+ const busy = computed(() => changes.busy !== null)
+ const canCommit = computed(() => changes.canSave && changes.message.trim().length > 0 && !busy.value)
+ const hint = computed(() =>
+@@ -17,6 +22,16 @@ const hint = computed(() =>
+ 
+ <template>
+   <form class="dock" data-testid="save-dock" @submit.prevent="changes.commit()">
++    <AlertDialog
++      :open="!!changes.marked"
++      :title="`Include ${changes.marked?.path}?`"
++      description="This file still has, or may have, marked places where the two versions clash (lines starting with <<<<<<<). Only include it once they are repaired, otherwise the file is saved broken."
++      confirm-label="Include anyway"
++      cancel-label="Not yet"
++      destructive
++      @update:open="(o: boolean) => !o && (changes.marked = null)"
++      @confirm="include()"
++    />
+     <div class="top">
+       <h2>Save a version</h2>
+       <p class="count" data-testid="include-count">
+diff --git a/ui/src/views/history/UndoDialogs.vue b/ui/src/views/history/UndoDialogs.vue
+index b7f55e2..376e459 100644
+--- a/ui/src/views/history/UndoDialogs.vue
++++ b/ui/src/views/history/UndoDialogs.vue
+@@ -65,10 +65,18 @@ function askEnd(action: 'skip' | 'abort') {
+   endingOpen.value = true
+ }
+ watch(() => repo.path, () => (endingOpen.value = false))
++// What the engine throws away, named from the status. A new file is not a saved one: it stays.
+ const endText = computed(() => {
+-  const first = ending.value === 'skip' ? 'This version is left as it is and the undo goes on with the rest.' : 'The undo is cancelled.'
+-  const files = undo.revertConflicts.length ? `: ${names(undo.revertConflicts)}` : ''
+-  return `${first} Any edits you made to the clashing files since the undo stopped are lost${files}.`
++  const skip = ending.value === 'skip'
++  const st = repo.status
++  const unresolved = st?.unresolved ?? []
++  const ticked = (st?.staged ?? []).filter((f) => f.kind !== 'added').map((f) => f.path)
++  const lost = [...new Set([...unresolved, ...ticked, ...(skip ? [] : [...(st?.modified ?? []), ...(st?.deleted ?? [])])])]
++  const what = skip
++    ? 'This version is left as it is and the undo goes on with the rest. Your changes to the files of this version are lost, whether you ticked them or not'
++    : 'The undo is cancelled. All changes to saved files since it started are lost, also to files that did not clash, and also to files you already repaired and ticked'
++  const files = lost.length ? `: ${lost.length} ${lost.length === 1 ? 'file' : 'files'} (${names(lost)})` : ''
++  return `${what}${files}. New files are kept.`
+ })
+ const understood = ref<boolean | 'indeterminate'>(false)
+ watch(hardOpen, (o) => o && (understood.value = false))
+diff --git a/ui/tests/e2e/mocked/errors_sync_status.spec.ts b/ui/tests/e2e/mocked/errors_sync_status.spec.ts
+index 7b2c532..7d9f818 100644
+--- a/ui/tests/e2e/mocked/errors_sync_status.spec.ts
++++ b/ui/tests/e2e/mocked/errors_sync_status.spec.ts
+@@ -148,7 +148,7 @@ test.describe('Top bar during a transfer', () => {
+     })
+   }
+ 
+-  test('1024x768: a long step text is cut short inside the pill and leaves the section tabs their room', async ({ page }) => {
++  test('1024x768: a long step text is cut short inside the pill, and the active tab stays in view', async ({ page }) => {
+     await page.setViewportSize({ width: 1024, height: 768 })
+     // Not in bytes, so there is no time left and the step text shows.
+     const msg = 'Stopping after the file that is being sent now, so that nothing is left half written on the server'
+@@ -158,10 +158,18 @@ test.describe('Top bar during a transfer', () => {
+     await expect(pill).toContainText('Stopping after')
+     const geo = await pill.evaluate((p) => {
+       const tabs = document.querySelector('.hubhead .seg')!
+-      return { pillRight: p.getBoundingClientRect().right, kids: [...p.children].map((c) => c.getBoundingClientRect().right), tabsHidden: tabs.scrollWidth - tabs.clientWidth }
++      const kids = [...p.children].filter((c) => getComputedStyle(c).display !== 'none')
++      return { pillRight: p.getBoundingClientRect().right, kids: kids.map((c) => c.getBoundingClientRect().right), tabs: tabs.getBoundingClientRect().width }
+     })
+     for (const right of geo.kids) expect(right).toBeLessThanOrEqual(geo.pillRight + 0.5)
+-    expect(geo.tabsHidden, 'no section tab is cut off').toBeLessThanOrEqual(0)
++    // The row may scroll at this width (with the fade), but the long text must not take its room.
++    expect(geo.tabs).toBeGreaterThanOrEqual(180)
++    await expect(page.locator('.hubhead .seg')).toHaveClass(/fade/)
++    await expect.poll(() => page.evaluate(() => {
++      const row = document.querySelector('.hubhead .seg')!.getBoundingClientRect()
++      const on = document.querySelector('.hubhead .seg [data-state="on"]')!.getBoundingClientRect()
++      return on.left >= row.left && on.right <= row.right
++    }), { message: 'the active tab is fully visible' }).toBe(true)
+   })
+ 
+   test('push shows bytes, rate and time left, and no file count', async ({ page }) => {
+diff --git a/ui/tests/e2e/mocked/layout_1024.spec.ts b/ui/tests/e2e/mocked/layout_1024.spec.ts
+index 99ed78f..af73c2a 100644
+--- a/ui/tests/e2e/mocked/layout_1024.spec.ts
++++ b/ui/tests/e2e/mocked/layout_1024.spec.ts
+@@ -2,10 +2,10 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
+ import { fixture, healthy, mockIpc, RECENT } from './ipc-mock'
+ import { openSection } from './nav'
+ 
+-// The smallest allowed window: what must be inside it, whole, and not under something else.
+-const W = 1024
+-const H = 768
+-test.use({ viewport: { width: W, height: H } })
++// The smallest allowed window, and the common laptop one: what must be inside it, whole, and not
++// under something else.
++let W = 1024
++let H = 768
+ 
+ const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
+ const URL_ = 'http://127.0.0.1:4100'
+@@ -24,65 +24,72 @@ async function inside(el: Locator, outer = { x: 0, y: 0, width: W, height: H })
+   expect(b.y + b.height).toBeLessThanOrEqual(outer.y + outer.height + 0.5)
+ }
+ 
+-test('a toast does not cover the merge buttons', async ({ page }) => {
+-  await go(page, 'branches/merge', { branch_list: fixture('branches'), repo_merge: fixture('merge_conflict') })
+-  await page.getByRole('button', { name: 'Start a merge' }).first().click()
+-  await page.getByRole('dialog', { name: 'Start a merge' }).getByRole('button', { name: 'Start merge' }).click()
+-  const toast = page.locator('.tw-toast').first()
+-  await expect(toast).toBeVisible()
+-  await inside(toast)
+-  const t = await box(toast)
+-  for (const name of ['Cancel merge', 'Finish merge']) {
+-    const b = await box(page.getByRole('button', { name }))
+-    expect(t.x < b.x + b.width && b.x < t.x + t.width && t.y < b.y + b.height && b.y < t.y + t.height, `toast over "${name}"`).toBe(false)
+-  }
+-})
++for (const [w, h] of [[1024, 768], [1280, 800]] as const) {
++  test.describe(`${w}x${h}`, () => {
++    test.use({ viewport: { width: w, height: h } })
++    test.beforeEach(() => void ([W, H] = [w, h]))
+ 
+-test('the stash options dialog shows all of its buttons', async ({ page }) => {
+-  await go(page, 'branches/stash', { stash_list: fixture('stash_list') })
+-  await page.getByRole('button', { name: 'Options for stash 0' }).click()
+-  await page.getByRole('checkbox', { name: /Overwrite my current changes/ }).click()
+-  const dialog = page.locator('[role="dialog"], [role="alertdialog"]')
+-  const buttons = dialog.getByRole('button')
+-  expect(await buttons.count()).toBeGreaterThan(1)
+-  for (const b of await buttons.all()) await inside(b, await box(dialog))
+-})
++    test('a toast does not cover the merge buttons', async ({ page }) => {
++      await go(page, 'branches/merge', { branch_list: fixture('branches'), repo_merge: fixture('merge_conflict') })
++      await page.getByRole('button', { name: 'Start a merge' }).first().click()
++      await page.getByRole('dialog', { name: 'Start a merge' }).getByRole('button', { name: 'Start merge' }).click()
++      const toast = page.locator('.tw-toast').first()
++      await expect(toast).toBeVisible()
++      await inside(toast)
++      const t = await box(toast)
++      for (const name of ['Cancel merge', 'Finish merge']) {
++        const b = await box(page.getByRole('button', { name }))
++        expect(t.x < b.x + b.width && b.x < t.x + t.width && t.y < b.y + b.height && b.y < t.y + t.height, `toast over "${name}"`).toBe(false)
++      }
++    })
+ 
+-test('the people table stays inside the window', async ({ page }) => {
+-  await mockIpc(page, {
+-    commands: healthy({
+-      server_local_list: [{ id: 'a1', name: 'Studio', state: 'running', url: URL_, port: 4100, pid: 4242, data_dir: 'server', log_path: 'server.log', lan: false }],
+-      auth_run: { action: 'status', server: URL_, auth_enabled: true, logged_in: true, credential_tier: 'stored login', identity: { username: 'mira', email: 'mira@studio.example', role: 'admin', grants: [] }, removed: null },
+-      server_users_list: op({ users: [{ id: 'u1', username: 'mira', role: 'admin' }, { id: 'u2', username: 'ana', role: 'write' }] }),
+-    }),
+-  })
+-  await openSection(page, 'team/server', 'Server')
+-  await page.getByRole('navigation', { name: 'Server pages' }).getByRole('button', { name: 'People' }).click()
+-  await inside(page.getByRole('button', { name: 'Actions for ana' }))
+-  const table = page.getByTestId('people')
+-  const b = await box(table)
+-  expect(b.x + b.width).toBeLessThanOrEqual(W)
+-})
++    test('the stash options dialog shows all of its buttons', async ({ page }) => {
++      await go(page, 'branches/stash', { stash_list: fixture('stash_list') })
++      await page.getByRole('button', { name: 'Options for stash 0' }).click()
++      await page.getByRole('checkbox', { name: /Overwrite my current changes/ }).click()
++      const dialog = page.locator('[role="dialog"], [role="alertdialog"]')
++      const buttons = dialog.getByRole('button')
++      expect(await buttons.count()).toBeGreaterThan(1)
++      for (const b of await buttons.all()) await inside(b, await box(dialog))
++    })
++
++    test('the people table stays inside the window', async ({ page }) => {
++      await mockIpc(page, {
++        commands: healthy({
++          server_local_list: [{ id: 'a1', name: 'Studio', state: 'running', url: URL_, port: 4100, pid: 4242, data_dir: 'server', log_path: 'server.log', lan: false }],
++          auth_run: { action: 'status', server: URL_, auth_enabled: true, logged_in: true, credential_tier: 'stored login', identity: { username: 'mira', email: 'mira@studio.example', role: 'admin', grants: [] }, removed: null },
++          server_users_list: op({ users: [{ id: 'u1', username: 'mira', role: 'admin' }, { id: 'u2', username: 'ana', role: 'write' }] }),
++        }),
++      })
++      await openSection(page, 'team/server', 'Server')
++      await page.getByRole('navigation', { name: 'Server pages' }).getByRole('button', { name: 'People' }).click()
++      await inside(page.getByRole('button', { name: 'Actions for ana' }))
++      const table = page.getByTestId('people')
++      const b = await box(table)
++      expect(b.x + b.width).toBeLessThanOrEqual(W)
++    })
+ 
+-test('the undo log keeps room for its text', async ({ page }) => {
+-  await go(page, 'settings/advanced', { branch_list: fixture('branches'), reflog_list: fixture('reflog') })
+-  await page.getByRole('tab', { name: 'Undo log (reflog)' }).click()
+-  const message = page.locator('[data-panel="reflog"] .row .msg').first()
+-  await inside(message)
+-  expect((await box(message)).width).toBeGreaterThan(200)
+-})
++    test('the undo log keeps room for its text', async ({ page }) => {
++      await go(page, 'settings/advanced', { branch_list: fixture('branches'), reflog_list: fixture('reflog') })
++      await page.getByRole('tab', { name: 'Undo log (reflog)' }).click()
++      const message = page.locator('[data-panel="reflog"] .row .msg').first()
++      await inside(message)
++      expect((await box(message)).width).toBeGreaterThan(200)
++    })
+ 
+-test('the selected choice has a border of its own', async ({ page }) => {
+-  await go(page, 'files/changes', {})
+-  const on = page.locator('.seg .opt[data-state="on"]').first()
+-  await expect(on).toBeVisible()
+-  const found = await on.evaluate((el) => {
+-    const probe = el.appendChild(document.createElement('i'))
+-    probe.style.color = 'var(--border-strong)'
+-    const colour = getComputedStyle(probe).color
+-    probe.remove()
+-    return { colour, shadow: getComputedStyle(el).boxShadow }
++    test('the selected choice has a border of its own', async ({ page }) => {
++      await go(page, 'files/changes', {})
++      const on = page.locator('.seg .opt[data-state="on"]').first()
++      await expect(on).toBeVisible()
++      const found = await on.evaluate((el) => {
++        const probe = el.appendChild(document.createElement('i'))
++        probe.style.color = 'var(--border-strong)'
++        const colour = getComputedStyle(probe).color
++        probe.remove()
++        return { colour, shadow: getComputedStyle(el).boxShadow }
++      })
++      expect(found.shadow).toContain('inset')
++      expect(found.shadow).toContain(found.colour)
++    })
+   })
+-  expect(found.shadow).toContain('inset')
+-  expect(found.shadow).toContain(found.colour)
+-})
++}
+diff --git a/ui/tests/e2e/mocked/views_a.spec.ts b/ui/tests/e2e/mocked/views_a.spec.ts
+index 3b35295..ec6fc83 100644
+--- a/ui/tests/e2e/mocked/views_a.spec.ts
++++ b/ui/tests/e2e/mocked/views_a.spec.ts
+@@ -309,7 +309,7 @@ test.describe('Changes: staging, saving and unstaging options', () => {
+     await changes(page)
+     await page.getByRole('button', { name: 'Exclude all' }).click()
+     await expect.poll(async () => (await ipcCalls(page, 'repo_unstage')).length).toBe(1)
+-    expect(await last(page, 'repo_unstage')).toEqual({ repo: '/repos/hero-film', paths: ['.'] })
++    expect(await last(page, 'repo_unstage')).toEqual({ repo: '/repos/hero-film', paths: ['art/hero.psd', 'env/sky_hdri.exr', 'char/rig.fbx'] })
+     await page.getByRole('checkbox', { name: /Include .*hero.psd/ }).click()
+     await expect.poll(async () => (await ipcCalls(page, 'repo_unstage')).length).toBe(2)
+     expect(((await last(page, 'repo_unstage')).paths as string[]).length).toBe(1)
+diff --git a/ui/tests/unit/files_hub.test.ts b/ui/tests/unit/files_hub.test.ts
+index 1dd6288..24cf7d4 100644
+--- a/ui/tests/unit/files_hub.test.ts
++++ b/ui/tests/unit/files_hub.test.ts
+@@ -80,9 +80,9 @@ describe('include mapping', () => {
+     expect(c.selectedCount).toBe(2)
+     await c.includeSelected()
+     expect(api.add.mock.calls[0]![1]).toEqual(['c.png', 'art/b.psd'])
+-    c.select('c.png')
++    c.select('art/a.psd')
+     await c.excludeSelected()
+-    expect(api.unstage).toHaveBeenLastCalledWith('/repos/hero', ['c.png'])
++    expect(api.unstage).toHaveBeenLastCalledWith('/repos/hero', ['art/a.psd'])
+   })
+ })
+ 
+diff --git a/ui/tests/unit/late_and_stale.test.ts b/ui/tests/unit/late_and_stale.test.ts
+index 010f2d2..56f0585 100644
+--- a/ui/tests/unit/late_and_stale.test.ts
++++ b/ui/tests/unit/late_and_stale.test.ts
+@@ -9,6 +9,7 @@ vi.mock('@/api', async (orig) => ({ ...(await orig<typeof import('@/api')>()), a
+ import TagsStashView from '@/views/TagsStashView.vue'
+ import AdvancedView from '@/views/AdvancedView.vue'
+ import UndoDialogs from '@/views/history/UndoDialogs.vue'
++import SaveDock from '@/views/changes/SaveDock.vue'
+ import OpRow from '@/shell/OpRow.vue'
+ import { useOpsStore } from '@/stores/ops'
+ import { useToast } from '@/components/useToast'
+@@ -145,6 +146,7 @@ describe('late failures of another project', () => {
+     ['branch details', 'branchShow', () => useBranchesStore().show('x'), () => useBranchesStore().actionError],
+     ['unlock', 'lockUnlock', () => useLocksStore().unlock({ lock_id: '1', path: 'a' } as never, false), () => useLocksStore().actionError],
+   ])('%s: the failure does not land in the project now open', async (_name, call, act, banner) => {
++    changed(['a.psd'])
+     const answer = late<unknown>()
+     api[call] = vi.fn(() => answer.promise)
+     banner()
+@@ -158,6 +160,7 @@ describe('late failures of another project', () => {
+   })
+ 
+   it('changes: an error already shown goes away with its project', async () => {
++    changed(['a.psd'])
+     api.unstage = vi.fn().mockRejectedValue(boom)
+     const c = useChangesStore()
+     await c.unstageAll()
+@@ -388,9 +391,18 @@ describe('excluding says what the engine took out', () => {
+     changed(['art/a.psd', 'art/b.psd'])
+     api.unstage = vi.fn().mockResolvedValue({ unstaged: 1 })
+     await act()
++    expect(api.unstage!.mock.calls.map((c) => c[1])).toEqual([['art/a.psd', 'art/b.psd']])
+     expect(toasts()).toContain('Excluded 1 of 2 files')
+   })
+ 
++  // What the engine answers today for one included deletion: it stays included.
++  it('one file the engine did not take out is named', async () => {
++    changed(['art/a.psd'])
++    api.unstage = vi.fn().mockResolvedValue({ unstaged: 0 })
++    await useChangesStore().unstageAll()
++    expect(toasts()).toContain('art/a.psd was not excluded; it is still included.')
++  })
++
+   it.each([
+     [2, 'Excluded 2 files'],
+     [0, 'Nothing was excluded'],
+@@ -556,39 +568,82 @@ describe('late answers of another project', () => {
+ })
+ 
+ describe('a stopped undo', () => {
+-  // As the engine reports it: a clashing binary stays equal to HEAD and is only in `unresolved`;
+-  // a clashing text file is in `staged` too.
+-  const stopped = (unresolved = ['art/bin.psd', 'art/notes.txt'], modified: string[] = []) =>
++  // As the engine reports it. `art/bin.psd` clashed and was edited since the stop; `art/notes.txt`
++  // clashed and holds markers (so it is in `staged` too); `art/done.psd` was decided and ticked;
++  // `art/clean.txt` and `other.psd` have nothing to do with the clash; `new.psd` is new.
++  const stopped = () =>
+     (useRepoStore().status = {
+-      branch: { name: 'main' }, operation: { kind: 'revert', theirs: 'c1' }, unresolved, modified, deleted: [], untracked: [],
+-      staged: unresolved.filter((p) => p.endsWith('.txt')).map((path) => ({ path, kind: 'modified' })),
++      branch: { name: 'main' }, operation: { kind: 'revert', theirs: 'c1' }, unresolved: ['art/bin.psd', 'art/notes.txt'],
++      staged: [{ path: 'art/notes.txt', kind: 'modified' }, { path: 'art/done.psd', kind: 'modified' }],
++      modified: ['art/bin.psd', 'art/clean.txt', 'other.psd'], deleted: [], untracked: ['new.psd'],
+     } as never)
++  const diff = (path: string, file: Record<string, unknown> | null) => ({ mode: 'working', from: 'c0', to: null, files: file ? [{ path, status: 'modified', binary: false, ...file }] : [] })
++  const lines = (...text: string[]) => ({ text: { kind: 'text', truncated: false, hunks: [{ lines: text.map((t) => ({ kind: '+', text: t })) }] } })
+   beforeEach(() => {
+-    api.add = vi.fn().mockResolvedValue({ added: 0, modified: 0, deleted: 0 })
++    api.add = vi.fn().mockResolvedValue({ added: 1, modified: 0, deleted: 0 })
+     api.unstage = vi.fn().mockResolvedValue({ unstaged: 1 })
++    api.diffFile = vi.fn(async (_r, _f, _t, _c, path: string) => diff(path, path.endsWith('.txt') ? lines('<<<<<<< ours', 'a', '>>>>>>> theirs') : { binary: true }))
+   })
+   const added = () => api.add!.mock.calls.map((c) => c[1])
+ 
+   it('every undecided file is one row, not ticked', () => {
+     stopped()
+-    expect(useChangesStore().list.map((e) => [e.path, e.status, e.included])).toEqual([['art/bin.psd', 'conflict', false], ['art/notes.txt', 'conflict', false]])
++    const rows = useChangesStore().list.filter((e) => e.path === 'art/bin.psd' || e.path === 'art/notes.txt')
++    expect(rows.map((e) => [e.path, e.status, e.included])).toEqual([['art/bin.psd', 'conflict', false], ['art/notes.txt', 'conflict', false]])
+   })
+ 
+-  it.each(['art/bin.psd', 'art/notes.txt'])('ticking %s adds exactly it', async (path) => {
++  it('ticking media adds exactly it, without a question', async () => {
+     stopped()
+-    await useChangesStore().toggleInclude(path)
+-    expect(added()).toEqual([[path]])
+-    expect(api.unstage).not.toHaveBeenCalled()
++    await useChangesStore().toggleInclude('art/bin.psd')
++    expect(added()).toEqual([['art/bin.psd']])
++    expect(useChangesStore().marked).toBeNull()
+   })
+ 
+   it.each([
+-    ['Include all', () => useChangesStore().stageAll(), [['.']]],
+-    ['a folder tick', () => useChangesStore().toggleInclude('art'), [['art']]],
+-    ['Include selected', () => (useChangesStore().selectAll(), useChangesStore().includeSelected()), [['art']]],
+-  ])('%s says how many still need a decision', async (_name, act, sent) => {
++    ['holds markers', () => lines('<<<<<<< ours')],
++    ['is too long to read', () => ({ text: { kind: 'too_large', truncated: false, hunks: [] } })],
++  ])('a text file that %s is asked about first', async (_name, file) => {
++    stopped()
++    api.diffFile = vi.fn().mockResolvedValue(diff('art/notes.txt', file()))
++    const c = useChangesStore()
++    await c.toggleInclude('art/notes.txt')
++    expect(added()).toEqual([])
++    expect(c.marked?.path).toBe('art/notes.txt')
++    await c.marked!.include()
++    expect(added()).toEqual([['art/notes.txt']])
++  })
++
++  it.each([
++    ['repaired', () => diff('art/notes.txt', lines('mended', '======='))],
++    ['as it was', () => diff('art/notes.txt', null)],
++  ])('a text file %s is not asked about', async (_name, answer) => {
++    stopped()
++    api.diffFile = vi.fn().mockResolvedValue(answer())
++    await useChangesStore().toggleInclude('art/notes.txt')
++    expect(added()).toEqual([['art/notes.txt']])
++  })
++
++  it('the question has an answer that includes the file', async () => {
++    stopped()
++    const w = mount(SaveDock, { attachTo: document.body })
++    await useChangesStore().toggleInclude('art/notes.txt')
++    await flushPromises()
++    const dialog = document.querySelector('[role="alertdialog"]')!
++    expect(dialog.textContent).toContain('art/notes.txt')
++    ;[...dialog.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Include anyway')!.click()
++    await flushPromises()
++    expect(added()).toEqual([['art/notes.txt']])
++    w.unmount()
++  })
++
++  it.each([
++    ['Include all', () => useChangesStore().stageAll(), ['art/clean.txt', 'other.psd', 'new.psd']],
++    ['a folder tick', () => useChangesStore().toggleInclude('art'), ['art/clean.txt']],
++    ['Include selected', () => (useChangesStore().selectAll(), useChangesStore().includeSelected()), ['art/clean.txt', 'other.psd', 'new.psd']],
++  ])('%s sends the other files by name and says how many wait', async (_name, act, sent) => {
+     stopped()
+     await act()
+-    expect(added()).toEqual(sent)
++    expect(added()).toEqual([sent])
+     expect(toasts()).toContain('2 files still need a decision')
+   })
+ 
+@@ -599,21 +654,24 @@ describe('a stopped undo', () => {
+     expect(toasts()).toContain('2 files still need a decision')
+   })
+ 
+-  it('a folder whose other files are included can still be excluded', async () => {
+-    useRepoStore().status = { branch: { name: 'main' }, operation: null, unresolved: ['art/bin.psd'], staged: [{ path: 'art/a.psd', kind: 'modified' }], modified: [], deleted: [], untracked: [] } as never
+-    await useChangesStore().toggleInclude('art')
+-    expect(api.unstage!.mock.calls.map((c) => c[1])).toEqual([['art']])
++  it.each([
++    ['Exclude all', () => useChangesStore().unstageAll()],
++    ['a folder tick', () => useChangesStore().toggleInclude('art')],
++  ])('%s sends the included rows, never a dot or a folder', async (_name, act) => {
++    useRepoStore().status = { branch: { name: 'main' }, operation: null, unresolved: ['art/bin.psd'], staged: [{ path: 'art/a.psd', kind: 'modified' }, { path: 'art/bin.psd', kind: 'modified' }], modified: [], deleted: [], untracked: [] } as never
++    await act()
++    expect(api.unstage!.mock.calls.map((c) => c[1])).toEqual([['art/a.psd']])
+   })
+ 
+-  it('the explorer shows an undecided file as not included, with its tick', () => {
++  it('the explorer shows every undecided file as not included, also one the listing lacks', () => {
+     const files = [{ path: 'a.psd', status: 'unchanged', size: 1, staged: false }, { path: 'b.txt', status: 'modified', size: 1, staged: true }]
+-    expect(toEntries(files as never, new Set(['a.psd', 'b.txt'])).map((e) => [e.status, e.included])).toEqual([['conflict', false], ['conflict', false]])
++    expect(toEntries(files as never, new Set(['a.psd', 'b.txt', 'gone.psd'])).map((e) => [e.path, e.status, e.included])).toEqual([['a.psd', 'conflict', false], ['b.txt', 'conflict', false], ['gone.psd', 'conflict', false]])
+   })
+ 
+   it.each([
+-    ['Skip this version', 'skip'],
+-    ['Abandon undo', 'abort'],
+-  ])('%s asks first', async (name, action) => {
++    ['Skip this version', 'skip', '3 files (art/bin.psd, art/notes.txt, art/done.psd)'],
++    ['Abandon undo', 'abort', '5 files (art/bin.psd, art/notes.txt, art/done.psd, art/clean.txt, other.psd)'],
++  ])('%s asks first, naming what is lost', async (name, action, lost) => {
+     api.revertControl = vi.fn().mockResolvedValue({ status: 'completed', conflicts: [] })
+     stopped()
+     const w = mount(UndoDialogs, { attachTo: document.body })
+@@ -622,7 +680,7 @@ describe('a stopped undo', () => {
+     await flushPromises()
+     expect(api.revertControl).not.toHaveBeenCalled()
+     const dialog = document.querySelector('[role="alertdialog"]')!
+-    expect(dialog.textContent).toContain('since the undo stopped are lost: art/bin.psd, art/notes.txt')
++    expect(dialog.textContent).toContain(`: ${lost}. New files are kept.`)
+     ;[...dialog.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!.click()
+     await flushPromises()
+     expect(api.revertControl).toHaveBeenCalledWith('/repos/a', action)
+diff --git a/ui/tests/unit/views_a.test.ts b/ui/tests/unit/views_a.test.ts
+index 10bbbd8..d7f82a3 100644
+--- a/ui/tests/unit/views_a.test.ts
++++ b/ui/tests/unit/views_a.test.ts
+@@ -221,12 +221,12 @@ describe('changes options', () => {
+     expect(c.preview).toBe('Stopped. 200 of 250 files were included. You can include the rest later.')
+   })
+ 
+-  it('unstage sends paths; Unstage all sends a dot', async () => {
++  it('unstage sends paths; Unstage all sends the included rows', async () => {
+     await open()
+     const c = useChangesStore()
+     api.unstage.mockResolvedValue({})
+     await c.unstageAll()
+-    expect(api.unstage).toHaveBeenCalledWith('/repos/hero', ['.'])
++    expect(api.unstage).toHaveBeenCalledWith('/repos/hero', ['a.psd'])
+     c.select('a.psd')
+     await c.excludeSelected()
+     expect(api.unstage).toHaveBeenLastCalledWith('/repos/hero', ['a.psd'])

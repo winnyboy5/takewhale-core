@@ -1,0 +1,13 @@
+Wed Dec 23 21:04:41 IST 2026
+main tree at 739fd9c2 fix(fsck): a broken seal in a keyed repo counts as damage again
+c778cc8fd91ef468 *./A/break-1.patch
+e5ca23db3a79f6bd *./A/break-2.patch
+d7557c30420e87c4 *./A/repair-exit.patch
+1b99cd99e9658190 *./A/round6-delta.patch
+0a60e63e8465147f *./A/tw-a.patch
+52d330c7b33a43f8 *./B-C-D-E.patch
+130fddf101a34e01 *./B/src.patch
+b3ecbb7d8ab0578e *./C/src.patch
+74bcaeb0f6c12d7a *./D/src.patch
+e8c77b85366958ec *./F/round7-delta.patch
+07810a81dd5737d9 *./F/ui.patch

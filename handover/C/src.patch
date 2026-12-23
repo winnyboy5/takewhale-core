@@ -1,0 +1,1841 @@
+diff --git a/crates/takewhale-cli/src/commands/cherrypick.rs b/crates/takewhale-cli/src/commands/cherrypick.rs
+index 991385e5..1dccc348 100644
+--- a/crates/takewhale-cli/src/commands/cherrypick.rs
++++ b/crates/takewhale-cli/src/commands/cherrypick.rs
+@@ -3,6 +3,7 @@
+ 
+ use super::super::output::{self, ConflictStop};
+ use super::super::repo::{create_storage_backend, find_repo_root};
++use crate::worktree_guard::HalfWritten;
+ use anyhow::{Context, Result};
+ use clap::Parser;
+ use console::style;
+@@ -322,7 +323,7 @@ impl CherryPickCmd {
+                                 // next. With nothing left after it there is
+                                 // nothing to continue, so leave no state.
+                                 if idx + 1 < self.commits.len() {
+-                                    self.save_cherrypick_state(repo_root, &resolved, idx)
++                                    self.save_cherrypick_state(repo_root, &resolved, idx, None)
+                                         .await?;
+                                 } else {
+                                     remove_state(repo_root)?;
+@@ -342,9 +343,14 @@ impl CherryPickCmd {
+                     // J3: only a conflict is a stop to resume. Any other
+                     // refusal leaves no state.
+                     if e.downcast_ref::<ConflictStop>().is_none() {
++                        // A half-written pick is saved, so it can be undone.
++                        if let Some(HalfWritten(writing)) = e.downcast_ref() {
++                            self.save_cherrypick_state(repo_root, &resolved, idx, Some(*writing))
++                                .await?;
++                        }
+                         return Err(e);
+                     }
+-                    self.save_cherrypick_state(repo_root, &resolved, idx)
++                    self.save_cherrypick_state(repo_root, &resolved, idx, None)
+                         .await?;
+ 
+                     if !output::machine_mode() {
+@@ -498,7 +504,9 @@ impl CherryPickCmd {
+         };
+         // Write temporary commit to get OID for checkout
+         let temp_oid = commit_to_checkout.write(odb.as_ref()).await?;
+-        checkout_mgr.checkout_commit(&temp_oid).await?;
++        if let Err(e) = checkout_mgr.checkout_commit(&temp_oid).await {
++            return Err(e.context(HalfWritten(temp_oid)));
++        }
+ 
+         // `--no-commit` leaves the result staged as changes on top of HEAD,
+         // deletions included (the commit path rebuilds nothing: the new
+@@ -770,6 +778,13 @@ impl CherryPickCmd {
+             );
+         }
+ 
++        if state.writing.is_some() {
++            anyhow::bail!(
++                "The last pick did not finish writing. \
++                 Run `takewhale cherry-pick --abort` or `--skip`."
++            );
++        }
++
+         // Create commit for current pick
+         let takewhale_dir = repo_root.join(".takewhale");
+         let storage = create_storage_backend(repo_root).await?;
+@@ -874,7 +889,15 @@ impl CherryPickCmd {
+         // to HEAD (other edits stay), index cleared, merge files removed. The
+         // stop is over; the rest saves a new state only if it conflicts.
+         if pending {
+-            crate::worktree_guard::drop_skipped_step(repo_root, &odb, &head_oid).await?;
++            let writing = state.writing.as_deref().map(Oid::from_hex).transpose()?;
++            crate::worktree_guard::drop_skipped_step(
++                repo_root,
++                &odb,
++                &head_oid,
++                &head_oid,
++                writing.as_ref(),
++            )
++            .await?;
+         }
+ 
+         // Continue with remaining commits (skip current)
+@@ -927,29 +950,23 @@ impl CherryPickCmd {
+ 
+             let original_oid = Oid::from_hex(original_head)?;
+ 
+-            // Update HEAD reference
+-            let head = refdb.read("HEAD").await?;
+-            if let Some(target) = head.target {
+-                let reset_ref = Ref::new_direct(target, original_oid);
+-                refdb.write(&reset_ref).await?;
+-            }
+-
+-            // Restore working directory. WT-1: an abort must not take
+-            // untracked files with it.
+-            let tracked = crate::worktree_guard::tracked_paths_with_staged(
++            // Put back the files the picks changed; other edits and untracked
++            // files are kept (C9). The branch moves after the files.
++            let head_oid = refdb.resolve("HEAD").await?;
++            let writing = state.writing.as_deref().map(Oid::from_hex).transpose()?;
++            crate::worktree_guard::drop_skipped_step(
+                 repo_root,
+                 &odb,
+-                Some(&original_oid),
++                &head_oid,
++                &original_oid,
++                writing.as_ref(),
+             )
+             .await?;
+-            let checkout_mgr = takewhale_versioning::CheckoutManager::new(&odb, repo_root)
+-                .with_tracked_paths(tracked);
+-            checkout_mgr.checkout_commit(&original_oid).await?;
+ 
+-            // The index still stages the conflict; an empty one means clean.
+-            let mut index = Index::load(repo_root)?;
+-            index.clear();
+-            index.save(repo_root)?;
++            // Update HEAD reference
++            let head = refdb.read("HEAD").await?;
++            let target = head.target.unwrap_or_else(|| "HEAD".to_owned());
++            refdb.write(&Ref::new_direct(target, original_oid)).await?;
+         }
+ 
+         // Clean up state
+@@ -968,6 +985,7 @@ impl CherryPickCmd {
+         repo_root: &std::path::Path,
+         all_commits: &[String],
+         current_idx: usize,
++        writing: Option<Oid>,
+     ) -> Result<()> {
+         let takewhale_dir = repo_root.join(".takewhale");
+         let refdb = RefDatabase::new(&takewhale_dir);
+@@ -981,6 +999,7 @@ impl CherryPickCmd {
+             original_head: Some(original_head),
+             current_commit,
+             remaining_commits,
++            writing: writing.map(|o| o.to_hex()),
+         };
+ 
+         let state_json = serde_json::to_string_pretty(&state)?;
+@@ -1039,6 +1058,7 @@ fn write_rest_state(repo_root: &std::path::Path, head: Oid, remaining: &[String]
+         original_head: Some(head.to_hex()),
+         current_commit: None,
+         remaining_commits: remaining.to_vec(),
++        writing: None,
+     };
+     std::fs::write(
+         repo_root.join(".takewhale/CHERRY_PICK_STATE"),
+@@ -1059,6 +1079,8 @@ struct CherryPickState {
+     original_head: Option<String>,
+     current_commit: Option<String>,
+     remaining_commits: Vec<String>,
++    /// The version whose checkout stopped part-way.
++    writing: Option<String>,
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/takewhale-cli/src/commands/merge.rs b/crates/takewhale-cli/src/commands/merge.rs
+index 919d6fbf..0992f55d 100644
+--- a/crates/takewhale-cli/src/commands/merge.rs
++++ b/crates/takewhale-cli/src/commands/merge.rs
+@@ -199,29 +199,11 @@ impl MergeCmd {
+             }
+         };
+ 
+-        // WT-3: merge had no pre-flight dirty check at all. Refuse before any
+-        // ref or working-tree write, so a refusal leaves nothing half done.
+         // BUG-008: an unsafe path is the more useful thing to report first.
+         crate::repo::ensure_no_unsafe_paths(&odb, &repo_root, &[our_oid, their_oid]).await?;
+-        // A fast-forward writes exactly their tree; a true merge writes a
+-        // merged one, so only the first may treat equal bytes as safe.
+         let ff = takewhale_versioning::LcaFinder::new(odb.clone())
+             .is_ancestor(&our_oid, &their_oid)
+             .await?;
+-        let at_risk = if ff {
+-            crate::worktree_guard::AtRisk::check_exact(
+-                &repo_root,
+-                &odb,
+-                Some(&our_oid),
+-                Some(&their_oid),
+-            )
+-            .await?
+-        } else {
+-            crate::worktree_guard::AtRisk::check(&repo_root, &odb, Some(&our_oid), Some(&their_oid))
+-                .await?
+-        };
+-        at_risk.ensure_clean("merge")?;
+-
+         // WT-1: bound what the post-merge checkouts below may delete.
+         let tracked =
+             crate::worktree_guard::tracked_paths(&repo_root, &odb, Some(&our_oid)).await?;
+@@ -253,14 +235,44 @@ impl MergeCmd {
+ 
+         let result = engine.merge(&our_oid, &their_oid, strategy).await?;
+ 
+-        // BUG-025: nothing new on their side (same commit, or theirs is already
+-        // part of ours): no commit, whatever the flags.
+-        if our_oid == their_oid
++        let up_to_date = our_oid == their_oid
+             || result
+                 .fast_forward
+                 .as_ref()
+-                .is_some_and(|f| !f.is_fast_forward)
+-        {
++                .is_some_and(|f| !f.is_fast_forward);
++        let commits_a_merge = !up_to_date
++            && !(ff && (self.squash || self.ff_only || !self.no_ff))
++            && result.conflicts.is_empty()
++            && !self.no_commit;
++
++        // WT-3: refuse before any ref or working-tree write. A fast-forward
++        // writes exactly their tree, so equal bytes are safe. A true merge
++        // that commits writes a merged tree: it is checked below, against the
++        // merge commit itself (D12).
++        if !commits_a_merge {
++            let at_risk = if ff {
++                crate::worktree_guard::AtRisk::check_exact(
++                    &repo_root,
++                    &odb,
++                    Some(&our_oid),
++                    Some(&their_oid),
++                )
++                .await?
++            } else {
++                crate::worktree_guard::AtRisk::check(
++                    &repo_root,
++                    &odb,
++                    Some(&our_oid),
++                    Some(&their_oid),
++                )
++                .await?
++            };
++            at_risk.ensure_clean("merge")?;
++        }
++
++        // BUG-025: nothing new on their side (same commit, or theirs is already
++        // part of ours): no commit, whatever the flags.
++        if up_to_date {
+             if output::machine_mode() {
+                 return output::emit_ok(&merge_report("merge", "up_to_date", None));
+             }
+@@ -279,7 +291,7 @@ impl MergeCmd {
+         }
+ 
+         // A true merge can stop on a conflict: the index must match HEAD first.
+-        if result.fast_forward.is_none() {
++        if result.fast_forward.is_none() && !commits_a_merge {
+             crate::worktree_guard::ensure_index_clean(&repo_root, &odb, Some(&our_oid), "merge")
+                 .await?;
+         }
+@@ -309,6 +321,14 @@ impl MergeCmd {
+                 squash_commit.check_case_collisions(&odb).await?;
+                 let commit_data = squash_commit.serialize()?;
+                 let commit_oid = odb.write(ObjectType::Commit, &commit_data).await?;
++                // D12: files first, branch last, so a checkout that stops
++                // part-way leaves the branch unmoved and can be run again.
++                let checkout_mgr =
++                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
++                checkout_mgr
++                    .checkout_commit(&commit_oid)
++                    .await
++                    .context("Failed to update working directory after squash merge")?;
+                 if let Some(ref target) = head_target {
+                     let new_ref = Ref::new_direct(target.clone(), commit_oid);
+                     refdb.write(&new_ref).await?;
+@@ -316,12 +336,6 @@ impl MergeCmd {
+                     let new_ref = Ref::new_direct("HEAD".to_string(), commit_oid);
+                     refdb.write(&new_ref).await?;
+                 }
+-                let checkout_mgr =
+-                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+-                checkout_mgr
+-                    .checkout_commit(&commit_oid)
+-                    .await
+-                    .context("Failed to update working directory after squash merge")?;
+                 let reflog = Reflog::new(&storage_path);
+                 // #186: the configured identity, not a placeholder.
+                 let entry = crate::author::reflog_entry(
+@@ -355,6 +369,14 @@ impl MergeCmd {
+                     );
+                 }
+ 
++                // Update working directory to match the merged commit (ISS-008 fix)
++                let checkout_mgr =
++                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
++                checkout_mgr
++                    .checkout_commit(&their_oid)
++                    .await
++                    .context("Failed to update working directory after fast-forward merge")?;
++
+                 // Update HEAD to point to their commit
+                 if let Some(ref target) = head_target {
+                     let new_ref = Ref::new_direct(target.clone(), their_oid);
+@@ -364,14 +386,6 @@ impl MergeCmd {
+                     refdb.write(&new_ref).await?;
+                 }
+ 
+-                // Update working directory to match the merged commit (ISS-008 fix)
+-                let checkout_mgr =
+-                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+-                checkout_mgr
+-                    .checkout_commit(&their_oid)
+-                    .await
+-                    .context("Failed to update working directory after fast-forward merge")?;
+-
+                 // Record reflog entry
+                 let reflog = Reflog::new(&storage_path);
+                 let reflog_msg = format!("merge {}: fast-forward", branch);
+@@ -458,13 +472,22 @@ impl MergeCmd {
+             let commit_data = merge_commit.serialize()?;
+             let commit_oid = odb.write(ObjectType::Commit, &commit_data).await?;
+ 
+-            // Update HEAD
+-            if let Some(ref target) = head_target {
+-                let new_ref = Ref::new_direct(target.clone(), commit_oid);
+-                refdb.write(&new_ref).await?;
+-            } else {
+-                let new_ref = Ref::new_direct("HEAD".to_string(), commit_oid);
+-                refdb.write(&new_ref).await?;
++            crate::worktree_guard::AtRisk::check_exact(
++                &repo_root,
++                &odb,
++                Some(&our_oid),
++                Some(&commit_oid),
++            )
++            .await?
++            .ensure_clean("merge")?;
++            if result.fast_forward.is_none() {
++                crate::worktree_guard::ensure_index_clean(
++                    &repo_root,
++                    &odb,
++                    Some(&our_oid),
++                    "merge",
++                )
++                .await?;
+             }
+ 
+             // Update working directory to match the merged commit (ISS-008 fix)
+@@ -474,6 +497,15 @@ impl MergeCmd {
+                 .await
+                 .context("Failed to update working directory after merge commit")?;
+ 
++            // Update HEAD
++            if let Some(ref target) = head_target {
++                let new_ref = Ref::new_direct(target.clone(), commit_oid);
++                refdb.write(&new_ref).await?;
++            } else {
++                let new_ref = Ref::new_direct("HEAD".to_string(), commit_oid);
++                refdb.write(&new_ref).await?;
++            }
++
+             // Record reflog entry
+             let reflog = Reflog::new(&storage_path);
+             let reflog_msg = if self.squash {
+@@ -571,49 +603,38 @@ impl MergeCmd {
+             anyhow::bail!("There is no merge to abort (no merge in progress)");
+         }
+ 
+-        if had_merge_state {
+-            // Restore the working tree to the pre-merge commit and clear the
+-            // index. An empty index means "clean" (a normal commit clears it
+-            // too); leaving apply_merge_to_workdir's staged conflict entries
+-            // behind made `status` report everything as staged after an
+-            // abort, and left conflict-marker files sitting in the working
+-            // tree.
+-            let pre_merge_oid = if orig_head.exists() {
+-                let content =
+-                    std::fs::read_to_string(&orig_head).context("Failed to read ORIG_HEAD")?;
+-                Some(Oid::from_hex(content.trim())?)
+-            } else {
+-                let refdb = RefDatabase::new(&takewhale_dir);
+-                refdb.resolve("HEAD").await.ok()
+-            };
+-
+-            if let Some(pre_merge_oid) = pre_merge_oid {
+-                let storage = create_storage_backend(&repo_root).await?;
+-                let odb = Arc::new(ObjectDatabase::with_smart_compression(storage, 1000));
+-                // WT-1: an abort restores the pre-merge state; it must not
+-                // take untracked files with it. Tracked = pre-merge tree plus
+-                // whatever apply_merge_to_workdir staged.
+-                let tracked = crate::worktree_guard::tracked_paths_with_staged(
+-                    &repo_root,
+-                    &odb,
+-                    Some(&pre_merge_oid),
+-                )
+-                .await?;
+-                let checkout_mgr =
+-                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+-                checkout_mgr
+-                    .checkout_commit(&pre_merge_oid)
+-                    .await
+-                    .context("Failed to restore working directory on merge abort")?;
+-            }
++        // Put the files the merge changed back to the pre-merge commit and
++        // clear the index. Other edits and untracked files are kept (C9). An
++        // empty index means "clean"; leaving apply_merge_to_workdir's staged
++        // entries behind made `status` report everything as staged.
++        let pre_merge_oid = if orig_head.exists() {
++            let content =
++                std::fs::read_to_string(&orig_head).context("Failed to read ORIG_HEAD")?;
++            Some(Oid::from_hex(content.trim())?)
++        } else {
++            let refdb = RefDatabase::new(&takewhale_dir);
++            refdb.resolve("HEAD").await.ok()
++        };
+ 
++        // The merge files go last, so a failed restore leaves it resumable.
++        let cleaned = if let Some(pre_merge_oid) = pre_merge_oid {
++            let storage = create_storage_backend(&repo_root).await?;
++            let odb = ObjectDatabase::with_smart_compression(storage, 1000);
++            crate::worktree_guard::drop_skipped_step(
++                &repo_root,
++                &odb,
++                &pre_merge_oid,
++                &pre_merge_oid,
++                None,
++            )
++            .await
++            .context("Failed to restore working directory on merge abort")?
++        } else {
+             let mut index = Index::load(&repo_root)?;
+             index.clear();
+             index.save(&repo_root)?;
+-        }
+-
+-        // Last, so a failed restore above leaves the merge resumable.
+-        let cleaned = takewhale_versioning::clear_merge_state(&takewhale_dir)?;
++            takewhale_versioning::clear_merge_state(&takewhale_dir)?
++        };
+ 
+         if !self.quiet() {
+             println!(
+diff --git a/crates/takewhale-cli/src/commands/pull.rs b/crates/takewhale-cli/src/commands/pull.rs
+index feaaff55..e8e3f124 100644
+--- a/crates/takewhale-cli/src/commands/pull.rs
++++ b/crates/takewhale-cli/src/commands/pull.rs
+@@ -646,25 +646,6 @@ impl PullCmd {
+                     result = "fast_forward";
+                     new_head = Some(remote_oid.clone());
+                 } else {
+-                    // WT-3: refuse before the merge writes anything. The remote
+-                    // tip is the target: a conflict writes its added paths, so
+-                    // untracked files there must be checked, as `merge` does.
+-                    crate::worktree_guard::AtRisk::check(
+-                        &repo_root,
+-                        &odb,
+-                        Some(&head_oid),
+-                        Some(&remote_oid_parsed),
+-                    )
+-                    .await?
+-                    .ensure_clean("merge")?;
+-                    crate::worktree_guard::ensure_index_clean(
+-                        &repo_root,
+-                        &odb,
+-                        Some(&head_oid),
+-                        "merge",
+-                    )
+-                    .await?;
+-
+                     let merge_engine = takewhale_versioning::MergeEngine::new(Arc::clone(&odb));
+ 
+                     if self.verbose() {
+@@ -690,6 +671,23 @@ impl PullCmd {
+ 
+                     // Conflicts stop here exactly as `merge` does.
+                     if !merge_result.conflicts.is_empty() {
++                        // WT-3: the remote tip is the target: a conflict writes
++                        // its added paths, so untracked files there are checked.
++                        crate::worktree_guard::AtRisk::check(
++                            &repo_root,
++                            &odb,
++                            Some(&head_oid),
++                            Some(&remote_oid_parsed),
++                        )
++                        .await?
++                        .ensure_clean("merge")?;
++                        crate::worktree_guard::ensure_index_clean(
++                            &repo_root,
++                            &odb,
++                            Some(&head_oid),
++                            "merge",
++                        )
++                        .await?;
+                         return super::merge::stop_for_conflicts(
+                             &merge_result,
+                             &odb,
+@@ -715,6 +713,37 @@ impl PullCmd {
+                         );
+                         let commit_oid = merge_commit.write(&odb).await?;
+ 
++                        // D12: checked against the merged version itself, so
++                        // files a stopped checkout already wrote are safe.
++                        crate::worktree_guard::AtRisk::check_exact(
++                            &repo_root,
++                            &odb,
++                            Some(&head_oid),
++                            Some(&commit_oid),
++                        )
++                        .await?
++                        .ensure_clean("merge")?;
++                        crate::worktree_guard::ensure_index_clean(
++                            &repo_root,
++                            &odb,
++                            Some(&head_oid),
++                            "merge",
++                        )
++                        .await?;
++
++                        // Checkout working directory to match merge result,
++                        // bounded to tracked paths so untracked work survives
++                        // the rewrite (WT-1).
++                        let tracked =
++                            crate::worktree_guard::tracked_paths(&repo_root, &odb, Some(&head_oid))
++                                .await?;
++                        let checkout_mgr =
++                            CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
++                        let files_count = checkout_mgr.checkout_commit(&commit_oid).await?;
++                        if self.verbose() {
++                            println!("  Checked out {} files", files_count);
++                        }
++
+                         // Update HEAD to merge commit
+                         if let Some(target) = &head.target {
+                             // HEAD is symbolic, update the target branch
+@@ -729,19 +758,6 @@ impl PullCmd {
+                             );
+                             refdb.write(&head_ref).await?;
+                         }
+-
+-                        // Checkout working directory to match merge result,
+-                        // bounded to tracked paths so untracked work survives
+-                        // the rewrite (WT-1).
+-                        let tracked =
+-                            crate::worktree_guard::tracked_paths(&repo_root, &odb, Some(&head_oid))
+-                                .await?;
+-                        let checkout_mgr =
+-                            CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+-                        let files_count = checkout_mgr.checkout_commit(&commit_oid).await?;
+-                        if self.verbose() {
+-                            println!("  Checked out {} files", files_count);
+-                        }
+                         result = "merged";
+                         new_head = Some(commit_oid.to_hex());
+ 
+@@ -820,6 +836,17 @@ async fn fast_forward_to(
+         .await?
+         .ensure_clean("pull")?;
+ 
++    // Checkout working directory to match the new version. Bounded to tracked
++    // paths so untracked work is never collateral, even though the guard above
++    // already refused on collisions (WT-1). D12: files first, branch last, so
++    // a checkout that stops part-way can be run again.
++    let tracked = crate::worktree_guard::tracked_paths(repo_root, odb, head_oid.as_ref()).await?;
++    let checkout_mgr = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
++    let files_count = checkout_mgr.checkout_commit(oid).await?;
++    if verbose {
++        println!("  Checked out {} files", files_count);
++    }
++
+     // Update the right ref — symbolic HEAD updates the target branch, detached
+     // HEAD updates HEAD directly.
+     if let Some(target) = &head.target {
+@@ -830,16 +857,6 @@ async fn fast_forward_to(
+         refdb.write(&head_ref).await?;
+     }
+ 
+-    // Checkout working directory to match new HEAD. Bounded to tracked paths so
+-    // untracked work is never collateral, even though the guard above already
+-    // refused on collisions (WT-1).
+-    let tracked = crate::worktree_guard::tracked_paths(repo_root, odb, head_oid.as_ref()).await?;
+-    let checkout_mgr = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
+-    let files_count = checkout_mgr.checkout_commit(oid).await?;
+-    if verbose {
+-        println!("  Checked out {} files", files_count);
+-    }
+-
+     if !quiet {
+         println!(
+             "{} Fast-forwarded to {}",
+diff --git a/crates/takewhale-cli/src/commands/rebase.rs b/crates/takewhale-cli/src/commands/rebase.rs
+index 6fe9b2df..53888ae6 100644
+--- a/crates/takewhale-cli/src/commands/rebase.rs
++++ b/crates/takewhale-cli/src/commands/rebase.rs
+@@ -16,6 +16,10 @@ use super::super::output::{self, ConflictStop};
+ use super::super::repo::{create_storage_backend, find_repo_root};
+ use super::rebase_state::RebaseState;
+ 
++/// Added to the error of a rebase whose last checkout stopped part-way.
++const CHECKOUT_STOPPED: &str = "Failed to update working directory after rebase; the branch has not moved, \
++    run `takewhale rebase --continue`";
++
+ /// Rebase commits
+ #[derive(Parser, Debug)]
+ pub struct RebaseCmd {
+@@ -398,6 +402,19 @@ impl RebaseCmd {
+ 
+         match result {
+             Ok(new_head) => {
++                // D12: the saved state is now a finished rebase; files first,
++                // branch last, so `--continue` can finish a stopped checkout.
++                state.checkout_from = Some(current_oid);
++                state.save(&repo_root)?;
++
++                // Sync the working directory to the newly rebased tree
++                let checkout_mgr =
++                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
++                checkout_mgr
++                    .checkout_commit(&new_head)
++                    .await
++                    .context(CHECKOUT_STOPPED)?;
++
+                 // Update HEAD to point to new commit chain
+                 if let Some(ref target) = head_target {
+                     let new_ref = Ref::new_direct(target.clone(), new_head);
+@@ -407,14 +424,6 @@ impl RebaseCmd {
+                     refdb.write(&new_ref).await?;
+                 }
+ 
+-                // Sync the working directory to the newly rebased tree
+-                let checkout_mgr =
+-                    CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+-                checkout_mgr
+-                    .checkout_commit(&new_head)
+-                    .await
+-                    .context("Failed to update working directory after rebase")?;
+-
+                 // Clear rebase state on success
+                 RebaseState::clear(&repo_root)?;
+ 
+@@ -572,6 +581,10 @@ impl RebaseCmd {
+                 // working tree must hold ours (the new base) first, not the
+                 // old branch tip. Only paths that differ move; untracked
+                 // files are never touched.
++                // Recorded first: an abort or skip must know both versions a
++                // checkout stopped part-way can leave on disk.
++                state.checkout_from = Some(on_disk);
++                state.save(repo_root)?;
+                 *written = true;
+                 CheckoutManager::new(odb, repo_root)
+                     .checkout_diff(&on_disk, &new_parent)
+@@ -600,6 +613,7 @@ impl RebaseCmd {
+                     .collect();
+                 state.set_conflicts(conflict_paths);
+                 state.set_new_parent(new_parent);
++                state.checkout_from = None;
+                 state.save(repo_root)?;
+ 
+                 if !crate::output::machine_mode() {
+@@ -732,14 +746,15 @@ impl RebaseCmd {
+             .await
+             .context("Cannot read the commit this rebase started from; nothing was changed")?;
+ 
+-        // Put tracked files back to the original head, clear the index and the
+-        // merge files (BUG-026). Untracked files are kept. X2: the stop
+-        // checked out the new base, whose files go too.
+-        crate::worktree_guard::drop_conflict(
++        // Put the files the rebase changed back to the original head, clear
++        // the index and the merge files (BUG-026). Other edits and untracked
++        // files are kept (C9). X2: the stop checked out the new base.
++        crate::worktree_guard::drop_skipped_step(
+             repo_root,
+             &odb,
+-            &state.original_head,
+             &state.new_parent,
++            &state.original_head,
++            state.checkout_from.as_ref(),
+         )
+         .await?;
+ 
+@@ -756,7 +771,6 @@ impl RebaseCmd {
+ 
+         // Clear rebase state
+         RebaseState::clear(repo_root)?;
+-        takewhale_versioning::clear_merge_state(&storage_path)?;
+ 
+         if !self.quiet() {
+             println!(
+@@ -836,13 +850,28 @@ impl RebaseCmd {
+                 .map(|e| e.path.clone())
+                 .chain(index.deleted_paths().cloned())
+                 .collect();
+-            let mut edited = crate::worktree_guard::AtRisk::check(
+-                repo_root,
+-                &odb,
+-                Some(&state.new_parent),
+-                None,
+-            )
+-            .await?;
++            // D12: after a final checkout stopped part-way, files already
++            // holding the final bytes are as expected as untouched ones.
++            let mut edited = match state.checkout_from {
++                Some(from) => {
++                    crate::worktree_guard::AtRisk::check_exact(
++                        repo_root,
++                        &odb,
++                        Some(&from),
++                        Some(&state.new_parent),
++                    )
++                    .await?
++                }
++                None => {
++                    crate::worktree_guard::AtRisk::check(
++                        repo_root,
++                        &odb,
++                        Some(&state.new_parent),
++                        None,
++                    )
++                    .await?
++                }
++            };
+             edited.modified.retain(|p| !staged.contains(p));
+             // F1: a staged path is the user's again once its file differs
+             // from what was staged.
+@@ -865,12 +894,17 @@ impl RebaseCmd {
+         // WT-1: bound what the checkouts below may delete to files tracked at
+         // the pre-rebase HEAD (plus anything staged during conflict
+         // resolution) — untracked work is not the rebase's to remove.
+-        let tracked = crate::worktree_guard::tracked_paths_with_staged(
++        let mut tracked = crate::worktree_guard::tracked_paths_with_staged(
+             repo_root,
+             &odb,
+             Some(&state.original_head),
+         )
+         .await?;
++        // A stopped final checkout may have left files of this version too.
++        tracked.extend(
++            crate::worktree_guard::tracked_paths(repo_root, &odb, state.checkout_from.as_ref())
++                .await?,
++        );
+ 
+         // WT-4: finish the commit that conflicted before moving on.
+         //
+@@ -927,6 +961,12 @@ impl RebaseCmd {
+ 
+         if remaining_commits.is_empty() {
+             // No more commits, finalize
++            let checkout_mgr = CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
++            checkout_mgr
++                .checkout_commit(&state.new_parent)
++                .await
++                .context(CHECKOUT_STOPPED)?;
++
+             if let Some(ref branch) = state.original_branch {
+                 let new_ref = Ref::new_direct(branch.clone(), state.new_parent);
+                 refdb.write(&new_ref).await?;
+@@ -935,12 +975,6 @@ impl RebaseCmd {
+                 refdb.write(&new_ref).await?;
+             }
+ 
+-            let checkout_mgr = CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
+-            checkout_mgr
+-                .checkout_commit(&state.new_parent)
+-                .await
+-                .context("Failed to update working directory after rebase")?;
+-
+             RebaseState::clear(repo_root)?;
+ 
+             if !self.quiet() {
+@@ -965,6 +999,16 @@ impl RebaseCmd {
+ 
+         match result {
+             Ok(new_head) => {
++                state.checkout_from = Some(on_disk);
++                state.save(repo_root)?;
++
++                let checkout_mgr =
++                    CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
++                checkout_mgr
++                    .checkout_commit(&new_head)
++                    .await
++                    .context(CHECKOUT_STOPPED)?;
++
+                 // Update HEAD
+                 if let Some(ref branch) = state.original_branch {
+                     let new_ref = Ref::new_direct(branch.clone(), new_head);
+@@ -974,13 +1018,6 @@ impl RebaseCmd {
+                     refdb.write(&new_ref).await?;
+                 }
+ 
+-                let checkout_mgr =
+-                    CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
+-                checkout_mgr
+-                    .checkout_commit(&new_head)
+-                    .await
+-                    .context("Failed to update working directory after rebase")?;
+-
+                 RebaseState::clear(repo_root)?;
+ 
+                 if !self.quiet() {
+@@ -1027,8 +1064,16 @@ impl RebaseCmd {
+         // clear the index and merge files; then drop the commit.
+         let storage = create_storage_backend(repo_root).await?;
+         let odb = ObjectDatabase::with_smart_compression(storage, 1000);
+-        crate::worktree_guard::drop_skipped_step(repo_root, &odb, &state.new_parent).await?;
++        crate::worktree_guard::drop_skipped_step(
++            repo_root,
++            &odb,
++            &state.new_parent,
++            &state.new_parent,
++            state.checkout_from.as_ref(),
++        )
++        .await?;
+         state.skip_current();
++        state.checkout_from = None;
+         state.save(repo_root)?;
+ 
+         // Continue with remaining
+diff --git a/crates/takewhale-cli/src/commands/rebase_state.rs b/crates/takewhale-cli/src/commands/rebase_state.rs
+index dd3ace9c..ce4ef215 100644
+--- a/crates/takewhale-cli/src/commands/rebase_state.rs
++++ b/crates/takewhale-cli/src/commands/rebase_state.rs
+@@ -42,6 +42,9 @@ pub struct RebaseState {
+     pub conflict_files: Vec<PathBuf>,
+     /// The new parent for the next commit to apply
+     pub new_parent: Oid,
++    /// The version the working tree held when the last checkout started. A
++    /// checkout that stopped part-way leaves a mix of it and `new_parent`.
++    pub checkout_from: Option<Oid>,
+ }
+ 
+ impl RebaseState {
+@@ -63,6 +66,7 @@ impl RebaseState {
+             total_commits: total,
+             conflict_files: Vec::new(),
+             new_parent: upstream,
++            checkout_from: None,
+         }
+     }
+ 
+diff --git a/crates/takewhale-cli/src/commands/reset.rs b/crates/takewhale-cli/src/commands/reset.rs
+index a7d5c371..136c5f55 100644
+--- a/crates/takewhale-cli/src/commands/reset.rs
++++ b/crates/takewhale-cli/src/commands/reset.rs
+@@ -210,7 +210,9 @@ impl ResetCmd {
+             )
+             .await?;
+             let mut discarded = std::mem::take(&mut at_risk.modified);
+-            at_risk.staged_collisions.clear();
++            // Staged work at a path the target brings is discarded too, and
++            // an edit made after staging must be asked about (C3).
++            discarded.append(&mut at_risk.staged_collisions);
+             at_risk.ensure_clean("reset --hard")?;
+             discarded.extend(
+                 crate::worktree_guard::staged_changes(repo_root, &odb, Some(&old_oid), &target_oid)
+@@ -311,6 +313,20 @@ impl ResetCmd {
+             Index::new().save(repo_root)?;
+         }
+ 
++        // C10: a hard reset ends a stopped merge, or `merge --continue` would
++        // still record it. A rebase, cherry-pick or revert writes the same
++        // files and keeps its own state, so those are left alone.
++        let sequencer = ["rebase-apply", "CHERRY_PICK_STATE", "REVERT_STATE"]
++            .iter()
++            .any(|marker| storage_path.join(marker).exists());
++        if mode == ResetMode::Hard
++            && !sequencer
++            && takewhale_versioning::clear_merge_state(storage_path)? > 0
++            && !self.quiet()
++        {
++            println!("{} The merge in progress was abandoned", style("✓").green());
++        }
++
+         if !self.quiet() {
+             let hex = target_oid.to_hex();
+             let short_oid = output::short_id(&hex, false);
+@@ -442,21 +458,36 @@ impl ResetCmd {
+         let mut unstaged_count = 0;
+ 
+         for path in &self.paths {
+-            if path == "." {
+-                index.clear();
+-                unstaged_count = 1;
+-                if !self.quiet() {
+-                    println!("{} Unstaged all files", style("✓").green());
+-                }
++            let all = path == ".";
++            let scope = PathBuf::from(if all {
++                String::new()
+             } else {
+-                let path_buf = PathBuf::from(path.replace('\\', "/"));
+-                if index.remove_entry(&path_buf).is_some() {
+-                    unstaged_count += 1;
+-                    if !self.quiet() {
+-                        println!("{} Unstaged: {}", style("✓").green(), path);
+-                    }
+-                } else if !self.quiet() {
++                path.replace('\\', "/")
++            });
++            // `starts_with` compares whole components: the path itself and
++            // everything below it, never `art2` for `art`. An empty argument
++            // names nothing. Conflict markers stay: only `add` settles those.
++            let hit =
++                |p: &&PathBuf| (all || !scope.as_os_str().is_empty()) && p.starts_with(&scope);
++            let files: Vec<PathBuf> = index
++                .entries()
++                .map(|e| &e.path)
++                .chain(index.deleted_paths())
++                .filter(hit)
++                .cloned()
++                .collect();
++            for file in &files {
++                index.remove_entry(file);
++                index.unmark_deleted(file);
++            }
++            unstaged_count += files.len() as u64;
++            if !self.quiet() {
++                if all {
++                    println!("{} Unstaged all files", style("✓").green());
++                } else if files.is_empty() {
+                     println!("{} Not staged: {}", style("ℹ").cyan(), path);
++                } else {
++                    println!("{} Unstaged: {}", style("✓").green(), path);
+                 }
+             }
+         }
+diff --git a/crates/takewhale-cli/src/commands/revert.rs b/crates/takewhale-cli/src/commands/revert.rs
+index 0596b248..0e8cb5e9 100644
+--- a/crates/takewhale-cli/src/commands/revert.rs
++++ b/crates/takewhale-cli/src/commands/revert.rs
+@@ -18,6 +18,7 @@ use takewhale_versioning::{
+ 
+ use super::super::output;
+ use super::super::repo::{create_storage_backend, find_repo_root};
++use crate::worktree_guard::HalfWritten;
+ 
+ /// Revert commits by creating inverse commits
+ #[derive(Parser, Debug)]
+@@ -110,16 +111,23 @@ struct RevertState {
+     /// X3: false when `commits[current_index]` has not run yet (the rest was
+     /// refused), so `--continue` has no conflict to commit first.
+     pending: bool,
++    /// The version whose checkout stopped part-way.
++    writing: Option<Oid>,
+ }
+ 
+ impl std::fmt::Display for RevertState {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let mark = match self.writing {
++            Some(oid) => format!(" writing {}", oid.to_hex()),
++            None if self.pending => String::new(),
++            None => " next".to_string(),
++        };
+         write!(
+             f,
+             "{}\n{}{}\n{}",
+             self.original_head.to_hex(),
+             self.current_index,
+-            if self.pending { "" } else { " next" },
++            mark,
+             self.commits.join("\n")
+         )
+     }
+@@ -131,9 +139,13 @@ impl RevertState {
+         if lines.len() < 3 {
+             anyhow::bail!("Invalid revert state file");
+         }
+-        let (index, pending) = match lines[1].strip_suffix(" next") {
++        let (index, writing) = match lines[1].split_once(" writing ") {
++            Some((i, oid)) => (i, Some(Oid::from_hex(oid)?)),
++            None => (lines[1], None),
++        };
++        let (index, pending) = match index.strip_suffix(" next") {
+             Some(i) => (i, false),
+-            None => (lines[1], true),
++            None => (index, true),
+         };
+ 
+         Ok(Self {
+@@ -141,6 +153,7 @@ impl RevertState {
+             current_index: index.parse()?,
+             commits: lines[2..].iter().map(|s| s.to_string()).collect(),
+             pending,
++            writing,
+         })
+     }
+ 
+@@ -266,14 +279,17 @@ impl RevertCmd {
+                     // X3: a refusal inside `--continue` / `--skip` (the state
+                     // exists) keeps this revert and the rest listed. A first
+                     // run's refusal leaves no state.
+-                    if stop.is_none() && !state_file.exists() {
++                    // A half-written revert is saved, so it can be undone.
++                    let writing = e.downcast_ref::<HalfWritten>().map(|h| h.0);
++                    if stop.is_none() && writing.is_none() && !state_file.exists() {
+                         return Err(e);
+                     }
+                     RevertState {
+                         commits: commits.to_vec(),
+                         current_index: i,
+                         original_head,
+-                        pending: stop.is_some(),
++                        pending: stop.is_some() || writing.is_some(),
++                        writing,
+                     }
+                     .save(&state_file)
+                     .await?;
+@@ -474,6 +490,13 @@ impl RevertCmd {
+ 
+             let new_commit_oid = revert_commit.write(odb).await?;
+ 
++            // Files first, branch last: a checkout that stops part-way leaves
++            // the branch unmoved.
++            let checkout_mgr = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
++            if let Err(e) = checkout_mgr.checkout_commit(&new_commit_oid).await {
++                return Err(e.context(HalfWritten(new_commit_oid)));
++            }
++
+             // Update refs
+             let current_branch = self.get_current_branch(storage_path).await?;
+             if let Some(ref branch) = current_branch {
+@@ -500,14 +523,6 @@ impl RevertCmd {
+                     .await?;
+             }
+ 
+-            // Update working tree to match the reverted state.
+-            // Without this, the working directory stays out-of-sync with HEAD.
+-            let checkout_mgr = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
+-            checkout_mgr
+-                .checkout_commit(&new_commit_oid)
+-                .await
+-                .context("Failed to update working directory after revert")?;
+-
+             if !self.quiet() {
+                 println!(
+                     "{} Created revert commit: {}",
+@@ -535,10 +550,9 @@ impl RevertCmd {
+             );
+             let temp_oid = temp_commit.write(odb).await?;
+             let checkout_mgr = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
+-            checkout_mgr
+-                .checkout_commit(&temp_oid)
+-                .await
+-                .context("Failed to update working directory after revert")?;
++            if let Err(e) = checkout_mgr.checkout_commit(&temp_oid).await {
++                return Err(e.context(HalfWritten(temp_oid)));
++            }
+ 
+             if !self.quiet() {
+                 println!(
+@@ -598,6 +612,12 @@ impl RevertCmd {
+         for spec in &state.commits {
+             Oid::from_hex(spec)?;
+         }
++        if state.writing.is_some() {
++            anyhow::bail!(
++                "The last revert did not finish writing. \
++                 Run `takewhale revert --abort` or `--skip`."
++            );
++        }
+ 
+         // X3: with no revert pending (the rest was refused), nothing is
+         // committed here; the rest starts at `current_index`.
+@@ -618,6 +638,7 @@ impl RevertCmd {
+             current_index: next,
+             original_head: state.original_head,
+             pending: false,
++            writing: None,
+         }
+         .save(&state_file)
+         .await?;
+@@ -718,8 +739,8 @@ impl RevertCmd {
+         let odb = Arc::new(ObjectDatabase::with_smart_compression(storage, 10000));
+         // Y1: with no conflict stopped (the rest was refused) an edit on disk
+         // is the user's. Refuse before any write rather than wipe it.
++        let head = refs.resolve("HEAD").await?;
+         if !state.pending {
+-            let head = refs.resolve("HEAD").await?;
+             crate::worktree_guard::AtRisk::check(
+                 repo_root,
+                 &odb,
+@@ -729,6 +750,18 @@ impl RevertCmd {
+             .await?
+             .ensure_clean("revert --abort")?;
+         }
++        // Put back the files the reverts changed; other edits and untracked
++        // files are kept (C9). The branch moves after the files.
++        crate::worktree_guard::drop_skipped_step(
++            repo_root,
++            &odb,
++            &head,
++            &state.original_head,
++            state.writing.as_ref(),
++        )
++        .await
++        .context("Failed to restore working directory on revert abort")?;
++
+         let current_branch = self.get_current_branch(storage_path).await?;
+         if let Some(ref branch) = current_branch {
+             refs.update(&format!("refs/heads/{}", branch), state.original_head, true)
+@@ -737,30 +770,7 @@ impl RevertCmd {
+             refs.update("HEAD", state.original_head, true).await?;
+         }
+ 
+-        // Restore the working tree to the pre-revert commit and clear the
+-        // index. An empty index means "clean" (a normal commit clears it
+-        // too); do_revert_single_commit's save_tree_to_index left the index
+-        // fully populated on conflict, so without this `status` would show
+-        // everything staged after an abort.
+-        // WT-1: an abort must not take untracked files with it.
+-        let tracked = crate::worktree_guard::tracked_paths_with_staged(
+-            repo_root,
+-            &odb,
+-            Some(&state.original_head),
+-        )
+-        .await?;
+-        let checkout_mgr = CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
+-        checkout_mgr
+-            .checkout_commit(&state.original_head)
+-            .await
+-            .context("Failed to restore working directory on revert abort")?;
+-
+-        let mut index = Index::load(repo_root)?;
+-        index.clear();
+-        index.save(repo_root)?;
+-
+         fs::remove_file(&state_file).await?;
+-        takewhale_versioning::clear_merge_state(storage_path)?;
+ 
+         if output::machine_mode() {
+             return output::emit_ok(&revert_report("abort", "aborted", Vec::new()));
+@@ -800,9 +810,15 @@ impl RevertCmd {
+         // X3: with no revert pending (the rest was refused), the skipped one
+         // never ran, so there is nothing to put back.
+         if state.pending {
+-            crate::worktree_guard::drop_skipped_step(repo_root, &odb, &head_oid)
+-                .await
+-                .context("Failed to restore working directory on revert skip")?;
++            crate::worktree_guard::drop_skipped_step(
++                repo_root,
++                &odb,
++                &head_oid,
++                &head_oid,
++                state.writing.as_ref(),
++            )
++            .await
++            .context("Failed to restore working directory on revert skip")?;
+         }
+ 
+         // B1: the skip ends this stop. The rest of the sequence runs now (a
+@@ -815,6 +831,7 @@ impl RevertCmd {
+                 current_index: next,
+                 original_head: state.original_head,
+                 pending: false,
++                writing: None,
+             }
+             .save(&state_file)
+             .await?;
+diff --git a/crates/takewhale-cli/src/worktree_guard.rs b/crates/takewhale-cli/src/worktree_guard.rs
+index cede3e0d..a872baa0 100644
+--- a/crates/takewhale-cli/src/worktree_guard.rs
++++ b/crates/takewhale-cli/src/worktree_guard.rs
+@@ -48,6 +48,9 @@ impl AtRisk {
+     /// `head` is `None` on an unborn HEAD — nothing is tracked, so nothing can
+     /// be "modified". `target` is `None` when the caller is not checking out a
+     /// commit at all (`sparse-checkout set`), which skips collision detection.
++    ///
++    /// A staged new file edited since it was staged is a collision whenever
++    /// `target` has its path, even with exactly the staged content.
+     pub async fn check(
+         repo_root: &Path,
+         odb: &ObjectDatabase,
+@@ -58,10 +61,12 @@ impl AtRisk {
+     }
+ 
+     /// [`Self::check`] for a command that writes exactly `target`'s tree
+-    /// (branch switch, bisect, fast-forward). A file already holding
+-    /// the target's bytes is then not at risk: the write is identical (a
+-    /// `stash push` before `bisect reset`, or a half-written bisect step). A
+-    /// merge, revert or rebase writes a different tree, so it must not use this.
++    /// (branch switch, bisect, fast-forward, or a merge commit written before
++    /// the check). A file already holding the target's bytes, tracked or not,
++    /// is then not at risk: the write is identical (a `stash push` before
++    /// `bisect reset`, or a checkout that stopped part-way and is run again).
++    /// Do not pass one side of a merge, revert or rebase as `target`: they
++    /// write a different tree.
+     pub async fn check_exact(
+         repo_root: &Path,
+         odb: &ObjectDatabase,
+@@ -177,16 +182,25 @@ impl AtRisk {
+                             .as_ref()
+                             .is_none_or(|b| b.get(p).map(|(o, _)| o) != Some(t))
+                     };
++                    let holds = |p: &PathBuf, oid: &Oid| {
++                        working_oid(repo_root, p, &stat).is_some_and(|(w, _)| w == *oid)
++                    };
+                     let mut hits: Vec<PathBuf> = untracked
+                         .into_iter()
+-                        .filter(|p| target_files.get(p).is_some_and(|(t, _)| changed(p, t)))
++                        .filter(|p| {
++                            target_files
++                                .get(p)
++                                .is_some_and(|(t, _)| changed(p, t) && !(exact && holds(p, t)))
++                        })
+                         .collect();
+                     hits.sort();
+                     let mut staged_hits: Vec<PathBuf> = staged_new
+                         .into_iter()
+                         .filter_map(|(p, staged)| {
+                             let (t, _) = target_files.get(&p)?;
+-                            (*t != staged && changed(&p, t)).then_some(p)
++                            let edited =
++                                working_oid(repo_root, &p, &stat).is_some_and(|(w, _)| w != staged);
++                            ((*t != staged || edited) && changed(&p, t)).then_some(p)
+                         })
+                         .collect();
+                     staged_hits.sort();
+@@ -432,46 +446,40 @@ pub fn restage_no_commit(repo_root: &Path, head_tree: &Tree, merged: &Tree) -> R
+     Ok(())
+ }
+ 
+-/// Drop a stopped operation's conflict: put every tracked file back to
+-/// `head` (untracked files are kept), clear the index and remove the merge
+-/// files, so no marker text or unresolved flag outlives the operation.
+-/// Files of `on_disk` (the commit the stop checked out) count as tracked too.
+-pub async fn drop_conflict(
+-    repo_root: &Path,
+-    odb: &ObjectDatabase,
+-    head: &Oid,
+-    on_disk: &Oid,
+-) -> Result<()> {
+-    let mut tracked = tracked_paths_with_staged(repo_root, odb, Some(head)).await?;
+-    tracked.extend(
+-        CheckoutManager::new(odb, repo_root)
+-            .tracked_files_at(on_disk)
+-            .await?
+-            .into_keys(),
+-    );
+-    CheckoutManager::new(odb, repo_root)
+-        .with_tracked_paths(tracked)
+-        .checkout_commit(head)
+-        .await?;
+-    let mut index = Index::load(repo_root)?;
+-    index.clear();
+-    index.save(repo_root)?;
+-    takewhale_versioning::clear_merge_state(&repo_root.join(".takewhale"))?;
+-    Ok(())
++/// Context of a checkout of this version that stopped part-way: the files it
++/// did write are the operation's, and [`drop_skipped_step`] puts them back.
++#[derive(Debug)]
++pub struct HalfWritten(pub Oid);
++
++impl std::fmt::Display for HalfWritten {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("The files were only partly written; `--abort` puts them back")
++    }
+ }
+ 
+-/// Drop the conflict of a step being skipped (`revert --skip`,
+-/// `cherry-pick --skip`). Only the paths the stopped step touched — staged
+-/// or unresolved — go back to `head`; other tracked files keep the user's
+-/// edits (J4) and untracked files are kept. Then the index and the merge
+-/// files are cleared. [`drop_conflict`] is the full restore an abort does.
+-pub async fn drop_skipped_step(repo_root: &Path, odb: &ObjectDatabase, head: &Oid) -> Result<()> {
++/// Drop a stopped step (`--skip` and `--abort` of revert, cherry-pick,
++/// rebase and merge). The working tree holds `current` plus what the step
++/// staged; only the paths where that differs from `target` are written, so
++/// other tracked files keep the user's edits (J4) and untracked files are
++/// kept. Then the index and the merge files are cleared; returns how many
++/// merge files were removed. The caller moves the branch, after this.
++///
++/// `also` is the other version an interrupted checkout may have left on disk:
++/// a file holding exactly its bytes is the operation's, not the user's edit.
++pub async fn drop_skipped_step(
++    repo_root: &Path,
++    odb: &ObjectDatabase,
++    current: &Oid,
++    target: &Oid,
++    also: Option<&Oid>,
++) -> Result<usize> {
+     let index = Index::load(repo_root)?;
+-    let head_tree = Tree::read(odb, &Commit::read(odb, head).await?.tree).await?;
++    let current_tree = Tree::read(odb, &Commit::read(odb, current).await?.tree).await?;
++    let target_tree = Tree::read(odb, &Commit::read(odb, target).await?.tree).await?;
+     let norm = |p: &Path| p.to_string_lossy().replace('\\', "/");
+ 
+-    // What the step left behind: HEAD with its staged changes on top.
+-    let mut left = head_tree.clone();
++    // What the step left behind: `current` with its staged changes on top.
++    let mut left = current_tree;
+     for p in index.deleted_paths() {
+         left.remove_entry(&norm(p));
+     }
+@@ -482,20 +490,32 @@ pub async fn drop_skipped_step(repo_root: &Path, odb: &ObjectDatabase, head: &Oi
+         let mode = FileMode::from_u32(e.mode).unwrap_or(FileMode::Regular);
+         left.add_entry(TreeEntry::new(norm(&e.path), mode, e.oid));
+     }
++    if let Some(also) = also {
++        let other = Tree::read(odb, &Commit::read(odb, also).await?.tree).await?;
++        let stat = takewhale_versioning::StatCache::load(repo_root);
++        for (name, e) in &other.entries {
++            if target_tree.entries.get(name).map(|t| t.oid) != Some(e.oid)
++                && working_oid(repo_root, Path::new(name), &stat).is_some_and(|(w, _)| w == e.oid)
++            {
++                left.add_entry(e.clone());
++            }
++        }
++    }
+     // An unresolved path's bytes are the step's whatever its entry says:
+-    // leaving it out of `left` makes the diff below always rewrite it.
++    // leaving it out of `left` makes the diff below always rewrite it. One
++    // that `target` lacks stays in, so that the diff deletes its file.
+     for p in index.unresolved_paths() {
+-        if head_tree.has_entry(&norm(&p)) {
++        if target_tree.has_entry(&norm(&p)) {
+             left.remove_entry(&norm(&p));
+         }
+     }
+ 
+-    // Differential checkout from that state to HEAD touches only the paths
++    // Differential checkout from that state to `target` touches only the paths
+     // that differ (sparse filter and case twins included).
+     let sig = || Signature::now("Takewhale".to_string(), "takewhale@local".to_string());
+     let left_commit = Commit::with_parents(
+         left.write(odb).await?,
+-        vec![*head],
++        vec![*current],
+         sig(),
+         sig(),
+         "skipped step".to_string(),
+@@ -503,14 +523,13 @@ pub async fn drop_skipped_step(repo_root: &Path, odb: &ObjectDatabase, head: &Oi
+     .write(odb)
+     .await?;
+     CheckoutManager::new(odb, repo_root)
+-        .checkout_diff(&left_commit, head)
++        .checkout_diff(&left_commit, target)
+         .await?;
+ 
+     let mut index = index;
+     index.clear();
+     index.save(repo_root)?;
+-    takewhale_versioning::clear_merge_state(&repo_root.join(".takewhale"))?;
+-    Ok(())
++    takewhale_versioning::clear_merge_state(&repo_root.join(".takewhale"))
+ }
+ 
+ /// Working-tree files that are neither tracked nor ignored.
+diff --git a/crates/takewhale-cli/tests/cli_branch_and_files_test.rs b/crates/takewhale-cli/tests/cli_branch_and_files_test.rs
+new file mode 100644
+index 00000000..eac1eef8
+--- /dev/null
++++ b/crates/takewhale-cli/tests/cli_branch_and_files_test.rs
+@@ -0,0 +1,418 @@
++// SPDX-License-Identifier: BUSL-1.1
++// Copyright (C) 2025-2026 Aswin Krishnamoorthy
++
++//! The branch and the files move together: abort keeps unrelated unsaved
++//! edits (C9), a checkout that stops part-way leaves the branch unmoved and
++//! can be run again (D12), a staged new file edited afterwards is not
++//! overwritten (C3), and `reset --hard` ends a stopped merge (C10).
++
++use assert_cmd::Command;
++use std::fs;
++use std::path::Path;
++use std::sync::Arc;
++use tempfile::TempDir;
++
++#[allow(deprecated)]
++fn takewhale(dir: &Path) -> Command {
++    let mut c = Command::cargo_bin("takewhale").unwrap();
++    c.env("TAKEWHALE_AUTHOR_NAME", "Test User")
++        .env("TAKEWHALE_AUTHOR_EMAIL", "test@example.com")
++        .env("TAKEWHALE_NO_KEYRING", "1")
++        .current_dir(dir);
++    c
++}
++
++fn ok(dir: &Path, args: &[&str]) {
++    takewhale(dir).args(args).assert().success();
++}
++
++fn fails(dir: &Path, args: &[&str]) {
++    takewhale(dir).args(args).assert().failure();
++}
++
++fn write(dir: &Path, name: &str, body: &str) {
++    let path = dir.join(name);
++    fs::create_dir_all(path.parent().unwrap()).unwrap();
++    fs::write(path, body).unwrap();
++}
++
++fn read(dir: &Path, name: &str) -> String {
++    fs::read_to_string(dir.join(name)).unwrap()
++}
++
++fn branch(dir: &Path, name: &str) -> String {
++    read(dir, &format!(".takewhale/refs/heads/{name}"))
++}
++
++fn commit(dir: &Path, files: &[(&str, &str)], message: &str) {
++    for (name, body) in files {
++        write(dir, name, body);
++    }
++    ok(dir, &["add", "--all"]);
++    ok(dir, &["commit", "-m", message]);
++}
++
++/// `main` and `feature` both change `c.txt`; `other.txt` is left alone.
++/// Ends on `main`.
++fn clashing_repo() -> TempDir {
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    ok(d, &["init", "-q"]);
++    commit(d, &[("c.txt", "base\n"), ("other.txt", "other\n")], "base");
++    ok(d, &["branch", "create", "feature"]);
++    ok(d, &["branch", "switch", "feature"]);
++    commit(d, &[("c.txt", "feature line\n")], "feature");
++    ok(d, &["branch", "switch", "main"]);
++    commit(d, &[("c.txt", "main line\n")], "main");
++    t
++}
++
++/// Edit an unrelated file and add an untracked one during a stop, abort, and
++/// check both survive while the clashed file is restored.
++fn abort_keeps_other_work(dir: &Path, command: &str, on: &str, clashed: &str) {
++    let tip = branch(dir, on);
++    write(dir, "other.txt", "unsaved edit\n");
++    write(dir, "untracked.txt", "mine\n");
++    ok(dir, &[command, "--abort"]);
++    assert_eq!(read(dir, "other.txt"), "unsaved edit\n");
++    assert_eq!(read(dir, "untracked.txt"), "mine\n");
++    assert_eq!(read(dir, "c.txt"), clashed);
++    assert_eq!(branch(dir, on), tip);
++}
++
++#[test]
++fn merge_abort_keeps_unrelated_edits() {
++    let t = clashing_repo();
++    fails(t.path(), &["merge", "feature"]);
++    abort_keeps_other_work(t.path(), "merge", "main", "main line\n");
++}
++
++#[test]
++fn rebase_abort_keeps_unrelated_edits() {
++    let t = clashing_repo();
++    let d = t.path();
++    ok(d, &["branch", "switch", "feature"]);
++    fails(d, &["rebase", "main"]);
++    abort_keeps_other_work(d, "rebase", "feature", "feature line\n");
++}
++
++#[test]
++fn cherry_pick_abort_keeps_unrelated_edits() {
++    let t = clashing_repo();
++    fails(t.path(), &["cherry-pick", "feature"]);
++    abort_keeps_other_work(t.path(), "cherry-pick", "main", "main line\n");
++}
++
++#[test]
++fn revert_abort_keeps_unrelated_edits() {
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    ok(d, &["init", "-q"]);
++    commit(d, &[("c.txt", "one\n"), ("other.txt", "other\n")], "one");
++    commit(d, &[("c.txt", "two\n")], "two");
++    commit(d, &[("c.txt", "three\n")], "three");
++    fails(d, &["revert", "HEAD~1"]);
++    abort_keeps_other_work(d, "revert", "main", "three\n");
++}
++
++/// Keeps `locked/h.txt` from being replaced until dropped: held open without
++/// sharing on Windows, a read-only folder elsewhere.
++#[cfg(windows)]
++fn lock(dir: &Path) -> fs::File {
++    use std::os::windows::fs::OpenOptionsExt;
++    fs::OpenOptions::new()
++        .read(true)
++        .share_mode(0)
++        .open(dir.join("locked/h.txt"))
++        .unwrap()
++}
++
++#[cfg(unix)]
++struct Lock(std::path::PathBuf);
++
++#[cfg(unix)]
++impl Drop for Lock {
++    fn drop(&mut self) {
++        use std::os::unix::fs::PermissionsExt;
++        fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755)).unwrap();
++    }
++}
++
++#[cfg(unix)]
++fn lock(dir: &Path) -> Lock {
++    use std::os::unix::fs::PermissionsExt;
++    let folder = dir.join("locked");
++    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
++    Lock(folder)
++}
++
++/// `feature` changes `a.txt` and `locked/h.txt` and adds `new.txt`; with
++/// `diverged`, `main` has a commit of its own too. Ends on `main`.
++fn ahead_repo(diverged: bool) -> TempDir {
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    ok(d, &["init", "-q"]);
++    commit(d, &[("a.txt", "a1\n"), ("locked/h.txt", "h1\n")], "base");
++    ok(d, &["branch", "create", "feature"]);
++    ok(d, &["branch", "switch", "feature"]);
++    commit(
++        d,
++        &[
++            ("a.txt", "a2 longer\n"),
++            ("locked/h.txt", "h2 longer\n"),
++            ("new.txt", "new\n"),
++        ],
++        "feature",
++    );
++    ok(d, &["branch", "switch", "main"]);
++    if diverged {
++        commit(d, &[("m.txt", "main only\n")], "main");
++    }
++    t
++}
++
++fn assert_merged(dir: &Path) {
++    assert_eq!(read(dir, "a.txt"), "a2 longer\n");
++    assert_eq!(read(dir, "locked/h.txt"), "h2 longer\n");
++    assert_eq!(read(dir, "new.txt"), "new\n");
++}
++
++#[test]
++fn fast_forward_with_a_locked_file_can_be_run_again() {
++    let t = ahead_repo(false);
++    let d = t.path();
++    let before = branch(d, "main");
++    let held = lock(d);
++    fails(d, &["merge", "feature"]);
++    assert_eq!(branch(d, "main"), before, "the branch moved");
++    drop(held);
++    ok(d, &["merge", "feature"]);
++    assert_merged(d);
++    assert_eq!(branch(d, "main"), branch(d, "feature"));
++}
++
++#[test]
++fn true_merge_with_a_locked_file_can_be_run_again() {
++    let t = ahead_repo(true);
++    let d = t.path();
++    let before = branch(d, "main");
++    let held = lock(d);
++    fails(d, &["merge", "feature"]);
++    assert_eq!(branch(d, "main"), before, "the branch moved");
++    drop(held);
++    ok(d, &["merge", "feature"]);
++    assert_merged(d);
++    assert_eq!(read(d, "m.txt"), "main only\n");
++    assert_ne!(branch(d, "main"), before);
++}
++
++#[test]
++fn rebase_with_a_locked_file_can_be_continued() {
++    let t = ahead_repo(true);
++    let d = t.path();
++    // Rebasing `main` onto `feature` brings the locked file's new bytes.
++    let before = branch(d, "main");
++    let held = lock(d);
++    fails(d, &["rebase", "feature"]);
++    assert_eq!(branch(d, "main"), before, "the branch moved");
++    drop(held);
++    ok(d, &["rebase", "--continue"]);
++    assert_merged(d);
++    assert_eq!(read(d, "m.txt"), "main only\n");
++    assert_ne!(branch(d, "main"), before);
++}
++
++async fn start_test_server(repos_dir: std::path::PathBuf) -> String {
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let addr = listener.local_addr().unwrap();
++    let state = Arc::new(takewhale_server::AppState::new(repos_dir));
++    let app = takewhale_server::create_router(state);
++    tokio::spawn(async move {
++        axum::serve(listener, app).await.unwrap();
++    });
++    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
++    format!("http://{}", addr)
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn pull_with_a_locked_file_can_be_run_again() {
++    let repos_root = TempDir::new().unwrap();
++    let base_url = start_test_server(repos_root.path().to_path_buf()).await;
++    fs::create_dir_all(repos_root.path().join("d12")).unwrap();
++    let url = format!("{base_url}/d12");
++
++    let writer = TempDir::new().unwrap();
++    let w = writer.path();
++    ok(w, &["init", "-q"]);
++    commit(w, &[("a.txt", "a1\n"), ("locked/h.txt", "h1\n")], "base");
++    ok(w, &["remote", "add", "origin", &url]);
++    ok(w, &["push", "-u", "origin"]);
++
++    let reader = TempDir::new().unwrap();
++    ok(reader.path(), &["clone", &url, "r"]);
++    let r = reader.path().join("r");
++
++    commit(
++        w,
++        &[
++            ("a.txt", "a2 longer\n"),
++            ("locked/h.txt", "h2 longer\n"),
++            ("new.txt", "new\n"),
++        ],
++        "second",
++    );
++    ok(w, &["push"]);
++
++    let before = branch(&r, "main");
++    let held = lock(&r);
++    fails(&r, &["pull"]);
++    assert_eq!(branch(&r, "main"), before, "the branch moved");
++    drop(held);
++    ok(&r, &["pull"]);
++    assert_merged(&r);
++    assert_eq!(branch(&r, "main"), branch(w, "main"));
++}
++
++#[test]
++fn staged_new_file_edited_afterwards_is_not_overwritten() {
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    ok(d, &["init", "-q"]);
++    commit(d, &[("a.txt", "a\n")], "base");
++    ok(d, &["branch", "create", "feature"]);
++    ok(d, &["branch", "switch", "feature"]);
++    commit(d, &[("n.txt", "staged\n")], "feature");
++    ok(d, &["branch", "switch", "main"]);
++
++    write(d, "n.txt", "staged\n");
++    ok(d, &["add", "n.txt"]);
++    write(d, "n.txt", "edited after staging\n");
++
++    fails(d, &["branch", "switch", "feature"]);
++    assert_eq!(read(d, "n.txt"), "edited after staging\n");
++}
++
++#[test]
++fn reset_hard_ends_a_stopped_merge() {
++    let t = clashing_repo();
++    let d = t.path();
++    fails(d, &["merge", "feature"]);
++    ok(d, &["reset", "--hard", "--yes"]);
++    let tip = branch(d, "main");
++    // Something staged, so only the missing merge can make `--continue` refuse.
++    write(d, "other.txt", "new work\n");
++    ok(d, &["add", "other.txt"]);
++    fails(d, &["merge", "--continue"]);
++    assert_eq!(branch(d, "main"), tip);
++}
++
++#[test]
++fn rebase_abort_after_a_half_written_second_stop_restores_the_folder() {
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    ok(d, &["init", "-q"]);
++    commit(
++        d,
++        &[
++            ("c.txt", "base\n"),
++            ("d.txt", "base\n"),
++            ("locked/h.txt", "h1\n"),
++            ("other.txt", "other\n"),
++        ],
++        "base",
++    );
++    ok(d, &["branch", "create", "feature"]);
++    ok(d, &["branch", "switch", "feature"]);
++    commit(d, &[("c.txt", "feature c\n")], "first stop");
++    let clean = [("locked/h.txt", "h2 longer\n"), ("g.txt", "g\n")];
++    commit(d, &clean, "clean");
++    commit(d, &[("d.txt", "feature d\n")], "second stop");
++    ok(d, &["branch", "switch", "main"]);
++    let main = [
++        ("c.txt", "main c\n"),
++        ("d.txt", "main d\n"),
++        ("m.txt", "m\n"),
++    ];
++    commit(d, &main, "main");
++    ok(d, &["branch", "switch", "feature"]);
++    let tip = branch(d, "feature");
++
++    fails(d, &["rebase", "main"]);
++    write(d, "c.txt", "resolved c\n");
++    ok(d, &["add", "c.txt"]);
++    let held = lock(d);
++    fails(d, &["rebase", "--continue"]);
++    drop(held);
++    write(d, "other.txt", "unsaved edit\n");
++    ok(d, &["rebase", "--abort"]);
++
++    assert_eq!(read(d, "c.txt"), "feature c\n");
++    assert_eq!(read(d, "d.txt"), "feature d\n");
++    assert_eq!(read(d, "locked/h.txt"), "h2 longer\n");
++    assert_eq!(read(d, "g.txt"), "g\n");
++    assert!(!d.join("m.txt").exists());
++    assert_eq!(read(d, "other.txt"), "unsaved edit\n");
++    assert_eq!(branch(d, "feature"), tip);
++}
++
++/// `ahead_repo`'s folder as `main` left it, plus an edit made after the failure.
++fn assert_undone(dir: &Path, before: &str) {
++    assert_eq!(read(dir, "a.txt"), "a1\n");
++    assert_eq!(read(dir, "locked/h.txt"), "h1\n");
++    assert!(!dir.join("new.txt").exists());
++    assert_eq!(read(dir, "m.txt"), "unsaved edit\n");
++    assert_eq!(branch(dir, "main"), before);
++}
++
++#[test]
++fn cherry_pick_abort_undoes_a_half_written_pick() {
++    let t = ahead_repo(true);
++    let d = t.path();
++    let before = branch(d, "main");
++    let held = lock(d);
++    fails(d, &["cherry-pick", "feature"]);
++    drop(held);
++    write(d, "m.txt", "unsaved edit\n");
++    ok(d, &["cherry-pick", "--abort"]);
++    assert_undone(d, &before);
++}
++
++#[test]
++fn revert_abort_undoes_a_half_written_revert() {
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    ok(d, &["init", "-q"]);
++    let base = [
++        ("a.txt", "a1\n"),
++        ("locked/h.txt", "h1\n"),
++        ("m.txt", "m\n"),
++    ];
++    commit(d, &base, "base");
++    let second = [("a.txt", "a2 longer\n"), ("locked/h.txt", "h2 longer\n")];
++    commit(d, &second, "second");
++    let before = branch(d, "main");
++    let held = lock(d);
++    fails(d, &["revert", "HEAD"]);
++    assert_eq!(branch(d, "main"), before, "the branch moved");
++    drop(held);
++    write(d, "m.txt", "unsaved edit\n");
++    ok(d, &["revert", "--abort"]);
++    assert_eq!(read(d, "a.txt"), "a2 longer\n");
++    assert_eq!(read(d, "locked/h.txt"), "h2 longer\n");
++    assert_eq!(read(d, "m.txt"), "unsaved edit\n");
++    assert_eq!(branch(d, "main"), before);
++}
++
++#[test]
++fn cherry_pick_abort_moves_a_detached_head_back() {
++    let t = clashing_repo();
++    let d = t.path();
++    let start = branch(d, "main");
++    write(d, ".takewhale/HEAD", &start);
++    fails(d, &["cherry-pick", "feature"]);
++    // HEAD moved during the stop.
++    write(d, ".takewhale/HEAD", &branch(d, "feature"));
++    ok(d, &["cherry-pick", "--abort"]);
++    assert_eq!(read(d, ".takewhale/HEAD").trim(), start.trim());
++    assert_eq!(read(d, "c.txt"), "main line\n");
++}
+diff --git a/crates/takewhale-cli/tests/cli_reset_test.rs b/crates/takewhale-cli/tests/cli_reset_test.rs
+index 66d3c55f..81c84be2 100644
+--- a/crates/takewhale-cli/tests/cli_reset_test.rs
++++ b/crates/takewhale-cli/tests/cli_reset_test.rs
+@@ -872,3 +872,79 @@ fn soft_reset_over_a_deletion_keeps_the_deletion_staged() {
+     );
+     assert!(ls.contains("c.txt"), "{ls}");
+ }
++
++/// A repository with `art/a`, `art/b` and `art2/x` saved.
++fn art_repo() -> TempDir {
++    let t = TempDir::new().unwrap();
++    init_repo(t.path());
++    fs::create_dir(t.path().join("art")).unwrap();
++    fs::create_dir(t.path().join("art2")).unwrap();
++    for f in ["art/a", "art/b", "art2/x"] {
++        fs::write(t.path().join(f), "v1").unwrap();
++    }
++    run(t.path(), &["add", "-A"]);
++    run(t.path(), &["commit", "-m", "one"]);
++    t
++}
++
++fn run(dir: &Path, args: &[&str]) -> String {
++    let out = takewhale().args(args).current_dir(dir).assert().success();
++    String::from_utf8_lossy(&out.get_output().stdout).into_owned()
++}
++
++fn unstage(dir: &Path, path: &str) -> u64 {
++    let out = run(dir, &["--machine", "reset", "HEAD", "--", path]);
++    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
++    v["data"]["unstaged"].as_u64().unwrap()
++}
++
++#[test]
++fn reset_folder_takes_out_the_files_below_it_and_no_neighbour() {
++    let t = art_repo();
++    for f in ["art/a", "art/b", "art2/x"] {
++        fs::write(t.path().join(f), "version two").unwrap();
++    }
++    run(t.path(), &["add", "-A"]);
++
++    assert_eq!(unstage(t.path(), "art"), 2);
++    let st = run(t.path(), &["status", "--porcelain"]).replace('\\', "/");
++    for line in [" M art/a", " M art/b", "M  art2/x"] {
++        assert!(st.lines().any(|l| l == line), "{line}:\n{st}");
++    }
++    assert_eq!(
++        fs::read_to_string(t.path().join("art/a")).unwrap(),
++        "version two"
++    );
++    assert_eq!(unstage(t.path(), "art"), 0);
++}
++
++#[test]
++fn reset_takes_out_an_included_deletion_by_name_and_by_folder() {
++    let t = art_repo();
++    fs::remove_file(t.path().join("art/a")).unwrap();
++    fs::remove_file(t.path().join("art/b")).unwrap();
++    run(t.path(), &["add", "-A"]);
++
++    assert_eq!(unstage(t.path(), "art/a"), 1);
++    assert_eq!(unstage(t.path(), "art"), 1);
++    let st = run(t.path(), &["status", "--porcelain"]).replace('\\', "/");
++    for line in [" D art/a", " D art/b"] {
++        assert!(st.lines().any(|l| l == line), "{line}:\n{st}");
++    }
++    assert!(!t.path().join("art/a").exists());
++}
++
++#[test]
++fn reset_dot_counts_every_file_and_deletion() {
++    let t = art_repo();
++    fs::remove_file(t.path().join("art/a")).unwrap();
++    fs::write(t.path().join("art/b"), "version two").unwrap();
++    fs::write(t.path().join("new"), "n").unwrap();
++    run(t.path(), &["add", "-A"]);
++
++    assert_eq!(unstage(t.path(), "."), 3);
++    let st = run(t.path(), &["status", "--porcelain"]).replace('\\', "/");
++    for line in [" D art/a", " M art/b", "?? new"] {
++        assert!(st.lines().any(|l| l == line), "{line}:\n{st}");
++    }
++}

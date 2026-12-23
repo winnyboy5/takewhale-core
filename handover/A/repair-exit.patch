@@ -1,0 +1,269 @@
+diff --git a/book/src/advanced/backup-recovery.md b/book/src/advanced/backup-recovery.md
+--- a/book/src/advanced/backup-recovery.md
++++ b/book/src/advanced/backup-recovery.md
+@@ -150,6 +150,7 @@
+ ```
+ 
+ This checks the server's copy and sends again anything the server reports as damaged.
++It ends with an error if something cannot be repaired. Then run it on another computer that still has the files.
+ 
+ ### Bring back a deleted branch
+ 
+diff --git a/book/src/cli/push.md b/book/src/cli/push.md
+--- a/book/src/cli/push.md
++++ b/book/src/cli/push.md
+@@ -106,6 +106,12 @@
+ 
+ Use this when you think the server holds a broken chunk. Your local copy is the source of truth.
+ 
++Takewhale repairs everything it can. If something cannot be repaired, the command ends with a non-zero exit code.
++The message shows how many objects were repaired, how many were not, and their first IDs.
++Run the same command on another computer that still has the files.
++
++With `--machine`, the error code is `unrepairable`, and `details` holds the counts and IDs.
++
+ ## Partial clones
+ 
+ A partial clone (made with `clone --partial`) does not hold every large file. So these limits apply:
+diff --git a/crates/takewhale-cli/src/commands/push.rs b/crates/takewhale-cli/src/commands/push.rs
+--- a/crates/takewhale-cli/src/commands/push.rs
++++ b/crates/takewhale-cli/src/commands/push.rs
+@@ -780,7 +780,9 @@
+         // force re-upload any the server reports as corrupted. Runs even when refs
+         // are already up to date - that's exactly the poisoned-remote scenario
+         // (BUG-RM-3), since ordinary push dedup never re-checks content once the
+-        // server claims to already have a chunk.
++        // server claims to already have a chunk. What could not be repaired
++        // fails the command, after everything else is done.
++        let mut unrepaired = None;
+         if self.repair {
+             if !self.quiet() {
+                 println!("{} Verifying remote chunk integrity...", style("🔧").cyan());
+@@ -801,18 +803,17 @@
+                     report.repaired,
+                     report.unrepairable.len()
+                 );
+-                if !report.unrepairable.is_empty() {
+-                    println!(
+-                        "  {} unrepairable (missing locally, rejected or kept by the server, or the server was unavailable): {:?}",
+-                        style("⚠").yellow(),
+-                        &report.unrepairable[..report.unrepairable.len().min(5)]
+-                    );
+-                }
++            }
++            if !report.unrepairable.is_empty() {
++                unrepaired = Some(unrepairable_error(&report, remote));
+             }
+         }
+ 
+         // If all refs are up-to-date, exit early
+         if updates.is_empty() {
++            if let Some(e) = unrepaired {
++                return Err(e.into());
++            }
+             if !self.quiet() {
+                 println!(
+                     "{} All {} refs already up to date",
+@@ -1216,6 +1217,10 @@
+             tracing::warn!("Failed to save operation stats: {}", e);
+         }
+ 
++        if let Some(e) = unrepaired {
++            return Err(e.into());
++        }
++
+         if output::machine_mode() {
+             return output::emit_ok(&PushReport {
+                 remote: remote.to_string(),
+@@ -1232,6 +1237,26 @@
+         }
+         Ok(())
+     }
++}
++
++fn unrepairable_error(
++    report: &takewhale_protocol::RepairReport,
++    remote: &str,
++) -> crate::output::CodedError {
++    let (repaired, bad) = (report.repaired, report.unrepairable.len());
++    let ids = report.unrepairable[..bad.min(5)].join(", ");
++    crate::output::CodedError::new(
++        "unrepairable",
++        format!(
++            "{bad} damaged object(s) on the server could not be repaired; {repaired} repaired.\n\n\
++             Not repaired (missing here, rejected or kept by the server, or the server was \
++             unavailable): {ids}\n\n\
++             On another computer that still has these files, run: takewhale push {remote} --repair"
++        ),
++    )
++    .with_details(format!(
++        "repaired: {repaired}; unrepairable: {bad}; ids: {ids}"
++    ))
+ }
+ 
+ /// A remote URL as a server identity (#180): no user name, password, query or
+diff --git a/crates/takewhale-cli/src/main.rs b/crates/takewhale-cli/src/main.rs
+--- a/crates/takewhale-cli/src/main.rs
++++ b/crates/takewhale-cli/src/main.rs
+@@ -690,7 +690,15 @@
+             }
+             if output::machine_mode() {
+                 let code = output::error_code(&e);
+-                output::emit_err(code, &takewhale_cli::friendly::scrubbed_chain(&e));
++                let details = e
++                    .chain()
++                    .find_map(|c| c.downcast_ref::<output::CodedError>())
++                    .and_then(|c| c.details.as_deref());
++                output::emit_err_details(
++                    code,
++                    &takewhale_cli::friendly::scrubbed_chain(&e),
++                    details,
++                );
+                 std::process::exit(if code == "json_unsupported" { 2 } else { 1 });
+             }
+             output::error(&format!(
+diff --git a/crates/takewhale-cli/src/output.rs b/crates/takewhale-cli/src/output.rs
+--- a/crates/takewhale-cli/src/output.rs
++++ b/crates/takewhale-cli/src/output.rs
+@@ -208,6 +208,8 @@
+ pub struct CodedError {
+     pub code: &'static str,
+     pub message: String,
++    /// Goes under `details` in the `--machine` envelope.
++    pub details: Option<String>,
+ }
+ 
+ impl CodedError {
+@@ -215,7 +217,13 @@
+         Self {
+             code,
+             message: message.into(),
++            details: None,
+         }
++    }
++
++    pub fn with_details(mut self, details: impl Into<String>) -> Self {
++        self.details = Some(details.into());
++        self
+     }
+ }
+ 
+diff --git a/crates/takewhale-cli/tests/cli_push_rechunk_test.rs b/crates/takewhale-cli/tests/cli_push_rechunk_test.rs
+--- a/crates/takewhale-cli/tests/cli_push_rechunk_test.rs
++++ b/crates/takewhale-cli/tests/cli_push_rechunk_test.rs
+@@ -383,3 +383,62 @@
+     assert!(has("manifests/", &oids[2]));
+     clone_and_check(&url, "clip.jpg", &oids);
+ }
++
++/// `push --repair` fails when anything stays damaged, after repairing the rest.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn push_repair_fails_when_something_cannot_be_repaired() {
++    let repos = TempDir::new().unwrap();
++    let (base, _server) = start_server(repos.path().to_path_buf()).await;
++    std::fs::create_dir_all(repos.path().join("ru")).unwrap();
++    let url = format!("{base}/ru");
++
++    let src = TempDir::new().unwrap();
++    human(src.path(), &["init", "-q"]);
++    let (good, lost) = (random(7, 4096), random(8, 4096));
++    std::fs::write(src.path().join("good.bin"), &good).unwrap();
++    std::fs::write(src.path().join("lost.bin"), &lost).unwrap();
++    human(src.path(), &["add", "good.bin", "lost.bin"]);
++    human(src.path(), &["commit", "-m", "two files"]);
++    human(src.path(), &["remote", "add", "origin", &url]);
++    human(src.path(), &["push", "origin", "main"]);
++
++    let good = takewhale_versioning::Oid::hash(&good).to_hex();
++    let lost = takewhale_versioning::Oid::hash(&lost).to_hex();
++    let stored = |root: PathBuf, oid: &str| -> PathBuf {
++        files_under(&root)
++            .into_iter()
++            .find(|p| p.file_name().is_some_and(|n| n == oid))
++            .unwrap_or_else(|| panic!("fixture: no loose object {oid} under {root:?}"))
++    };
++    for oid in [&good, &lost] {
++        std::fs::write(stored(repos.path().join("ru"), oid), b"damaged").unwrap();
++    }
++    let local = stored(src.path().join(".takewhale"), &lost);
++    let kept = std::fs::read(&local).unwrap();
++    std::fs::remove_file(&local).unwrap();
++
++    let repair = || {
++        let out = takewhale()
++            .args(["--machine", "push", "origin", "main", "--repair"])
++            .current_dir(src.path())
++            .output()
++            .unwrap();
++        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
++        (out.status.code(), v)
++    };
++
++    let (code, v) = repair();
++    assert_eq!(code, Some(1), "{v}");
++    assert_eq!(v["ok"], false, "{v}");
++    assert_eq!(v["error"]["code"], "unrepairable", "{v}");
++    let details = v["error"]["details"].as_str().unwrap();
++    assert!(
++        details.starts_with("repaired: 1; unrepairable: 1;") && details.contains(&lost),
++        "{v}"
++    );
++
++    std::fs::write(&local, kept).unwrap();
++    let (code, v) = repair();
++    assert_eq!(code, Some(0), "{v}");
++    assert_eq!(v["data"]["result"], "up_to_date", "{v}");
++}
+diff --git a/crates/takewhale-protocol/src/client/push.rs b/crates/takewhale-protocol/src/client/push.rs
+--- a/crates/takewhale-protocol/src/client/push.rs
++++ b/crates/takewhale-protocol/src/client/push.rs
+@@ -2655,15 +2655,31 @@
+         let invalid_objects = self.strong_verify_objects(&object_hexes, true).await?;
+         if !invalid_objects.is_empty() {
+             let invalid_set: HashSet<&str> = invalid_objects.iter().map(|s| s.as_str()).collect();
+-            let to_reupload: Vec<(Oid, ObjectType)> = objects
+-                .iter()
+-                .filter(|(oid, _)| invalid_set.contains(oid.to_hex().as_str()))
+-                .cloned()
+-                .collect();
++            let mut to_reupload: Vec<(Oid, ObjectType)> = Vec::new();
++            let mut sent = invalid_objects.clone();
++            for (oid, obj_type) in &objects {
++                let hex = oid.to_hex();
++                if !invalid_set.contains(hex.as_str()) {
++                    continue;
++                }
++                // One object this computer cannot read must not stop the
++                // repair of the others. A chunked file is healed by its chunks.
++                if !odb.is_chunked(oid).await.unwrap_or(false)
++                    && odb
++                        .stream_object_to(oid, &mut tokio::io::sink())
++                        .await
++                        .is_err()
++                {
++                    sent.retain(|h| *h != hex);
++                    unrepairable.push(hex);
++                    continue;
++                }
++                to_reupload.push((*oid, *obj_type));
++            }
+             let (pack, _, _) = self.generate_pack(odb, to_reupload, false).await?;
+             match self.upload_pack_file(&pack.path, pack.byte_len).await {
+-                Ok(()) => reuploaded.clone_from(&invalid_objects),
+-                Err(_) => unrepairable.extend(invalid_objects.iter().cloned()),
++                Ok(()) => reuploaded = sent,
++                Err(_) => unrepairable.extend(sent),
+             }
+         }
+ 
+diff --git a/ui/src/lib/errorText.ts b/ui/src/lib/errorText.ts
+--- a/ui/src/lib/errorText.ts
++++ b/ui/src/lib/errorText.ts
+@@ -21,6 +21,7 @@
+ const GENERIC = 'Something went wrong. Try again; if it keeps happening, open Details and send them to support.'
+ 
+ const TABLE: Record<string, Entry> = {
++  unrepairable: { text: 'Some damaged data on the server could not be repaired. Run the same repair from another computer that still has the files.', retry: false },
+   server_unreachable: { text: 'Cannot reach the server. Check the address and your network, then try again.', retry: true, own: true },
+   server_timeout: { text: 'The server did not answer in time. Check your connection and try again.', retry: true, own: true },
+   not_signed_in: { text: 'You are not signed in, or your sign-in expired. Sign in and try again.', retry: false, own: true },

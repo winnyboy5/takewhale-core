@@ -1,0 +1,2086 @@
+diff --git a/book/src/architecture/concepts.md b/book/src/architecture/concepts.md
+index f7a3da3c..d7b28dd0 100644
+--- a/book/src/architecture/concepts.md
++++ b/book/src/architecture/concepts.md
+@@ -130,7 +130,7 @@ When you merge a branch, Takewhale compares three versions: yours, theirs and th
+ | Both sides made the same change | The change is taken once |
+ | Both sides changed the same file in different ways | A conflict is reported |
+ 
+-Takewhale compares whole files, not lines. For a text conflict, it writes both whole versions into the file between `<<<<<<< ours` and `>>>>>>> theirs` lines. For a binary file, such as a PSD or a video, it keeps your side in the working folder and writes no markers. You make the file you want, run `takewhale add` on it, then run `takewhale merge --continue`.
++Takewhale compares whole files, not lines. For a text conflict, it writes both whole versions into the file between `<<<<<<< ours` and `>>>>>>> theirs` lines. For a binary file, such as a PSD or a video, it keeps your side in the working folder and writes no markers. You make the file you want, run `takewhale add` on it, then run `takewhale merge --continue`. `add` refuses a conflicted file that still holds those marker lines; pass `--keep-markers` to include it as it is.
+ 
+ You can also choose a strategy with `takewhale merge -s`:
+ 
+diff --git a/book/src/cli/add.md b/book/src/cli/add.md
+index 63b44051..98b5530e 100644
+--- a/book/src/cli/add.md
++++ b/book/src/cli/add.md
+@@ -25,6 +25,7 @@ takewhale add [OPTIONS] [PATHS]...
+ | `--ignore-removal` | Stage new and changed files, but not deletions. | off |
+ | `--dry-run` | Show what would be staged. Changes nothing. | off |
+ | `-f`, `--force` | Add a file even if `.takewhaleignore` lists it. | off |
++| `--keep-markers` | Add a conflicted file that still holds conflict markers. | off |
+ | `--no-chunking` | Store large files whole instead of in chunks. | chunking on |
+ | `--no-delta` | Do not store files as differences. | delta on |
+ | `--no-parallel` | Process one file at a time. | parallel |
+diff --git a/crates/takewhale-cli/src/commands/add.rs b/crates/takewhale-cli/src/commands/add.rs
+index b05d5edc..082872ca 100644
+--- a/crates/takewhale-cli/src/commands/add.rs
++++ b/crates/takewhale-cli/src/commands/add.rs
+@@ -20,6 +20,67 @@ use takewhale_versioning::{
+ /// #220: `commit --include` shows byte progress once its files reach this size.
+ pub const INCLUDE_PROGRESS_MIN_BYTES: u64 = 8 * 1024 * 1024;
+ 
++/// True for a file that still holds the engine's conflict markers: a line
++/// starting `<<<<<<< ours` and a later one starting `>>>>>>> theirs` (see
++/// `apply_merge_to_workdir`). A NUL byte means binary, which never gets
++/// markers. Read in small pieces, so a huge file or line is never held whole.
++fn holds_markers(path: &Path) -> std::io::Result<bool> {
++    use std::io::{BufRead, Read};
++    if !std::fs::metadata(path)?.is_file() {
++        return Ok(false);
++    }
++    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
++    let mut piece = Vec::new();
++    let (mut line_start, mut opened, mut closed) = (true, false, false);
++    loop {
++        piece.clear();
++        // Longer than either marker, so a line's first piece holds it whole.
++        if reader.by_ref().take(64).read_until(b'\n', &mut piece)? == 0 {
++            return Ok(closed);
++        }
++        if piece.contains(&0) {
++            return Ok(false);
++        }
++        if line_start {
++            closed |= opened && piece.starts_with(b">>>>>>> theirs");
++            opened |= piece.starts_with(b"<<<<<<< ours");
++        }
++        line_start = piece.ends_with(b"\n");
++    }
++}
++
++/// The repo-relative name of `file` if it is an unresolved clash that still
++/// holds conflict markers.
++fn still_marked(
++    repo_root: &Path,
++    file: &Path,
++    clashes: &HashSet<PathBuf>,
++) -> Result<Option<String>> {
++    let Ok(rel) = crate::repo::repo_relative(repo_root, file) else {
++        return Ok(None);
++    };
++    if !clashes.contains(&rel)
++        || !holds_markers(file).with_context(|| format!("Failed to read {}", rel.display()))?
++    {
++        return Ok(None);
++    }
++    Ok(Some(rel.to_string_lossy().replace('\\', "/")))
++}
++
++fn marked_refusal(marked: &[String]) -> anyhow::Error {
++    crate::output::CodedError::new(
++        "conflict_markers",
++        format!(
++            "{} file(s) still hold conflict markers and were not staged: {}. Repair the marked \
++             places (from `<<<<<<< ours` to `>>>>>>> theirs`) first, then run `takewhale add` \
++             again, or pass --keep-markers to stage them as they are.",
++            marked.len(),
++            marked.join(", ")
++        ),
++    )
++    .into()
++}
++
+ /// Stage files for commit (reusable by other commands like commit --include)
+ ///
+ /// This function performs the same staging logic as the add command, allowing
+@@ -81,6 +142,17 @@ pub async fn stage_files_for_commit(
+         f
+     });
+ 
++    // Checked before anything is staged.
++    let clashes: HashSet<PathBuf> = index.unresolved_paths().into_iter().collect();
++    let mut marked = Vec::new();
++    for path in paths.iter().map(Path::new).filter(|p| p.is_file()) {
++        let abs = dunce::canonicalize(path)?;
++        marked.extend(still_marked(&repo_root, &abs, &clashes)?);
++    }
++    if !marked.is_empty() {
++        return Err(marked_refusal(&marked));
++    }
++
+     // Stage each path sequentially
+     let mut added_count = 0u64;
+     for path_str in paths {
+@@ -247,6 +319,10 @@ pub struct AddCmd {
+     #[arg(short, long)]
+     pub force: bool,
+ 
++    /// Stage a conflicted file even though it still holds conflict markers
++    #[arg(long)]
++    pub keep_markers: bool,
++
+     /// Ignore removal of files in the index
+     #[arg(long)]
+     pub ignore_removal: bool,
+@@ -337,8 +413,10 @@ fn folder_is_absent(e: &std::io::Error) -> bool {
+ 
+ impl ExactNames {
+     /// True when every component of `rel` is present under `root` with
+-    /// exactly this spelling. A missing folder holds nothing; a folder that
+-    /// cannot be read is an error naming it.
++    /// exactly this spelling and the last one is not a folder (a folder that
++    /// took a file's name means the file is gone; a link to a folder is not).
++    /// A missing folder holds nothing; a folder that cannot be read is an
++    /// error naming it.
+     fn exists_exact(&mut self, root: &Path, rel: &Path) -> Result<bool> {
+         let mut dir = root.to_path_buf();
+         for part in rel.components() {
+@@ -363,7 +441,7 @@ impl ExactNames {
+             }
+             dir.push(name);
+         }
+-        Ok(true)
++        Ok(!std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()))
+     }
+ }
+ 
+@@ -578,7 +656,29 @@ impl AddCmd {
+             .collect();
+ 
+         // Expand paths (globs, directories) into file list
+-        let (files_to_add, refused) = self.expand_paths(&repo_root, &tracked_paths)?;
++        let (mut files_to_add, refused) = self.expand_paths(&repo_root, &tracked_paths)?;
++        // Refused while it holds markers: a clash named directly, or an edited
++        // one however it was reached; the other files are staged and the command
++        // then fails, as for an untrackable file. An untouched one (still the
++        // bytes the merge wrote) met in a folder walk is skipped as unchanged.
++        let mut marked = Vec::new();
++        let mut undecided = 0usize;
++        if !all_unresolved.is_empty() {
++            for file in std::mem::take(&mut files_to_add) {
++                if let Some(rel) = still_marked(&repo_root, &file, &all_unresolved)? {
++                    let path = Path::new(&rel);
++                    let untouched = !unresolved.contains(path)
++                        && index_files.get(path).map(|e| e.2) == Some(Oid::from_file(&file)?);
++                    if untouched {
++                        undecided += 1;
++                    } else if !self.keep_markers {
++                        marked.push(rel);
++                        continue;
++                    }
++                }
++                files_to_add.push(file);
++            }
++        }
+         // Files the walk refused up front (Windows-unstorable names, symlinks
+         // that leave the repository): named now, counted into the exit status.
+         let mut untrackable: Vec<String> = Vec::new();
+@@ -778,20 +878,13 @@ impl AddCmd {
+                             if note_untrackable(&e, &mut untrackable, self.quiet) {
+                                 continue;
+                             }
+-                            if !self.force {
+-                                // The stored images' pHashes outlive a failed run.
+-                                crate::phash_index::flush(&repo_root).await;
+-                                return Err(e);
+-                            }
+-                            if !self.quiet {
+-                                output::warning(&format!("Error staging file: {}", e));
+-                            }
++                            // The stored images' pHashes outlive a failed run.
++                            crate::phash_index::flush(&repo_root).await;
++                            return Err(e);
+                         }
+                         Err(e) => {
+-                            if !self.force {
+-                                crate::phash_index::flush(&repo_root).await;
+-                                return Err(anyhow::anyhow!("Task panicked: {}", e));
+-                            }
++                            crate::phash_index::flush(&repo_root).await;
++                            return Err(anyhow::anyhow!("Task panicked: {}", e));
+                         }
+                     }
+                 }
+@@ -878,14 +971,9 @@ impl AddCmd {
+                             if note_untrackable(&e, &mut untrackable, self.quiet) {
+                                 continue;
+                             }
+-                            if !self.force {
+-                                // The stored images' pHashes outlive a failed run.
+-                                crate::phash_index::flush(&repo_root).await;
+-                                return Err(e);
+-                            }
+-                            if !self.quiet {
+-                                output::warning(&format!("Error staging file: {}", e));
+-                            }
++                            // The stored images' pHashes outlive a failed run.
++                            crate::phash_index::flush(&repo_root).await;
++                            return Err(e);
+                         }
+                     }
+                 }
+@@ -1051,6 +1139,17 @@ impl AddCmd {
+             }
+         }
+ 
++        if undecided > 0 && !self.quiet {
++            output::info(&format!(
++                "{undecided} file(s) still need a decision: repair the conflict markers, then \
++                 `takewhale add <file>`"
++            ));
++        }
++
++        if !marked.is_empty() {
++            return Err(marked_refusal(&marked));
++        }
++
+         if !untrackable.is_empty() {
+             anyhow::bail!(
+                 "{} file(s) could not be tracked and were not staged:\n  {}",
+diff --git a/crates/takewhale-cli/src/commands/sparse_checkout.rs b/crates/takewhale-cli/src/commands/sparse_checkout.rs
+index 70e1d2e4..14dd6068 100644
+--- a/crates/takewhale-cli/src/commands/sparse_checkout.rs
++++ b/crates/takewhale-cli/src/commands/sparse_checkout.rs
+@@ -158,6 +158,8 @@ impl SetOpts {
+         };
+ 
+         let checkout_mgr = CheckoutManager::new(&odb, &repo_root);
++        // Before any of its paths is read, removed or written.
++        checkout_mgr.check_version(&head_oid).await?;
+         let tracked = checkout_mgr
+             .tracked_files_at(&head_oid)
+             .await
+@@ -197,6 +199,17 @@ impl SetOpts {
+             odb.prefetch(&wanted).await?;
+         }
+ 
++        checkout_mgr.refuse_deletes_through_links(
++            tracked
++                .keys()
++                .filter(|p| old_filter.is_included(p) && !new_filter.is_included(p))
++                .map(std::path::PathBuf::as_path),
++            &tracked
++                .keys()
++                .map(|p| p.to_string_lossy().replace('\\', "/"))
++                .collect(),
++        )?;
++
+         SparseFilter::write(&repo_root, mode, &self.patterns)?;
+ 
+         let mut removed = 0usize;
+@@ -306,6 +319,9 @@ impl DisableOpts {
+         // Restoring the hidden files must not overwrite an untracked file the
+         // user made at one of their paths. Refuse before the filter is removed.
+         if let Ok(head_oid) = refdb.resolve("HEAD").await {
++            CheckoutManager::new(&odb, &repo_root)
++                .check_version(&head_oid)
++                .await?;
+             let at_risk =
+                 crate::worktree_guard::AtRisk::check(&repo_root, &odb, Some(&head_oid), None)
+                     .await?;
+diff --git a/crates/takewhale-cli/src/commands/stash.rs b/crates/takewhale-cli/src/commands/stash.rs
+index c07b0b0e..6699094a 100644
+--- a/crates/takewhale-cli/src/commands/stash.rs
++++ b/crates/takewhale-cli/src/commands/stash.rs
+@@ -9,9 +9,12 @@ use serde::Serialize;
+ use std::collections::{HashMap, HashSet};
+ use std::path::{Path, PathBuf};
+ use takewhale_versioning::{
+-    CheckoutManager, Commit, Index, ObjectDatabase, ObjectType, Oid, RefDatabase, Tree,
++    CheckoutManager, Commit, FileMode, Index, ObjectDatabase, ObjectType, Oid, RefDatabase,
++    SparseFilter, Tree,
+ };
+ 
++use super::restore::delete_new_file;
++use crate::ignore_rules::IgnoreMatcher;
+ use crate::output;
+ 
+ /// `--machine` data for every `stash` subcommand.
+@@ -77,6 +80,32 @@ fn entry_report(index: usize, e: &StashEntry) -> StashEntryReport {
+     }
+ }
+ 
++/// Path -> (oid, mode), as a version's tree lists them.
++type Files = HashMap<PathBuf, (Oid, FileMode)>;
++
++/// `/`-separated, as the tracked sets spell paths.
++fn key_of(path: &Path) -> String {
++    path.to_string_lossy().replace('\\', "/")
++}
++
++/// Compares names that differ only in capitals as equal.
++fn fold(path: &Path) -> String {
++    key_of(path).to_lowercase()
++}
++
++/// Delete the files among `paths` that are on disk, with the folders that empties.
++fn delete_files(repo_root: &Path, paths: &[&PathBuf]) -> Result<usize> {
++    let mut count = 0;
++    for path in paths {
++        let meta = repo_root.join(path).symlink_metadata();
++        if meta.is_ok_and(|m| !m.is_dir()) {
++            delete_new_file(repo_root, path)?;
++            count += 1;
++        }
++    }
++    Ok(count)
++}
++
+ fn quiet(flag: bool) -> bool {
+     flag || output::machine_mode()
+ }
+@@ -335,13 +364,16 @@ impl StashCmd {
+             }
+         };
+ 
++        let ignore = IgnoreMatcher::new(&repo_root)?;
++        let sparse = SparseFilter::load(&repo_root)?;
++
+         // Scan working directory for modifications against HEAD
+         let working_files = self.scan_working_directory(&repo_root)?;
+         let mut working_tree_changes: Vec<(PathBuf, Oid)> = Vec::new();
+ 
+         for (path, head_oid) in &head_files {
+             if !working_files.contains(path) {
+-                continue; // Deleted file — tracked by absence
++                continue; // Deleted file — collected below
+             }
+             let full_path = repo_root.join(path);
+             let Some(working_oid) = hash_worktree_file(&full_path) else {
+@@ -352,14 +384,25 @@ impl StashCmd {
+             }
+         }
+ 
+-        // Untracked/new files: `checkout_commit` below (restore to HEAD) removes
+-        // ANY file not in the target tree, with no concept of "untracked" - so
+-        // an untracked WIP file is silently destroyed unless stash captures it
+-        // first (DES-3). Captured by default since the reset is destructive
+-        // regardless of `-u`; the flag is accepted for git-compatible parsing.
++        // Untracked/new files are captured by default (DES-3): the cleanup
++        // below takes them off disk. `-u` is accepted for git-compatible parsing.
+         let mut untracked_changes: Vec<(PathBuf, Oid)> = Vec::new();
+         for path in &working_files {
+-            if head_files.contains_key(path) || index.contains(path) {
++            // An ignored file is not saved, so it must also stay on disk.
++            if head_files.contains_key(path)
++                || index.contains(path)
++                || ignore.is_ignored(path, false)
++            {
++                continue;
++            }
++            // Behind a link: a whole-tree stash leaves those alone. Named
++            // paths are kept here so that the link check below refuses them.
++            if whole_tree
++                && path
++                    .ancestors()
++                    .skip(1)
++                    .any(|a| !a.as_os_str().is_empty() && repo_root.join(a).is_symlink())
++            {
+                 continue;
+             }
+             let full_path = repo_root.join(path);
+@@ -388,8 +431,59 @@ impl StashCmd {
+         let staged: Vec<&takewhale_versioning::IndexEntry> =
+             index.entries().filter(|e| selected(&e.path)).collect();
+ 
++        // A file edited after it was staged: the cleanup takes the bytes on
++        // disk, so those are saved. The staged version is kept beside them.
++        let mut edited: Vec<&takewhale_versioning::IndexEntry> = Vec::new();
++        for entry in &staged {
++            if let Some(oid) = hash_worktree_file(&repo_root.join(&entry.path))
++                && oid != entry.oid
++            {
++                let path = PathBuf::from(key_of(&entry.path));
++                if !head_files.contains_key(&path) {
++                    untracked_changes.push((path, oid));
++                }
++                edited.push(entry);
++            }
++        }
++
++        // New names, to tell a rename of capitals only: where the file system
++        // ignores case, the old name still "exists" then.
++        let new_names: HashSet<String> = untracked_changes
++            .iter()
++            .map(|(p, _)| p.as_path())
++            .chain(staged.iter().map(|e| e.path.as_path()))
++            .filter(|p| !head_files.contains_key(*p))
++            .map(fold)
++            .collect();
++
++        // Staged as deleted, or gone from disk. A file that the sparse filter
++        // hides is absent on purpose, not deleted.
++        let deleted: HashSet<PathBuf> = head_files
++            .iter()
++            .filter(|(path, head_oid)| {
++                if !selected(path) || index.contains(path) {
++                    return false;
++                }
++                if !working_files.contains(*path) && new_names.contains(&fold(path)) {
++                    return true;
++                }
++                let full = repo_root.join(path);
++                if index.is_deleted(path) {
++                    // Written again with other content: save that instead.
++                    hash_worktree_file(&full).is_none_or(|oid| oid == **head_oid)
++                } else {
++                    sparse.is_included(path) && full.symlink_metadata().map_or(true, |m| m.is_dir())
++                }
++            })
++            .map(|(path, _)| path.clone())
++            .collect();
++
+         // BUG-3 fix: Check index, working-tree changes, AND untracked files
+-        if staged.is_empty() && working_tree_changes.is_empty() && untracked_changes.is_empty() {
++        if staged.is_empty()
++            && working_tree_changes.is_empty()
++            && untracked_changes.is_empty()
++            && deleted.is_empty()
++        {
+             if !quiet(opts.quiet) {
+                 println!("{} No changes to stash", style("ℹ").blue());
+             }
+@@ -399,11 +493,36 @@ impl StashCmd {
+             return Ok(());
+         }
+ 
++        // What went into the stash, for the report and for the cleanup.
++        let mut stashed: Vec<PathBuf> = working_tree_changes
++            .iter()
++            .map(|(p, _)| p.clone())
++            .chain(untracked_changes.iter().map(|(p, _)| p.clone()))
++            .chain(
++                staged
++                    .iter()
++                    .map(|e| PathBuf::from(e.path.to_string_lossy().replace('\\', "/"))),
++            )
++            .chain(deleted.iter().cloned())
++            .collect();
++        stashed.sort();
++        stashed.dedup();
++
++        // The cleanup must not write or delete through a link that no version
++        // created.
++        CheckoutManager::new(&odb, &repo_root).refuse_deletes_through_links(
++            stashed.iter().map(PathBuf::as_path),
++            &head_files.keys().map(|p| key_of(p)).collect(),
++        )?;
++
+         // Build stash tree: start from HEAD tree as base, then overlay modifications
+         let mut tree = takewhale_versioning::Tree::new();
+ 
+         // 1. Start with all HEAD tree entries as base
+         for entry in head_tree.iter() {
++            if deleted.contains(Path::new(&entry.name)) {
++                continue;
++            }
+             tree.add_entry(takewhale_versioning::TreeEntry::new(
+                 entry.name.clone(),
+                 entry.mode,
+@@ -431,7 +550,10 @@ impl StashCmd {
+                     takewhale_versioning::FileMode::Regular,
+                     blob_oid,
+                 ));
+-            } else if let Ok(content) = std::fs::read(&full_path) {
++            } else {
++                // Fail here: the cleanup removes every path in `stashed`.
++                let content = std::fs::read(&full_path)
++                    .context(format!("Failed to read {}", path.display()))?;
+                 let blob_oid = odb
+                     .write(ObjectType::Blob, &content)
+                     .await
+@@ -446,28 +568,20 @@ impl StashCmd {
+         drop(chunks_lock);
+ 
+         // 3. Override with index entries (staged changes take priority)
++        let mut staged_versions = takewhale_versioning::Tree::new();
+         for entry in &staged {
+-            tree.add_entry(takewhale_versioning::TreeEntry::new(
++            let version = takewhale_versioning::TreeEntry::new(
+                 entry.path.to_string_lossy().to_string(),
+                 takewhale_versioning::FileMode::Regular,
+                 entry.oid,
+-            ));
++            );
++            if edited.iter().any(|e| e.path == entry.path) {
++                staged_versions.add_entry(version);
++            } else {
++                tree.add_entry(version);
++            }
+         }
+ 
+-        // What went into the stash, for the report and for the partial cleanup.
+-        let mut stashed: Vec<PathBuf> = working_tree_changes
+-            .iter()
+-            .map(|(p, _)| p.clone())
+-            .chain(untracked_changes.iter().map(|(p, _)| p.clone()))
+-            .chain(
+-                staged
+-                    .iter()
+-                    .map(|e| PathBuf::from(e.path.to_string_lossy().replace('\\', "/"))),
+-            )
+-            .collect();
+-        stashed.sort();
+-        stashed.dedup();
+-
+         let tree_oid = tree.write(&odb).await?;
+ 
+         // Create stash commit (-m flag takes priority over positional)
+@@ -485,9 +599,23 @@ impl StashCmd {
+             timestamp: chrono::Utc::now(),
+         };
+ 
++        // As git does: a second parent holds the staged versions that differ
++        // from the disk. It also keeps them from `gc`.
++        let mut parents = vec![current_oid];
++        if !edited.is_empty() {
++            let staged_commit = Commit {
++                tree: staged_versions.write(&odb).await?,
++                parents: vec![current_oid],
++                author: stash_signature.clone(),
++                committer: stash_signature.clone(),
++                message: "staged".to_string(),
++            };
++            parents.push(staged_commit.write(&odb).await?);
++        }
++
+         let commit = Commit {
+             tree: tree_oid,
+-            parents: vec![current_oid],
++            parents,
+             author: stash_signature.clone(),
+             committer: stash_signature,
+             message: message.clone(),
+@@ -504,6 +632,12 @@ impl StashCmd {
+             staged: staged
+                 .iter()
+                 .map(|e| e.path.to_string_lossy().replace('\\', "/"))
++                .chain(
++                    deleted
++                        .iter()
++                        .filter(|p| index.is_deleted(p))
++                        .map(|p| key_of(p)),
++                )
+                 .collect(),
+         };
+ 
+@@ -511,28 +645,65 @@ impl StashCmd {
+ 
+         // Clean working directory
+         let mut index = Index::load(&repo_root)?;
+-        let checkout_mgr = CheckoutManager::new(&odb, &repo_root);
+         if whole_tree {
+             index.clear();
+-            index.save(&repo_root)?;
+-
+-            // Restore to HEAD state
+-            checkout_mgr.checkout_commit(&current_oid).await?;
+         } else {
+-            // Only the stashed paths go back to HEAD; every other change stays.
+             for path in &stashed {
+-                match (head_files.get(path), head_modes.get(path)) {
+-                    (Some(oid), Some(mode)) => {
+-                        checkout_mgr.materialize_file(path, oid, *mode).await?;
+-                    }
+-                    // New file: it exists only in the stash now.
+-                    _ => {
+-                        let _ = std::fs::remove_file(repo_root.join(path));
+-                    }
+-                }
+                 index.remove_entry(path);
++                index.unmark_deleted(path);
+             }
+-            index.save(&repo_root)?;
++        }
++        index.save(&repo_root)?;
++
++        // Only a file whose bytes the stash (or HEAD) holds is touched.
++        let kept: Vec<&PathBuf> = stashed
++            .iter()
++            .filter(|path| {
++                // The same file as its new name: judged there.
++                if deleted.contains(*path) && new_names.contains(&fold(path)) {
++                    return false;
++                }
++                let full = repo_root.join(path);
++                if !full.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
++                    return false;
++                }
++                let held = tree.get_entry(&key_of(path)).map(|e| e.oid);
++                !hash_worktree_file(&full)
++                    .is_some_and(|disk| held == Some(disk) || head_files.get(*path) == Some(&disk))
++            })
++            .collect();
++        let in_the_way = |path: &Path| {
++            let path = PathBuf::from(fold(path));
++            kept.iter().any(|k| {
++                let k = PathBuf::from(fold(k));
++                path.starts_with(&k) || k.starts_with(&path)
++            })
++        };
++
++        // Only the stashed paths go back to HEAD; every other file stays.
++        // New files first (they exist only in the stash now): one may stand
++        // where a HEAD file or folder goes back.
++        let new_files: Vec<&PathBuf> = stashed
++            .iter()
++            .filter(|p| !head_files.contains_key(*p) && !kept.contains(p))
++            .collect();
++        delete_files(&repo_root, &new_files)?;
++        let checkout_mgr = CheckoutManager::new(&odb, &repo_root)
++            .with_tracked_paths(head_files.keys().chain(&stashed).cloned());
++        for path in &stashed {
++            if let (Some(oid), Some(mode)) = (head_files.get(path), head_modes.get(path))
++                && (sparse.is_included(path) || repo_root.join(path).exists())
++                && !in_the_way(path)
++            {
++                checkout_mgr.materialize_file(path, oid, *mode).await?;
++            }
++        }
++        if !kept.is_empty() {
++            let names: Vec<String> = kept.iter().map(|p| key_of(p)).collect();
++            output::warning(&format!(
++                "Left in place, changed while stashing: {}",
++                names.join(", ")
++            ));
+         }
+ 
+         if !quiet(opts.quiet) {
+@@ -585,24 +756,29 @@ impl StashCmd {
+         let stash_entry = self.load_stash_entry(&takewhale_dir, stash_index)?;
+ 
+         let stash_oid = Oid::from_hex(&stash_entry.commit_oid)?;
++        // Before any of its paths is read from or written to disk.
++        CheckoutManager::new(&odb, &repo_root)
++            .check_version(&stash_oid)
++            .await?;
+ 
+         // WT-7: refuse to overwrite divergent uncommitted work.
+         //
+-        // The overlay below writes every stashed path unconditionally. If you
++        // The overlay below writes and deletes unconditionally. If you
+         // stashed an edit and then made a *different* edit to the same file,
+         // that second edit was silently destroyed — and unlike the stashed
+         // version, it existed nowhere else. Stash is supposed to be the safe
+         // place to park work, so losing work to it is especially bad.
+         //
+         // A path is at risk when the working copy differs from BOTH the
+-        // stashed content (so applying would change it) and from HEAD (so the
+-        // difference is unsaved work rather than a clean checkout).
+-        let clobbered = Self::paths_at_risk(&repo_root, &odb, &stash_oid).await?;
++        // stashed content (so applying would change it) and from the version
++        // the stash was taken on (so it changed since, committed or not).
++        let (changed, removed, base) = Self::stash_changes(&repo_root, &odb, &stash_oid).await?;
++        let clobbered = Self::paths_at_risk(&repo_root, &changed, &removed, &base);
+         if !clobbered.is_empty() && !opts.force {
+             anyhow::bail!(
+-                "Refusing to apply: {} path(s) have uncommitted changes that differ \
+-                 from the stash and would be overwritten:\n  {}\n\
+-                 Commit or stash them first, or re-run with --force to discard them.",
++                "Refusing to apply: {} path(s) changed since the stash was saved and \
++                 would be overwritten or deleted:\n  {}\n\
++                 Re-run with --force to take the stash version.",
+                 clobbered.len(),
+                 clobbered
+                     .iter()
+@@ -612,25 +788,58 @@ impl StashCmd {
+             );
+         }
+ 
++        let checkout_mgr = CheckoutManager::new(&odb, &repo_root);
++        checkout_mgr.refuse_deletes_through_links(
++            removed.iter().chain(changed.keys()).map(PathBuf::as_path),
++            &base.keys().map(|p| key_of(p)).collect(),
++        )?;
++
+         // Apply stash tree on top of current working directory (overlay, not replace).
+         // checkout_commit would wipe files not in the stash tree.
+         // Only paths the stash changed relative to where it was taken: a
+         // partial stash's tree also carries every untouched file at its HEAD
+         // content, and writing those back would destroy later edits to them.
+-        let checkout_mgr = CheckoutManager::new(&odb, &repo_root);
+-        let changed = Self::stash_changes(&repo_root, &odb, &stash_oid).await?;
+-        // --index: restage what was staged at save time (only paths the stash changed).
+-        let restage: Vec<(PathBuf, Oid, u32)> = if opts.index {
++        // --index: restage what was staged at save time. A file edited after
++        // staging has its staged version in the second parent.
++        let mut restage: Vec<(PathBuf, Oid, u32)> = Vec::new();
++        if opts.index {
++            let mut versions = match Commit::read(&odb, &stash_oid).await?.parents.get(1) {
++                Some(commit) => checkout_mgr.tracked_files_at(commit).await?,
++                None => Files::new(),
++            };
+             let staged: HashSet<PathBuf> = stash_entry.staged.iter().map(PathBuf::from).collect();
+-            changed
+-                .iter()
+-                .filter(|(p, _)| staged.contains(*p))
+-                .map(|(p, (oid, mode))| (p.clone(), *oid, mode.as_u32()))
+-                .collect()
+-        } else {
+-            Vec::new()
+-        };
+-        let files_updated = checkout_mgr
++            for (path, version) in &changed {
++                if staged.contains(path) {
++                    versions.entry(path.clone()).or_insert(*version);
++                }
++            }
++            restage = versions
++                .into_iter()
++                .map(|(p, (oid, mode))| (p, oid, mode.as_u32()))
++                .collect();
++        }
++
++        // A rename of capitals only is a rename: without case, deleting the old
++        // name would delete the new file.
++        let targets: HashSet<PathBuf> = changed.keys().cloned().collect();
++        let renamed = checkout_mgr.move_case_twins(&removed, &targets)?;
++        // Write first and delete afterwards, except where a deletion makes room
++        // (a file becomes a folder, or the reverse).
++        let new_files: HashSet<String> = changed.keys().map(|p| fold(p)).collect();
++        let new_folders: HashSet<String> = changed
++            .keys()
++            .flat_map(|p| p.ancestors().skip(1))
++            .map(fold)
++            .collect();
++        let (before, after): (Vec<&PathBuf>, Vec<&PathBuf>) = removed
++            .iter()
++            .filter(|p| !renamed.contains(p))
++            .partition(|p| {
++                new_folders.contains(&fold(p))
++                    || p.ancestors().skip(1).any(|a| new_files.contains(&fold(a)))
++            });
++        let mut deleted = delete_files(&repo_root, &before)?;
++        let written = checkout_mgr
+             .write_entries(
+                 changed
+                     .into_iter()
+@@ -638,8 +847,17 @@ impl StashCmd {
+                     .collect(),
+             )
+             .await?;
+-        if !restage.is_empty() {
++        deleted += delete_files(&repo_root, &after)?;
++        let files_updated = written + deleted;
++        let unstage: Vec<&PathBuf> = removed
++            .iter()
++            .filter(|p| opts.index && stash_entry.staged.contains(&key_of(p)))
++            .collect();
++        if !restage.is_empty() || !unstage.is_empty() {
+             let mut index = Index::load(&repo_root)?;
++            for path in unstage {
++                index.mark_deleted(path.clone());
++            }
+             for (path, oid, mode) in restage {
+                 index.add_entry(takewhale_versioning::IndexEntry::new(
+                     path, oid, mode, 0, None,
+@@ -658,72 +876,66 @@ impl StashCmd {
+         Ok((stash_index, files_updated as usize, stash_entry))
+     }
+ 
+-    /// Files whose content in the stash differs from the commit it was taken on.
++    /// What the stash changed: the files whose content differs from the commit
++    /// it was taken on, the files it deleted, and that commit's files.
+     async fn stash_changes(
+         repo_root: &Path,
+         odb: &ObjectDatabase,
+         stash_oid: &Oid,
+-    ) -> Result<HashMap<PathBuf, (Oid, takewhale_versioning::FileMode)>> {
++    ) -> Result<(Files, Vec<PathBuf>, Files)> {
+         let mgr = CheckoutManager::new(odb, repo_root);
+         let mut files = mgr.tracked_files_at(stash_oid).await?;
+         let stash_commit = Commit::read(odb, stash_oid).await?;
+-        if let Some(parent) = stash_commit.parents.first()
+-            && let Ok(base) = mgr.tracked_files_at(parent).await
+-        {
+-            files.retain(|path, (oid, _)| base.get(path).map(|(o, _)| o) != Some(oid));
++        let mut base = Files::new();
++        if let Some(parent) = stash_commit.parents.first() {
++            // Its paths are deleted from disk, so they are checked too.
++            mgr.check_version(parent).await?;
++            base = mgr.tracked_files_at(parent).await?;
+         }
+-        Ok(files)
++        let removed = base
++            .keys()
++            .filter(|path| !files.contains_key(*path))
++            .cloned()
++            .collect();
++        files.retain(|path, (oid, _)| base.get(path).map(|(o, _)| o) != Some(oid));
++        Ok((files, removed, base))
+     }
+ 
+-    /// WT-7: stashed paths whose working copy holds unsaved work that the
+-    /// overlay would destroy.
++    /// WT-7: stashed paths whose working copy holds work that applying would
++    /// destroy.
+     ///
+     /// At risk means the working file differs from BOTH:
+     ///   - the stashed content (so applying would actually change it), and
+-    ///   - HEAD (so the difference is unsaved work, not a clean checkout).
+-    ///
+-    /// Files matching the stash are already applied; files matching HEAD are
+-    /// clean and safe to overwrite. Only the third case is unrecoverable —
+-    /// that content exists nowhere else in the repository.
++    ///   - the version the stash was taken on (so it changed since).
+     ///
+     /// Compares content hashes rather than scanning for text markers, so it
+     /// behaves identically for media and binary assets.
+-    async fn paths_at_risk(
++    fn paths_at_risk(
+         repo_root: &Path,
+-        odb: &ObjectDatabase,
+-        stash_oid: &Oid,
+-    ) -> Result<Vec<PathBuf>> {
+-        let stash_commit = Commit::read(odb, stash_oid).await?;
+-        let stash_files = Self::stash_changes(repo_root, odb, stash_oid).await?;
+-
+-        // HEAD content for the same paths, to tell "unsaved work" from "clean".
+-        let refdb = RefDatabase::new(repo_root.join(".takewhale"));
+-        let head_files = match refdb.resolve("HEAD").await {
+-            Ok(head_oid) => CheckoutManager::new(odb, repo_root)
+-                .tracked_files_at(&head_oid)
+-                .await
+-                .unwrap_or_default(),
+-            Err(_) => Default::default(),
+-        };
+-        let _ = stash_commit;
+-
+-        let mut at_risk = Vec::new();
+-        for (path, (stash_entry_oid, _)) in &stash_files {
+-            let full = repo_root.join(path);
+-            // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- read-only probe of local worktree
+-            let Some(working) = hash_worktree_file(&full) else {
+-                continue; // absent: the overlay creates it, nothing to lose
+-            };
+-            if working == *stash_entry_oid {
+-                continue; // already matches the stash
+-            }
+-            if head_files.get(path).map(|(o, _)| *o) == Some(working) {
+-                continue; // clean checkout of HEAD — safe to overwrite
+-            }
+-            at_risk.push(path.clone());
+-        }
++        changed: &Files,
++        removed: &[PathBuf],
++        base: &Files,
++    ) -> Vec<PathBuf> {
++        let mut at_risk: Vec<PathBuf> = changed
++            .iter()
++            .map(|(path, (oid, _))| (path, Some(*oid)))
++            .chain(removed.iter().map(|path| (path, None)))
++            .filter(|(path, stashed)| {
++                // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- read-only probe of local worktree
++                // Absent: there is nothing to lose.
++                hash_worktree_file(&repo_root.join(path)).is_some_and(|working| {
++                    Some(working) != *stashed
++                        && base.get(*path).map(|(o, _)| *o) != Some(working)
++                        // The same file under its old capitals.
++                        && !base
++                            .iter()
++                            .any(|(b, (o, _))| *o == working && fold(b) == fold(path))
++                })
++            })
++            .map(|(path, _)| path.clone())
++            .collect();
+         at_risk.sort();
+-        Ok(at_risk)
++        at_risk
+     }
+ 
+     async fn list(&self, opts: &ListOpts) -> Result<()> {
+@@ -913,7 +1125,8 @@ impl StashCmd {
+             }
+         }
+ 
+-        // Clear stash list
++        // Clear stash list. A list that cannot be read is not overwritten.
++        self.load_all_stashes(&takewhale_dir)?;
+         let stash_path = takewhale_dir.join("STASH_LIST");
+         if stash_path.exists() {
+             std::fs::remove_file(&stash_path)?;
+@@ -956,15 +1169,23 @@ impl StashCmd {
+     fn load_all_stashes(&self, takewhale_dir: &std::path::Path) -> Result<Vec<StashEntry>> {
+         let stash_path = takewhale_dir.join("STASH_LIST");
+ 
+-        if !stash_path.exists() {
+-            return Ok(Vec::new());
+-        }
+-
+         // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- repo-internal constant path
+-        let stash_json = std::fs::read_to_string(&stash_path)?;
+-        let stash_list: Vec<StashEntry> = serde_json::from_str(&stash_json)?;
+-
+-        Ok(stash_list)
++        let stash_json = match std::fs::read_to_string(&stash_path) {
++            Ok(json) => json,
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
++            Err(e) => {
++                return Err(e).with_context(|| {
++                    format!("Cannot read the stash list {}", stash_path.display())
++                });
++            }
++        };
++        serde_json::from_str(&stash_json).with_context(|| {
++            format!(
++                "The stash list {} is damaged; it was not changed. Repair it, or delete \
++                 that file to go on: deleting it drops every stash",
++                stash_path.display()
++            )
++        })
+     }
+ 
+     fn save_all_stashes(
+@@ -974,7 +1195,7 @@ impl StashCmd {
+     ) -> Result<()> {
+         let stash_path = takewhale_dir.join("STASH_LIST");
+         let stash_json = serde_json::to_string_pretty(stash_list)?;
+-        std::fs::write(&stash_path, stash_json)?;
++        takewhale_versioning::atomic_write::write_atomic(&stash_path, stash_json.as_bytes())?;
+ 
+         Ok(())
+     }
+diff --git a/crates/takewhale-cli/src/repo.rs b/crates/takewhale-cli/src/repo.rs
+index 342439d3..74c7eae0 100644
+--- a/crates/takewhale-cli/src/repo.rs
++++ b/crates/takewhale-cli/src/repo.rs
+@@ -162,6 +162,11 @@ pub async fn ensure_no_unsafe_paths(
+                 anyhow::anyhow!("Commit {} holds an unsafe path: {e}", oid.to_hex())
+             })?;
+         }
++        // Checkout's own rules, so the refusal comes before any state moves.
++        takewhale_versioning::CheckoutManager::new(odb, repo_root)
++            .check_version(oid)
++            .await
++            .map_err(|e| anyhow::anyhow!("Commit {} holds an unsafe path: {e:#}", oid.to_hex()))?;
+     }
+     Ok(())
+ }
+diff --git a/crates/takewhale-cli/tests/cli_add_integrity_test.rs b/crates/takewhale-cli/tests/cli_add_integrity_test.rs
+new file mode 100644
+index 00000000..5aa2f4eb
+--- /dev/null
++++ b/crates/takewhale-cli/tests/cli_add_integrity_test.rs
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: BUSL-1.1
++// Copyright (C) 2025-2026 Aswin Krishnamoorthy
++
++//! `add` must never stage bytes it cannot give back.
++
++use assert_cmd::Command;
++use assert_cmd::cargo;
++use predicates::str::contains;
++use std::fs;
++use std::path::Path;
++use tempfile::TempDir;
++
++fn takewhale(dir: &Path) -> Command {
++    let mut cmd = Command::new(cargo::cargo_bin!("takewhale"));
++    cmd.env("TAKEWHALE_AUTHOR_NAME", "Test User")
++        .env("TAKEWHALE_AUTHOR_EMAIL", "test@example.com")
++        .current_dir(dir);
++    cmd
++}
++
++fn run(dir: &Path, args: &[&str]) {
++    takewhale(dir).args(args).assert().success();
++}
++
++fn repo() -> TempDir {
++    let dir = TempDir::new().unwrap();
++    run(dir.path(), &["init"]);
++    dir
++}
++
++/// `n` bytes no codec can shrink.
++fn noise(n: usize) -> Vec<u8> {
++    let mut x = 0x9E37_79B9_7F4A_7C15u64;
++    (0..n)
++        .map(|_| {
++            x ^= x << 13;
++            x ^= x >> 7;
++            x ^= x << 17;
++            (x >> 24) as u8
++        })
++        .collect()
++}
++
++/// add, commit, delete, restore: the bytes must be the same.
++fn assert_round_trip(name: &str, bytes: &[u8]) {
++    let dir = repo();
++    let file = dir.path().join(name);
++    fs::write(&file, bytes).unwrap();
++    takewhale(dir.path())
++        .env("TAKEWHALE_TENSOR_DELTA", "1")
++        .args(["add", name])
++        .assert()
++        .success();
++    run(dir.path(), &["commit", "-m", "file"]);
++    fs::remove_file(&file).unwrap();
++    run(dir.path(), &["restore", "--source", "HEAD", "-y", name]);
++    assert!(fs::read(&file).unwrap() == bytes, "restored bytes differ");
++}
++
++/// An MP4 box whose size field says `size`, whatever `body` really holds.
++fn atom(kind: &[u8; 4], size: u32, body: &[u8]) -> Vec<u8> {
++    let mut v = size.to_be_bytes().to_vec();
++    v.extend_from_slice(kind);
++    v.extend_from_slice(body);
++    v
++}
++
++/// ftyp, an empty moov, then a 6 MiB mdat declaring `mdat_size`.
++fn mp4(mdat_size: u32) -> Vec<u8> {
++    let mut v = atom(b"ftyp", 16, b"isom\0\0\0\0");
++    v.extend(atom(b"moov", 8, b""));
++    v.extend(atom(b"mdat", mdat_size, &noise(MDAT_BODY)));
++    v
++}
++
++const MDAT_BODY: usize = 6 * 1024 * 1024;
++const MDAT_SIZE: u32 = MDAT_BODY as u32 + 8;
++
++#[test]
++fn mp4_with_wrong_box_size_round_trips() {
++    assert_round_trip("short.mp4", &mp4(MDAT_SIZE - 100_000));
++    assert_round_trip("tiny.mp4", &mp4(3));
++}
++
++#[test]
++fn mp4_with_zero_box_size_round_trips() {
++    assert_round_trip("clip.mp4", &mp4(0));
++}
++
++#[test]
++fn mp4_cut_off_inside_mdat_round_trips() {
++    let full = mp4(MDAT_SIZE);
++    assert_round_trip("cut.mp4", &full[..full.len() - 500_000]);
++}
++
++#[test]
++fn mp4_with_bytes_after_the_last_box_round_trips() {
++    for extra in [5, 1000] {
++        let mut bytes = mp4(MDAT_SIZE);
++        bytes.extend(noise(extra));
++        assert_round_trip("tail.mp4", &bytes);
++    }
++}
++
++#[test]
++fn safetensors_with_gaps_and_trailing_bytes_round_trips() {
++    const M: usize = 1024 * 1024;
++    let header = format!(
++        r#"{{"a":{{"dtype":"F32","shape":[{}],"data_offsets":[0,{}]}},"b":{{"dtype":"F32","shape":[{}],"data_offsets":[{},{}]}}}}"#,
++        M / 2,
++        2 * M,
++        M / 2,
++        3 * M,
++        5 * M
++    );
++    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
++    bytes.extend_from_slice(header.as_bytes());
++    // Gap between `a` and `b`, then a megabyte no tensor claims.
++    bytes.extend(noise(6 * M));
++    assert_round_trip("model.safetensors", &bytes);
++}
++
++/// An AVI of over 5 MB whose RIFF size field was never filled in (an
++/// interrupted recording) must come back byte for byte.
++#[test]
++fn avi_with_zero_riff_size_round_trips() {
++    let movie = noise(6 * 1024 * 1024);
++    let mut avi = b"RIFF\0\0\0\0AVI LIST".to_vec();
++    avi.extend_from_slice(&(movie.len() as u32 + 4).to_le_bytes());
++    avi.extend_from_slice(b"movi");
++    avi.extend_from_slice(&movie);
++
++    assert_round_trip("clip.avi", &avi);
++}
++
++#[test]
++fn folder_taking_a_files_name_stages_the_deletion() {
++    let dir = repo();
++    fs::write(dir.path().join("a"), "file").unwrap();
++    run(dir.path(), &["add", "--all"]);
++    run(dir.path(), &["commit", "-m", "file"]);
++    fs::remove_file(dir.path().join("a")).unwrap();
++    fs::create_dir(dir.path().join("a")).unwrap();
++    fs::write(dir.path().join("a/b"), "inside").unwrap();
++
++    takewhale(dir.path())
++        .args(["add", "--all"])
++        .assert()
++        .success()
++        .stdout(contains("Staged 1 deletion(s)"));
++}
++
++#[test]
++fn add_force_fails_on_a_file_it_cannot_read() {
++    let dir = repo();
++    let file = dir.path().join("locked.txt");
++    fs::write(&file, "held by someone else").unwrap();
++
++    #[cfg(windows)]
++    let _lock = {
++        use std::os::windows::fs::OpenOptionsExt;
++        fs::OpenOptions::new()
++            .read(true)
++            .share_mode(0)
++            .open(&file)
++            .unwrap()
++    };
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::PermissionsExt;
++        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
++        if fs::read(&file).is_ok() {
++            return; // running as root: nothing is unreadable
++        }
++    }
++
++    takewhale(dir.path())
++        .args(["add", "--force", "locked.txt"])
++        .assert()
++        .failure();
++}
+diff --git a/crates/takewhale-cli/tests/cli_conflict_state_test.rs b/crates/takewhale-cli/tests/cli_conflict_state_test.rs
+index 46906a0b..2d2f84cd 100644
+--- a/crates/takewhale-cli/tests/cli_conflict_state_test.rs
++++ b/crates/takewhale-cli/tests/cli_conflict_state_test.rs
+@@ -2138,3 +2138,125 @@ fn commit_refuses_during_stopped_rebase() {
+     let after = fs::read_to_string(t.path().join(".takewhale/refs/heads/feature")).unwrap();
+     assert_eq!(before, after);
+ }
++
++// ============================================================================
++// A clash that still holds conflict markers is not staged.
++// ============================================================================
++
++/// A merge stopped on a text clash in `art/notes.txt`.
++fn setup_marked_clash(dir: &Path) {
++    init_repo(dir);
++    commit_file(dir, "art/notes.txt", "base\n", "base");
++    switch_new(dir, "other");
++    commit_file(dir, "art/notes.txt", "theirs\n", "their notes");
++    switch(dir, "main");
++    commit_file(dir, "art/notes.txt", "ours\n", "our notes");
++    assert!(!run(dir, &["merge", "other"]).status.success());
++    let text = fs::read_to_string(dir.join("art/notes.txt")).unwrap();
++    assert!(text.starts_with("<<<<<<< ours\n"), "{text}");
++}
++
++/// `args` must fail with `conflict_markers` and leave the clash undecided.
++fn assert_markers_refused(dir: &Path, args: &[&str]) {
++    let out = run(dir, &[&["--machine"][..], args].concat());
++    assert!(!out.status.success(), "{args:?} accepted conflict markers");
++    let text = String::from_utf8_lossy(&out.stdout);
++    let v: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
++    assert_eq!(v["error"]["code"], "conflict_markers", "{args:?}: {v}");
++    let message = v["error"]["message"].as_str().unwrap();
++    assert!(message.contains("art/notes.txt"), "{message}");
++    assert!(message.contains("--keep-markers"), "{message}");
++    assert_eq!(
++        status_data(dir)["unresolved"],
++        serde_json::json!(["art/notes.txt"]),
++        "{args:?}"
++    );
++}
++
++#[test]
++fn markers_are_refused_by_name_and_once_edited() {
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    setup_marked_clash(d);
++    assert_markers_refused(d, &["add", "art/notes.txt"]);
++    let marked = fs::read_to_string(d.join("art/notes.txt")).unwrap();
++    fs::write(d.join("art/notes.txt"), format!("edited\n{marked}")).unwrap();
++    assert_markers_refused(d, &["add", "art"]);
++    assert_markers_refused(d, &["add", "."]);
++    // A plain commit refuses while the merge is stopped, so `-a` only reaches
++    // a clash once the operation file is gone and the path is still listed.
++    fs::remove_file(d.join(".takewhale/MERGE_HEAD")).unwrap();
++    assert_markers_refused(d, &["commit", "-a", "-m", "x"]);
++}
++
++#[test]
++fn an_untouched_clash_is_left_undecided_by_add_dot() {
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    setup_marked_clash(d);
++    fs::write(d.join("new.txt"), "new\n").unwrap();
++    for args in [
++        &["add", "."][..],
++        &["add", "--keep-markers", "."],
++        &["add", "art"],
++    ] {
++        let add = run(d, args);
++        assert!(
++            add.status.success(),
++            "{args:?}: {}",
++            String::from_utf8_lossy(&add.stderr)
++        );
++        let status = status_data(d);
++        assert_eq!(
++            status["unresolved"],
++            serde_json::json!(["art/notes.txt"]),
++            "{args:?}"
++        );
++        assert!(status["staged"].to_string().contains("new.txt"), "{status}");
++    }
++}
++
++#[test]
++fn markers_repaired_are_accepted() {
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    setup_marked_clash(d);
++    fs::write(d.join("art/notes.txt"), "both\n").unwrap();
++    assert!(run(d, &["add", "art"]).status.success());
++    assert!(run(d, &["merge", "--continue"]).status.success());
++}
++
++#[test]
++fn keep_markers_stages_the_file_as_it_is() {
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    setup_marked_clash(d);
++    let add = run(d, &["add", "--keep-markers", "art/notes.txt"]);
++    assert!(
++        add.status.success(),
++        "{}",
++        String::from_utf8_lossy(&add.stderr)
++    );
++    assert_eq!(status_data(d)["unresolved"], serde_json::json!([]));
++}
++
++#[test]
++fn marker_text_outside_a_clash_and_in_a_binary_clash_is_accepted() {
++    let marked = "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
++    let t = TempDir::new().unwrap();
++    let d = t.path();
++    setup_binary_merge_clash(d);
++    fs::write(
++        d.join("art.bin"),
++        [marked.as_bytes(), &binary_blob(0x33)].concat(),
++    )
++    .unwrap();
++    fs::write(d.join("notes.txt"), marked).unwrap();
++    let add = run(d, &["add", "--", "art.bin", "notes.txt"]);
++    assert!(
++        add.status.success(),
++        "{}",
++        String::from_utf8_lossy(&add.stderr)
++    );
++    assert_eq!(status_data(d)["unresolved"], serde_json::json!([]));
++}
+diff --git a/crates/takewhale-cli/tests/cli_merge_test.rs b/crates/takewhale-cli/tests/cli_merge_test.rs
+index 7663fcb6..17bc1eeb 100644
+--- a/crates/takewhale-cli/tests/cli_merge_test.rs
++++ b/crates/takewhale-cli/tests/cli_merge_test.rs
+@@ -866,6 +866,7 @@ fn test_merge_continue_message_and_author() {
+     let temp_dir = TempDir::new().unwrap();
+     let dir = temp_dir.path();
+     conflicted_merge(dir);
++    fs::write(dir.join("file.bin"), "resolved content").unwrap();
+     takewhale()
+         .args(["add", "file.bin"])
+         .current_dir(dir)
+diff --git a/crates/takewhale-cli/tests/cli_unsafe_paths_test.rs b/crates/takewhale-cli/tests/cli_unsafe_paths_test.rs
+index 451ed27b..c64cf3cb 100644
+--- a/crates/takewhale-cli/tests/cli_unsafe_paths_test.rs
++++ b/crates/takewhale-cli/tests/cli_unsafe_paths_test.rs
+@@ -447,3 +447,241 @@ fn linked_folder_outside_repository_warns_once() {
+         "one warning for the link, not one per file: {text}"
+     );
+ }
++
++/// Commit a version whose tree holds `entries` on top of HEAD, as a branch
++/// `evil`, bypassing the write-side guard. Returns its id.
++async fn plant_branch(
++    root: &Path,
++    entries: &[(&str, FileMode, &str)],
++) -> takewhale_versioning::Oid {
++    let storage = takewhale_cli::repo::create_storage_backend(root)
++        .await
++        .unwrap();
++    let odb = takewhale_versioning::ObjectDatabase::with_smart_compression(storage, 100);
++    let refdb = RefDatabase::new(root.join(".takewhale"));
++    let head = refdb.resolve("HEAD").await.unwrap();
++    let commit = Commit::deserialize(&odb.read(&head).await.unwrap()).unwrap();
++    let mut tree = Tree::deserialize(&odb.read(&commit.tree).await.unwrap()).unwrap();
++    for (name, mode, content) in entries {
++        let blob = odb
++            .write(ObjectType::Blob, content.as_bytes())
++            .await
++            .unwrap();
++        tree.add_entry(TreeEntry::new(name.to_string(), *mode, blob));
++    }
++    let tree_oid = odb
++        .write(
++            ObjectType::Tree,
++            &takewhale_versioning::format::serialize(&tree).unwrap(),
++        )
++        .await
++        .unwrap();
++    let sig = Signature::now("t".into(), "t@e".into());
++    let oid = Commit::with_parents(tree_oid, vec![head], sig.clone(), sig, "evil".into())
++        .write(&odb)
++        .await
++        .unwrap();
++    refdb
++        .write(&Ref::new_direct("refs/heads/evil".to_string(), oid))
++        .await
++        .unwrap();
++    oid
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn every_spelling_of_the_repository_folder_is_refused() {
++    for name in [
++        ".takewhale/config.toml",
++        ".TakeWhale/config.toml",
++        ".takewhale./config.toml",
++        ".takewhale /config.toml",
++        "TAKEWH~1/config.toml",
++        ".takewhale::$INDEX_ALLOCATION/config.toml",
++        "sub/.takewhale/config.toml",
++        ".take\u{200c}whale/config.toml",
++        "\u{feff}.takewhale/config.toml",
++        ".takewhale\u{206f}/config.toml",
++    ] {
++        let dir = clean_repo();
++        let root = dir.path();
++        let config = fs::read(root.join(".takewhale/config.toml")).ok();
++        plant_branch(root, &[(name, FileMode::Regular, "evil")]).await;
++        let (ok, text) = run(root, &["branch", "switch", "evil"]);
++        assert!(!ok, "{name}: switch must fail: {text}");
++        assert!(text.contains("unsafe tree path"), "{name}: {text}");
++        assert_eq!(fs::read(root.join(".takewhale/config.toml")).ok(), config);
++        assert!(!root.join("sub").exists(), "{name}: wrote below sub");
++    }
++}
++
++/// A link `d` with an entry below it would write wherever `d` points.
++const LINK_PARENT: &[(&str, FileMode, &str)] = &[
++    ("d", FileMode::Symlink, "../outside"),
++    ("d/x.txt", FileMode::Regular, "evil"),
++    ("z.txt", FileMode::Regular, "other"),
++];
++
++fn assert_nothing_written(root: &Path, ok: bool, text: &str) {
++    assert!(!ok, "{text}");
++    assert!(text.contains("is a link"), "{text}");
++    assert!(root.join("d").symlink_metadata().is_err(), "d was written");
++    assert!(!root.join("z.txt").exists(), "z.txt was written");
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn link_as_parent_is_refused_before_any_write() {
++    let dir = clean_repo();
++    let root = dir.path();
++    plant_branch(root, LINK_PARENT).await;
++    let (ok, text) = run(root, &["branch", "switch", "evil"]);
++    assert_nothing_written(root, ok, &text);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn stash_apply_refuses_link_as_parent() {
++    let dir = clean_repo();
++    let root = dir.path();
++    fs::write(root.join("a.txt"), "changed").unwrap();
++    must(root, &["stash", "push"]);
++    let evil = plant_branch(root, LINK_PARENT).await;
++    // Point the stash entry at the planted version.
++    let list = root.join(".takewhale/STASH_LIST");
++    let text = fs::read_to_string(&list).unwrap();
++    let start = text.find("\"commit_oid\"").unwrap() + "\"commit_oid\"".len();
++    let start = start + text[start..].find('"').unwrap() + 1;
++    let end = start + text[start..].find('"').unwrap();
++    let text = format!("{}{}{}", &text[..start], evil.to_hex(), &text[end..]);
++    fs::write(&list, text).unwrap();
++
++    let (ok, out) = run(root, &["stash", "apply"]);
++    assert_nothing_written(root, ok, &out);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn sparse_checkout_refuses_link_as_parent() {
++    let dir = clean_repo();
++    let root = dir.path();
++    must(root, &["sparse-checkout", "set", "nothing"]);
++    let evil = plant_branch(root, LINK_PARENT).await;
++    let refdb = RefDatabase::new(root.join(".takewhale"));
++    let branch = refdb.read("HEAD").await.unwrap().target.unwrap();
++    refdb.write(&Ref::new_direct(branch, evil)).await.unwrap();
++
++    let (ok, text) = run(root, &["sparse-checkout", "disable"]);
++    assert_nothing_written(root, ok, &text);
++}
++
++/// main: file `p`; branch `folder`: `p/inner.txt`. Ends on main.
++fn file_and_folder_branches() -> TempDir {
++    let dir = clean_repo();
++    let root = dir.path();
++    fs::write(root.join("p"), "file").unwrap();
++    must(root, &["add", "--all"]);
++    must(root, &["commit", "-m", "p is a file"]);
++    must(root, &["branch", "create", "folder"]);
++    must(root, &["branch", "switch", "folder"]);
++    fs::remove_file(root.join("p")).unwrap();
++    must(root, &["add", "--all"]);
++    must(root, &["commit", "-m", "drop p"]);
++    fs::create_dir(root.join("p")).unwrap();
++    fs::write(root.join("p/inner.txt"), "inner").unwrap();
++    must(root, &["add", "--all"]);
++    must(root, &["commit", "-m", "p is a folder"]);
++    dir
++}
++
++#[test]
++fn switching_between_a_file_and_a_folder_works_both_ways() {
++    let dir = file_and_folder_branches();
++    let root = dir.path();
++    must(root, &["branch", "switch", "main"]);
++    assert_eq!(fs::read_to_string(root.join("p")).unwrap(), "file");
++    must(root, &["branch", "switch", "folder"]);
++    assert_eq!(
++        fs::read_to_string(root.join("p/inner.txt")).unwrap(),
++        "inner"
++    );
++}
++
++#[test]
++fn untracked_file_in_the_way_survives_a_switch() {
++    let dir = file_and_folder_branches();
++    let root = dir.path();
++    fs::write(root.join("p/mine.txt"), "mine").unwrap();
++    let (ok, text) = run(root, &["branch", "switch", "main"]);
++    assert!(!ok, "{text}");
++    assert!(text.contains("p/mine.txt"), "must name the file: {text}");
++    assert_eq!(fs::read_to_string(root.join("p/mine.txt")).unwrap(), "mine");
++    assert_eq!(
++        fs::read_to_string(root.join("p/inner.txt")).unwrap(),
++        "inner",
++        "nothing may be removed when the switch is refused"
++    );
++}
++
++/// The user's own junction or link (a heavy folder on another drive) is named,
++/// and nothing is written through it.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn own_link_in_the_way_is_named_and_not_followed() {
++    let dir = clean_repo();
++    let root = dir.path();
++    plant_branch(root, &[("art/x.txt", FileMode::Regular, "x")]).await;
++    let outside = TempDir::new().unwrap();
++    if !link_folder(&root.join("art"), outside.path()) {
++        eprintln!("cannot create a link here; skipping");
++        return;
++    }
++    let (ok, text) = run(root, &["branch", "switch", "evil"]);
++    assert!(!ok, "{text}");
++    assert!(text.contains("'art' is a link"), "{text}");
++    assert!(!outside.path().join("x.txt").exists(), "wrote through art");
++    assert!(root.join("art").symlink_metadata().is_ok(), "link removed");
++}
++
++#[cfg(windows)]
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn colon_name_on_windows_says_to_rename_it_elsewhere() {
++    let dir = clean_repo();
++    let root = dir.path();
++    plant_branch(root, &[("a:b.txt", FileMode::Regular, "x")]).await;
++    let (ok, text) = run(root, &["branch", "switch", "evil"]);
++    assert!(!ok, "{text}");
++    assert!(text.contains("a:b.txt"), "{text}");
++    assert!(text.contains("Rename the file on Mac or Linux"), "{text}");
++}
++
++/// A folder link (junction on Windows); false when it cannot be created.
++fn link_folder(link: &Path, target: &Path) -> bool {
++    #[cfg(unix)]
++    return std::os::unix::fs::symlink(target, link).is_ok();
++    #[cfg(windows)]
++    return std::process::Command::new("cmd")
++        .args(["/C", "mklink", "/J"])
++        .arg(link)
++        .arg(target)
++        .output()
++        .is_ok_and(|o| o.status.success());
++}
++
++/// A tracked folder moved behind the user's link: leaving the version that
++/// holds it must not delete the files outside the project.
++#[test]
++fn a_switch_never_deletes_through_a_link() {
++    let dir = clean_repo();
++    let root = dir.path();
++    fs::create_dir(root.join("art")).unwrap();
++    fs::write(root.join("art/a.bin"), "asset").unwrap();
++    must(root, &["add", "--all"]);
++    must(root, &["commit", "-m", "art"]);
++    let outside = TempDir::new().unwrap();
++    fs::write(outside.path().join("a.bin"), "asset").unwrap();
++    fs::remove_dir_all(root.join("art")).unwrap();
++    if !link_folder(&root.join("art"), outside.path()) {
++        eprintln!("cannot create a link here; skipping");
++        return;
++    }
++    let (ok, text) = run(root, &["branch", "switch", "other"]);
++    assert!(!ok, "{text}");
++    assert!(text.contains("'art' is a link"), "{text}");
++    assert!(outside.path().join("a.bin").exists(), "deleted through art");
++}
+diff --git a/crates/takewhale-versioning/src/checkout.rs b/crates/takewhale-versioning/src/checkout.rs
+index 56df1942..b3a7559a 100644
+--- a/crates/takewhale-versioning/src/checkout.rs
++++ b/crates/takewhale-versioning/src/checkout.rs
+@@ -11,7 +11,7 @@
+ use crate::sparse::SparseFilter;
+ use crate::{Commit, FileMode, ObjectDatabase, Oid, Tree, is_stage_debris_key};
+ use anyhow::{Context, Result};
+-use std::collections::{HashMap, HashSet};
++use std::collections::{BTreeSet, HashMap, HashSet};
+ use std::fs;
+ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
+@@ -185,11 +185,22 @@ async fn checkout_entry_differential(
+ ///
+ /// Tree entry names come from remotes and are untrusted: a name like
+ /// `../evil.txt` or `C:/x` would otherwise make checkout write or delete
+-/// outside the repository.
+-pub(crate) fn worktree_path(root: &Path, rel: &Path) -> Result<PathBuf> {
++/// outside the repository. Takewhale's own folder is refused too, at any depth
++/// (no working-tree scan ever tracks a nested one), since a version could
++/// otherwise replace the repository's configuration.
++pub fn worktree_path(root: &Path, rel: &Path) -> Result<PathBuf> {
+     let s = rel
+         .to_str()
+         .with_context(|| format!("non-UTF-8 tree path: {}", rel.display()))?;
++    // NTFS reads `name:stream` as a stream of `name`. A drive path (`C:/x`)
++    // is left to the validator below.
++    let drive = matches!(s.as_bytes(), [c, b':', b'/' | b'\\', ..] if c.is_ascii_alphabetic());
++    anyhow::ensure!(
++        !cfg!(windows) || drive || !s.contains(':'),
++        "unsafe tree path: {}: Windows cannot store ':' in a file name. Rename the file on \
++         Mac or Linux, commit, and try again",
++        rel.display()
++    );
+     // `X:` is a drive prefix only on Windows; elsewhere `a:b.txt` is an
+     // ordinary name, so mask the letter before the drive-letter check.
+     let probe = match s.as_bytes() {
+@@ -198,9 +209,41 @@ pub(crate) fn worktree_path(root: &Path, rel: &Path) -> Result<PathBuf> {
+     };
+     takewhale_storage::validate_object_key(&probe)
+         .with_context(|| format!("unsafe tree path: {}", rel.display()))?;
++    for name in s.split(|c| c == '/' || (cfg!(windows) && c == '\\')) {
++        anyhow::ensure!(
++            !names_repo_dir(name),
++            "unsafe tree path: {}: '{name}' is reserved for Takewhale's own folder",
++            rel.display()
++        );
++    }
+     Ok(root.join(rel))
+ }
+ 
++/// Does a filesystem open `.takewhale` for this name? Windows ignores case,
++/// trailing dots and spaces and a `:stream` suffix, and also answers to the
++/// short name `TAKEWH~1`; macOS (HFS+) ignores some invisible characters.
++fn names_repo_dir(name: &str) -> bool {
++    let name: String = name
++        .chars()
++        .filter(|c| {
++            !matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
++        })
++        .collect();
++    let base = name.split(':').next().unwrap_or_default();
++    let base = base.trim_end_matches(['.', ' ']).to_ascii_lowercase();
++    base == ".takewhale"
++        || base
++            .strip_prefix("takewh~")
++            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
++}
++
++/// Remove a file or a link itself (a folder link on Windows needs `remove_dir`).
++fn remove_file_or_link(path: &Path) -> Result<()> {
++    fs::remove_file(path)
++        .or_else(|e| fs::remove_dir(path).map_err(|_| e))
++        .with_context(|| format!("Failed to remove: {}", path.display()))
++}
++
+ /// Checkout manager for working directory operations
+ pub struct CheckoutManager<'a> {
+     odb: &'a ObjectDatabase,
+@@ -279,6 +322,10 @@ impl<'a> CheckoutManager<'a> {
+     /// explicitly materialize a newly-included file.
+     pub async fn materialize_file(&self, rel_path: &Path, oid: &Oid, mode: FileMode) -> Result<()> {
+         let full_path = worktree_path(&self.repo_root, rel_path)?;
++        self.clear_way(
++            std::iter::once((rel_path, mode)),
++            Some(&self.tracked_or_none()),
++        )?;
+         write_entry_to_disk(self.odb, &full_path, oid, mode).await
+     }
+ 
+@@ -349,6 +396,165 @@ impl<'a> CheckoutManager<'a> {
+         })
+     }
+ 
++    /// Check a whole version's names and links without writing anything.
++    pub async fn check_version(&self, commit_oid: &Oid) -> Result<()> {
++        let files = self.tracked_files_at(commit_oid).await?;
++        self.check_entries(files.iter().map(|(p, (_, m))| (p.as_path(), *m)))
++    }
++
++    /// Refuse unsafe names, and a link that is the parent of another entry:
++    /// writing that entry would go wherever the link points.
++    fn check_entries<'p>(
++        &self,
++        entries: impl Iterator<Item = (&'p Path, FileMode)> + Clone,
++    ) -> Result<()> {
++        // One spelling per folder, as the filesystem would resolve it.
++        let key = |p: &Path| {
++            let parts: Vec<String> = p
++                .components()
++                .filter(|c| !matches!(c, std::path::Component::CurDir))
++                .map(|c| {
++                    let name = c.as_os_str().to_string_lossy();
++                    if cfg!(windows) {
++                        name.trim_end_matches(['.', ' ']).to_lowercase()
++                    } else if cfg!(target_os = "macos") {
++                        name.to_lowercase()
++                    } else {
++                        name.into_owned()
++                    }
++                })
++                .collect();
++            parts.join("/")
++        };
++        let links: HashSet<String> = entries
++            .clone()
++            .filter(|(_, m)| *m == FileMode::Symlink)
++            .map(|(p, _)| key(p))
++            .collect();
++        for (path, _) in entries {
++            worktree_path(&self.repo_root, path)?;
++            let k = key(path);
++            if let Some((i, _)) = k.match_indices('/').find(|(i, _)| links.contains(&k[..*i])) {
++                anyhow::bail!(
++                    "unsafe tree path: {}: '{}' is a link, so nothing can be stored below it",
++                    path.display(),
++                    &k[..i]
++                );
++            }
++        }
++        Ok(())
++    }
++
++    /// The tracked set as given by [`Self::with_tracked_paths`], or empty.
++    fn tracked_or_none(&self) -> HashSet<String> {
++        self.deletable.clone().unwrap_or_default()
++    }
++
++    /// A delete never goes through a link the version being left did not
++    /// create (`tracked`): the files behind it may be outside the project.
++    /// Call before the first change to the working tree.
++    pub fn refuse_deletes_through_links<'p>(
++        &self,
++        doomed: impl Iterator<Item = &'p Path>,
++        tracked: &HashSet<String>,
++    ) -> Result<()> {
++        for path in doomed {
++            if self.repo_root.join(path).symlink_metadata().is_err() {
++                continue; // nothing there to delete
++            }
++            for parent in path.ancestors().skip(1) {
++                if parent.as_os_str().is_empty() || !self.repo_root.join(parent).is_symlink() {
++                    continue;
++                }
++                let rel = parent.to_string_lossy().replace('\\', "/");
++                anyhow::ensure!(tracked.contains(&rel), link_refusal(&rel));
++            }
++        }
++        Ok(())
++    }
++
++    /// Make room for `targets` before they are written: remove a tracked file
++    /// or link that stands where a folder is needed (a link is never followed),
++    /// and a tracked folder that stands where a file is needed. Anything
++    /// untracked in the way refuses the checkout before anything is removed.
++    /// `tracked: None` allows every file, as the clean-up does without a set.
++    fn clear_way<'p>(
++        &self,
++        targets: impl Iterator<Item = (&'p Path, FileMode)>,
++        tracked: Option<&HashSet<String>>,
++    ) -> Result<usize> {
++        let mut blocked: BTreeSet<PathBuf> = BTreeSet::new();
++        let mut folders: BTreeSet<PathBuf> = BTreeSet::new();
++        let mut links: BTreeSet<PathBuf> = BTreeSet::new();
++        for (target, mode) in targets {
++            let mut at = self.repo_root.clone();
++            let mut parts = target.components().peekable();
++            while let Some(part) = parts.next() {
++                at.push(part);
++                let Ok(meta) = fs::symlink_metadata(&at) else {
++                    break;
++                };
++                if parts.peek().is_some() {
++                    if !meta.is_dir() {
++                        blocked.insert(at.clone());
++                        break;
++                    }
++                } else if meta.is_dir() {
++                    collect_folder(&at, &mut blocked, &mut folders)?;
++                } else if meta.is_symlink() && mode != FileMode::Symlink {
++                    links.insert(at.clone());
++                }
++            }
++        }
++        if blocked.is_empty() && links.is_empty() {
++            for dir in folders.iter().rev() {
++                fs::remove_dir(dir)
++                    .with_context(|| format!("Failed to remove folder: {}", dir.display()))?;
++            }
++            return Ok(0);
++        }
++
++        let fold = fs_is_case_insensitive(&self.repo_root);
++        let norm = |s: String| {
++            let s = s.replace('\\', "/");
++            if fold { s.to_lowercase() } else { s }
++        };
++        let tracked: Option<HashSet<String>> =
++            tracked.map(|t| t.iter().map(|p| norm(p.clone())).collect());
++        let is_tracked = |path: &Path| {
++            let rel = path.strip_prefix(&self.repo_root).unwrap_or(path);
++            let rel = norm(rel.to_string_lossy().into_owned());
++            // A nested repository's own data is never ours to remove.
++            !rel.split('/').any(names_repo_dir) && tracked.as_ref().is_none_or(|t| t.contains(&rel))
++        };
++        for path in &blocked {
++            if is_tracked(path) {
++                continue;
++            }
++            let rel = path
++                .strip_prefix(&self.repo_root)
++                .unwrap_or(path)
++                .to_string_lossy()
++                .replace('\\', "/");
++            anyhow::ensure!(!path.is_symlink(), link_refusal(&rel));
++            anyhow::bail!(
++                "Cannot check out: '{rel}' is not tracked and is in the way. Move it and try again."
++            );
++        }
++        // An untracked link at a file's own path is simply replaced by the write.
++        blocked.extend(links.into_iter().filter(|p| is_tracked(p)));
++
++        for path in &blocked {
++            debug!("Removing to make room: {}", path.display());
++            remove_file_or_link(path)?;
++        }
++        for dir in folders.iter().rev() {
++            fs::remove_dir(dir)
++                .with_context(|| format!("Failed to remove folder: {}", dir.display()))?;
++        }
++        Ok(blocked.len())
++    }
++
+     /// Check every target path (unsafe names, case collisions) before any
+     /// delete, rename or write, so a refused checkout touches nothing.
+     fn validate_targets<'p>(&self, paths: impl Iterator<Item = &'p PathBuf> + Clone) -> Result<()> {
+@@ -366,7 +572,11 @@ impl<'a> CheckoutManager<'a> {
+     /// rename keeps the content). Nothing is removed, so if a later write
+     /// fails the path still holds the file. Returns the old paths handled.
+     /// Targets must be validated already.
+-    fn move_case_twins(&self, old: &[PathBuf], targets: &HashSet<PathBuf>) -> Result<Vec<PathBuf>> {
++    pub fn move_case_twins(
++        &self,
++        old: &[PathBuf],
++        targets: &HashSet<PathBuf>,
++    ) -> Result<Vec<PathBuf>> {
+         if old.is_empty() {
+             return Ok(Vec::new());
+         }
+@@ -499,10 +709,8 @@ impl<'a> CheckoutManager<'a> {
+                 };
+                 debug!("Removing file not in target: {}", file.display());
+ 
+-                if file_path.exists() {
+-                    fs::remove_file(&file_path).with_context(|| {
+-                        format!("Failed to remove file: {}", file_path.display())
+-                    })?;
++                if file_path.symlink_metadata().is_ok() {
++                    remove_file_or_link(&file_path)?;
+                     removed.push(file_path);
+                 }
+             }
+@@ -536,7 +744,9 @@ impl<'a> CheckoutManager<'a> {
+                 continue;
+             }
+ 
+-            if path.is_file() {
++            // A link counts as one file: walking into it would reach, and
++            // delete, files outside the repository.
++            if path.is_file() || entry.file_type()?.is_symlink() {
+                 // Store relative path from repo root
+                 let rel_path = path
+                     .strip_prefix(&self.repo_root)
+@@ -618,6 +828,11 @@ impl<'a> CheckoutManager<'a> {
+ 
+         // Validate every path before the first write, so an unsafe entry
+         // fails the checkout without leaving it half-applied.
++        self.check_entries(entries.iter().map(|(p, _, m)| (p.as_path(), *m)))?;
++        self.clear_way(
++            entries.iter().map(|(p, _, m)| (p.as_path(), *m)),
++            Some(&self.tracked_or_none()),
++        )?;
+         let entries = entries
+             .into_iter()
+             .map(|(path, oid, mode)| Ok((worktree_path(&self.repo_root, &path)?, oid, mode)))
+@@ -727,12 +942,31 @@ impl<'a> CheckoutManager<'a> {
+         prefix: &Path,
+     ) -> Result<(HashSet<PathBuf>, usize)> {
+         let flat = self.get_tree_files_with_oid(tree_oid, prefix).await?;
++        self.check_entries(flat.iter().map(|(p, (_, m))| (p.as_path(), *m)))?;
+         let flat = self.filter_sparse(flat);
+         let file_paths: HashSet<PathBuf> = flat.keys().cloned().collect();
+         let entries: Vec<(PathBuf, Oid, FileMode)> =
+             flat.into_iter().map(|(p, (o, m))| (p, o, m)).collect();
+         // Validate everything before the first change to the working tree.
+         self.validate_targets(file_paths.iter())?;
++        if let Some(tracked) = &self.deletable {
++            let kept: HashSet<String> = file_paths
++                .iter()
++                .map(|p| p.to_string_lossy().replace('\\', "/"))
++                .collect();
++            self.refuse_deletes_through_links(
++                tracked
++                    .iter()
++                    .filter(|p| !kept.contains(p.as_str()))
++                    .map(Path::new)
++                    .filter(|p| self.sparse.is_included(p)),
++                tracked,
++            )?;
++        }
++        self.clear_way(
++            entries.iter().map(|(p, _, m)| (p.as_path(), *m)),
++            self.deletable.as_ref(),
++        )?;
+         // BUG-011: the old spelling of a case-only rename is the same file as
+         // the new one; move it before the writes, since the clean-up that
+         // follows them would otherwise delete the file just written.
+@@ -793,6 +1027,8 @@ impl<'a> CheckoutManager<'a> {
+         let flat = self
+             .get_tree_files_with_oid(&commit.tree, Path::new(""))
+             .await?;
++        // Over the whole version: a batch cannot see a link in the other one.
++        self.check_entries(flat.iter().map(|(p, (_, m))| (p.as_path(), *m)))?;
+         let flat = self.filter_sparse(flat);
+         let entries: Vec<(PathBuf, Oid, FileMode)> =
+             flat.into_iter().map(|(p, (o, m))| (p, o, m)).collect();
+@@ -912,6 +1148,7 @@ impl<'a> CheckoutManager<'a> {
+         let to_files = self
+             .get_tree_files_with_oid(&to_commit.tree, Path::new(""))
+             .await?;
++        self.check_entries(to_files.iter().map(|(p, (_, m))| (p.as_path(), *m)))?;
+         let to_files = self.filter_sparse(to_files);
+ 
+         // Classify every target-tree file (cheap, sequential, includes the
+@@ -954,6 +1191,29 @@ impl<'a> CheckoutManager<'a> {
+                 .into_iter(),
+         )?;
+ 
++        // D13: before the stale list is built, so a path removed here is not
++        // deleted again (or, below a new link, through that link).
++        let mut tracked = self.tracked_or_none();
++        tracked.extend(
++            from_files
++                .keys()
++                .map(|p| p.to_string_lossy().replace('\\', "/")),
++        );
++        self.refuse_deletes_through_links(
++            from_files
++                .keys()
++                .filter(|p| !to_files.contains_key(*p))
++                .map(PathBuf::as_path),
++            &tracked,
++        )?;
++        let cleared = self.clear_way(
++            to_add
++                .iter()
++                .chain(to_modify.iter())
++                .map(|(p, _, m)| (p.as_path(), *m)),
++            Some(&tracked),
++        )?;
++
+         // Files not in target tree - delete.
+         let mut stale: Vec<(PathBuf, PathBuf)> = Vec::new();
+         for path in from_files.keys() {
+@@ -991,7 +1251,7 @@ impl<'a> CheckoutManager<'a> {
+         let mut stats = CheckoutStats {
+             files_added,
+             files_modified,
+-            files_deleted,
++            files_deleted: files_deleted + cleared,
+             files_unchanged,
+             elapsed_ms: 0,
+         };
+@@ -1060,6 +1320,33 @@ impl<'a> CheckoutManager<'a> {
+     }
+ }
+ 
++fn link_refusal(rel: &str) -> String {
++    format!(
++        "Cannot check out: '{rel}' is a link (or junction), and Takewhale does not write or \
++         delete through links. Replace it with a real folder holding its files and try again."
++    )
++}
++
++/// Every file and link below `dir` (into `files`) and every folder, `dir`
++/// included (into `folders`). Links are not followed.
++fn collect_folder(
++    dir: &Path,
++    files: &mut BTreeSet<PathBuf>,
++    folders: &mut BTreeSet<PathBuf>,
++) -> Result<()> {
++    folders.insert(dir.to_path_buf());
++    // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- local worktree walk
++    for entry in fs::read_dir(dir)? {
++        let entry = entry?;
++        if entry.file_type()?.is_dir() {
++            collect_folder(&entry.path(), files, folders)?;
++        } else {
++            files.insert(entry.path());
++        }
++    }
++    Ok(())
++}
++
+ /// A fresh checkout split by [`CheckoutManager::plan_fresh`] into the entries
+ /// that can be written immediately and the ones still waiting on chunk
+ /// downloads (C4).
+diff --git a/crates/takewhale-versioning/src/chunking/chunker.rs b/crates/takewhale-versioning/src/chunking/chunker.rs
+index b45c7dd6..2eded3b4 100644
+--- a/crates/takewhale-versioning/src/chunking/chunker.rs
++++ b/crates/takewhale-versioning/src/chunking/chunker.rs
+@@ -44,6 +44,7 @@ impl ContentChunker {
+             } => self.chunk_fastcdc(data, avg_size, min_size, max_size).await,
+             ChunkStrategy::MediaAware => self.chunk_media_aware(data, filename).await,
+         }?;
++        let chunks = self.tiled_or_cdc(data, chunks).await?;
+         // #114: configured sizes and media-aware structures (one MP4 atom, a
+         // fallback "keep whole") are not bounded, so cap them here.
+         if chunks.iter().all(|c| c.data.len() <= MAX_CHUNK_BYTES) {
+@@ -52,6 +53,28 @@ impl ContentChunker {
+         Ok(chunks.into_iter().flat_map(split_oversized).collect())
+     }
+ 
++    /// Keep `chunks` only if they cover `data` exactly: start at 0, no gap, no
++    /// overlap, end at its length. A format parser misled by a wrong size field
++    /// can break that, and the file is then chunked by content instead.
++    async fn tiled_or_cdc(
++        &self,
++        data: &[u8],
++        chunks: Vec<ContentChunk>,
++    ) -> Result<Vec<ContentChunk>> {
++        let mut end = 0u64;
++        let tiled = chunks.iter().all(|c| {
++            let next = c.offset == end;
++            end += c.data.len() as u64;
++            next
++        });
++        if tiled && end == data.len() as u64 {
++            return Ok(chunks);
++        }
++        warn!("format-aware chunks do not cover the file, chunking by content");
++        let (avg, min, max) = get_chunk_params(data.len() as u64);
++        self.chunk_fastcdc(data, avg, min, max).await
++    }
++
+     /// Chunk a file with streaming callback pattern (constant memory)
+     ///
+     /// This method processes large files without loading them entirely into memory.
+diff --git a/crates/takewhale-versioning/src/lib.rs b/crates/takewhale-versioning/src/lib.rs
+index 29848718..e48b5751 100644
+--- a/crates/takewhale-versioning/src/lib.rs
++++ b/crates/takewhale-versioning/src/lib.rs
+@@ -102,7 +102,9 @@ pub fn checkout_chunk_prefetch_for_test(total_bytes: u64, chunk_count: usize) ->
+ 
+ pub use bitmap::{ReachabilityBitmap, bitmap_enabled, bitmap_key};
+ pub use branch::{BranchInfo, BranchManager, DetachedHead};
+-pub use checkout::{CheckoutManager, CheckoutStats, FreshCheckoutPlan, case_only_collisions};
++pub use checkout::{
++    CheckoutManager, CheckoutStats, FreshCheckoutPlan, case_only_collisions, worktree_path,
++};
+ pub use chunking::{
+     ChunkId, ChunkManifest, ChunkRef, ChunkStore, ChunkStoreStats, ChunkStrategy, ChunkType,
+     CodecHint, ContentChunk, ContentChunker, PositionalBase, tensor_delta_enabled,
+@@ -147,7 +149,7 @@ pub use tree::{FileMode, Tree, TreeEntry, check_no_new_case_collisions, check_tr
+ pub use fsck::{
+     FsckChecker, FsckIssue, FsckOptions, FsckRepair, FsckReport, IssueCategory, IssueSeverity,
+     QuarantineEntry, QuarantineStatus, ReferencingFile, RepairOutcome, list_quarantine,
+-    scan_hex_oids, sweep_quarantine,
++    scan_state_oids, sweep_quarantine,
+ };
+ 
+ #[cfg(test)]
+diff --git a/crates/takewhale-versioning/src/odb/chunks.rs b/crates/takewhale-versioning/src/odb/chunks.rs
+index b32898f4..16610e62 100644
+--- a/crates/takewhale-versioning/src/odb/chunks.rs
++++ b/crates/takewhale-versioning/src/odb/chunks.rs
+@@ -1942,8 +1942,14 @@ impl ObjectDatabase {
+         let producer_similarity_detector = self.similarity_detector.clone();
+         let producer_delta_enabled = self.delta_enabled;
+         let producer_base_chunk_cache = self.base_chunk_cache.clone();
++        // Chunks arrive here in file order, so this is the hash of the bytes
++        // that are actually stored; the file may have changed since `file_oid`.
++        let mut stored_hasher = crate::hash::Hasher::new();
++        let mut stored_len = 0u64;
+         while let Some(chunk) = blocking_rx.recv().await {
+             let seq_id = seq_counter.fetch_add(1, Ordering::SeqCst) as usize;
++            stored_hasher.update(&chunk.data);
++            stored_len += chunk.data.len() as u64;
+ 
+             // Producer-side similarity: replicate the delta-eligibility predicate,
+             // then query the detector for the best base.
+@@ -2043,6 +2049,13 @@ impl ObjectDatabase {
+         all_refs.sort_by_key(|(seq_id, _)| *seq_id);
+         let chunk_refs_final: Vec<ChunkRef> = all_refs.into_iter().map(|(_, r)| r).collect();
+ 
++        if stored_len != file_size || Oid::from_bytes(stored_hasher.finalize()) != file_oid {
++            anyhow::bail!(
++                "{}: the file changed while it was being added, try again",
++                path.display()
++            );
++        }
++
+         // Create and store manifest
+         let manifest = ChunkManifest {
+             chunks: chunk_refs_final,
+@@ -4957,6 +4970,24 @@ mod add_memory_tests {
+         assert!(got.expect("must not wait forever").is_ok());
+     }
+ 
++    /// The id was taken from other bytes than the ones now on disk: the file
++    /// changed during `add`. No manifest may be saved under that id.
++    #[tokio::test]
++    async fn file_changed_since_it_was_hashed_is_refused() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("r.bin");
++        std::fs::write(&path, vec![7u8; 6 * 1024 * 1024]).unwrap();
++        let odb = ObjectDatabase::new(StdArc::new(MockBackend::new()), 100);
++        let stale = Oid::hash(b"what the file held when it was hashed");
++
++        let err = odb
++            .write_chunked_from_file(&path, "r.bin", None, Some(stale))
++            .await
++            .unwrap_err();
++        assert!(err.to_string().contains("changed while it was being added"));
++        assert!(!odb.exists(&stale).await.unwrap());
++    }
++
+     /// Wiring: the real pipeline takes budget for every chunk and never holds
+     /// more than the budget (chunks here are ~1 MiB against a 512 KiB budget,
+     /// so each one runs alone).
