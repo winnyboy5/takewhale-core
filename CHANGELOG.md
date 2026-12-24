@@ -172,6 +172,37 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **A clean-up no longer deletes what you just saved again.** If `gc` had found
+  an old, unused object and a new version then used it, `gc` still deleted it
+  and that version could not be read. Using an object now renews its age, and
+  `gc` looks once more right before each delete.
+- **Damaged pieces are stored again instead of skipped.** A piece kept as a
+  difference counted as present although the piece it builds on was gone. `add`,
+  `pull` and `push` now notice and store or send it in full. A rebuilt piece is
+  always checked before it is used.
+- **An interrupted merge stays visible.** After a crash or a locked file in the
+  middle of a merge, `merge --continue` refuses and names `merge --abort`, which
+  puts everything back. Before, the next save could forget the other branch.
+- **Saving over a file that another program holds open reports the error.** It
+  could count as done without having written anything.
+- **A branch file that cannot be read stops the command.** It counted as a
+  missing branch and could be written over.
+- **Getting a file no longer writes over your file `<name>.mgtmp`.**
+- **Pushing several large files needs less memory.** At most 8 packs are held at
+  once for the whole push, not for each file.
+- **A project stays closed after its last grant is removed.** It became open to
+  every account. Now only admins get in until someone gets a grant.
+- **The server refuses an encryption key for a project with unencrypted data.**
+  Offering the right key again after its file was lost works without a restart,
+  also if some data is damaged.
+- **Many sign-ins at once no longer block the server.** Password checks run
+  beside other requests, four at a time. After ten seconds without a free place
+  the answer is "try again shortly", not a wrong password. A waiting password
+  change cannot undo a reset by an admin.
+- **Offline admin commands notice a server that listens on all addresses.**
+- **A short storage failure is no longer reported as "not found".** Clients try
+  again instead of giving up.
+- **On Google storage a second upload cannot replace a stored pack.**
 - **A push with more than 2 GB of files under 5 MB works.** They went to the
   server in one upload, which it refuses above 2 GB, with the advice to try
   again. `push` and `push --repair` now send them in parts of up to 1 GB. A push
