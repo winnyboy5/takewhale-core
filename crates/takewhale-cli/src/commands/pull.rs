@@ -238,7 +238,9 @@ impl PullCmd {
             }
             Err(e) => return Err(e),
         };
-        crate::repo::remember_credentials(&config, remote, &credentials);
+        if !self.dry_run {
+            crate::repo::remember_credentials(&config, remote, &credentials);
+        }
         let remote_branches: Vec<_> = all_remote_refs
             .refs
             .iter()

@@ -414,7 +414,9 @@ impl PushCmd {
                 }
                 Err(e) => return Err(e),
             };
-            crate::repo::remember_credentials(&config, remote, &credentials);
+            if !self.dry_run {
+                crate::repo::remember_credentials(&config, remote, &credentials);
+            }
 
             let mut updates = Vec::new();
             for ref_name in &self.refspec {
@@ -666,7 +668,9 @@ impl PushCmd {
             }
             Err(e) => return Err(e),
         };
-        crate::repo::remember_credentials(&config, remote, &credentials);
+        if !self.dry_run {
+            crate::repo::remember_credentials(&config, remote, &credentials);
+        }
 
         // Append tag refs when --tags or --follow-tags is specified
         if self.tags || self.follow_tags {

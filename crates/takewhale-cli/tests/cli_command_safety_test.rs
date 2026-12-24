@@ -136,6 +136,65 @@ async fn push_delete_dry_run_keeps_the_remote_branch() {
     assert_unchanged(server.path(), &remote);
 }
 
+/// Removes the keychain entry of the test server's origin, also on a panic.
+#[cfg(windows)]
+struct KeychainEntry(keyring::Entry);
+
+#[cfg(windows)]
+impl Drop for KeychainEntry {
+    fn drop(&mut self) {
+        let _ = self.0.delete_credential();
+    }
+}
+
+/// Windows only: Linux CI has no keychain.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dry_runs_do_not_store_the_sign_in() {
+    let (_server, repo, url) = with_remote().await;
+    ok(repo.path(), &["push"]);
+    ok(repo.path(), &["branch", "create", "feature"]);
+    ok(repo.path(), &["push", "-u", "origin", "feature"]);
+    // A token from the repository config is one a real push stores.
+    let mut config = takewhale_config::Config::load(repo.path()).await.unwrap();
+    config.remotes.get_mut("origin").unwrap().token = Some("test-token".to_string());
+    config.save(repo.path()).unwrap();
+
+    let origin = url.strip_suffix("/r").unwrap();
+    let entry = KeychainEntry(keyring::Entry::new("takewhale", origin).unwrap());
+    let stored = || entry.0.get_password().ok();
+    let with_keychain = |args: &[&str]| {
+        takewhale(repo.path())
+            .env_remove("TAKEWHALE_NO_KEYRING")
+            .env_remove("TAKEWHALE_TOKEN")
+            .env_remove("TAKEWHALE_API_KEY")
+            .args(args)
+            .assert()
+            .success();
+    };
+    assert_eq!(stored(), None);
+
+    // Every offender is collected, so one failing run names them all.
+    let mut offenders = Vec::new();
+    for args in [
+        &["push", "--delete", "--dry-run", "origin", "feature"][..],
+        &["push", "--dry-run"],
+        &["push", "--repair", "--dry-run"],
+        &["pull", "--dry-run"],
+    ] {
+        with_keychain(args);
+        if stored().is_some() {
+            offenders.push(args.join(" "));
+            entry.0.delete_credential().unwrap();
+        }
+    }
+    assert!(offenders.is_empty(), "stored the sign-in: {offenders:?}");
+
+    // A real push does store it, so the checks above can see an entry.
+    with_keychain(&["push"]);
+    assert_eq!(stored().as_deref(), Some("bearer:test-token"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn push_dry_run_does_not_escrow_the_key() {
     let keys = TempDir::new().unwrap();
