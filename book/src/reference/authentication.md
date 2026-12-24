@@ -160,11 +160,13 @@ flowchart TD
 
 | Value | Grants are used |
 |-------|-----------------|
-| unset (default) | Only on repositories that have at least one grant |
+| unset (default) | Only on repositories that have, or once had, a grant |
 | `strict` | On every repository. A repository with no grants refuses everyone but admins. |
 | `0` | Never. Only roles count. |
 
 A grant on one repository never changes how other repositories are checked.
+
+Removing the last grant, or deleting the only granted user, does not open the repository again. Only admins can open it until someone gets a grant. This also holds for a new repository with the name of a deleted one if the removed grant was made by an old version that did not record which repository it was for.
 Every refusal also writes an audit event.
 
 ## Where the server keeps accounts

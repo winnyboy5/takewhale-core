@@ -65,6 +65,22 @@ type GrantKey = (String, String);
 /// to when issued. `None` marks a legacy grant recorded before AU-5.
 type GrantValue = (Level, Option<String>);
 
+/// X11: the user id of the marker left when a repo loses its last grant. No
+/// account has it, so the repo stays "grants in use" and only admins get in.
+const CLOSED: &str = "";
+
+/// Put the marker on `repo` if the grant just removed (bound to `repo_id`) was
+/// its last one. Call under the write lock that removed it.
+fn close_if_last(
+    grants: &mut HashMap<GrantKey, GrantValue>,
+    repo: String,
+    repo_id: Option<String>,
+) {
+    if !grants.keys().any(|(_, r)| *r == repo) {
+        grants.insert((CLOSED.to_string(), repo), (Level::Read, repo_id));
+    }
+}
+
 pub struct GrantsStore {
     grants: RwLock<HashMap<GrantKey, GrantValue>>,
 
@@ -177,6 +193,7 @@ impl GrantsStore {
     ) -> AuthResult<()> {
         {
             let mut grants = self.grants.write().unwrap_or_else(|e| e.into_inner());
+            grants.remove(&(CLOSED.to_string(), repo.to_string()));
             grants.insert(
                 (user_id.to_string(), repo.to_string()),
                 (level, repo_id.map(str::to_string)),
@@ -189,7 +206,9 @@ impl GrantsStore {
     pub async fn revoke(&self, user_id: &str, repo: &str) -> AuthResult<()> {
         {
             let mut grants = self.grants.write().unwrap_or_else(|e| e.into_inner());
-            grants.remove(&(user_id.to_string(), repo.to_string()));
+            if let Some((_, repo_id)) = grants.remove(&(user_id.to_string(), repo.to_string())) {
+                close_if_last(&mut grants, repo.to_string(), repo_id);
+            }
         }
         self.persist().await
     }
@@ -201,7 +220,16 @@ impl GrantsStore {
     pub async fn remove_user(&self, user_id: &str) -> AuthResult<()> {
         {
             let mut grants = self.grants.write().unwrap_or_else(|e| e.into_inner());
-            grants.retain(|(u, _), _| u != user_id);
+            let held: Vec<GrantKey> = grants
+                .keys()
+                .filter(|(u, _)| u == user_id)
+                .cloned()
+                .collect();
+            for key in held {
+                if let Some((_, repo_id)) = grants.remove(&key) {
+                    close_if_last(&mut grants, key.1, repo_id);
+                }
+            }
         }
         self.persist().await
     }
@@ -243,6 +271,7 @@ impl GrantsStore {
     pub fn list_all(&self) -> Vec<(String, String)> {
         self.snapshot()
             .into_iter()
+            .filter(|g| g.user_id != CLOSED)
             .map(|g| (g.user_id, g.repo))
             .collect()
     }
@@ -264,7 +293,7 @@ impl GrantsStore {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|((_, r), _)| r == repo)
+            .filter(|((u, r), _)| r == repo && u != CLOSED)
             .map(|((user_id, _), (level, _))| (user_id.clone(), *level))
             .collect()
     }
@@ -293,7 +322,8 @@ impl GrantsStore {
         removed
     }
 
-    /// AU-4: whether any grant is recorded for `repo`.
+    /// AU-4: whether grants are in use for `repo`: one is recorded, or one was
+    /// and the last was removed (X11).
     ///
     /// Enforcement is decided **per repository**, not globally. Gating it on
     /// "does the whole store have any grants" meant the first grant an
@@ -396,7 +426,8 @@ mod tests {
         store.grant("user1", "repoA", Level::Admin).await.unwrap();
         store.revoke("user1", "repoA").await.unwrap();
         assert_eq!(store.get("user1", "repoA"), None);
-        assert!(store.is_empty());
+        assert!(store.list_for_repo("repoA").is_empty());
+        assert!(store.repo_has_grants("repoA"), "stays closed");
     }
 
     #[tokio::test]

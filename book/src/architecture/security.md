@@ -32,11 +32,13 @@ Each user has a role: Read, Write or Admin. A grant gives a user a level on one 
 
 | `TAKEWHALE_GRANTS_ENFORCE` | What happens |
 |----------------------------|--------------|
-| Not set | Grants apply only to repositories that have at least one grant. Others use roles only |
+| Not set | Grants apply only to repositories that have, or once had, a grant. Others use roles only |
 | `0` | Grants are ignored. Roles only |
 | `strict` | Grants apply to every repository. A repository with no grants refuses everyone except admins |
 
 Admin users can always reach every repository.
+
+When the last grant of a repository is removed, the repository stays closed to everyone but admins until someone gets a grant.
 
 ### File locks
 
