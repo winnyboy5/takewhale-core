@@ -1,5 +1,7 @@
 # Handover to a cloud session: P0/P1 fixes for v0.9
 
+**Newer: read `HANDOVER-2026-12-24.md` first. Everything below is applied and kept as history.**
+
 State: 2026-12-23, 21:05, paused because of the session limit. `INDEX.txt` gives the time and the hashes of the patches in this folder; the last lines of `plan.md` give the newest progress.
 
 Read in this order: this file, the section of `plan.md` for the batch you work on, then the ledger rows of that batch. You do not need the conversation.
