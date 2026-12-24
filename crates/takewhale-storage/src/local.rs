@@ -72,7 +72,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 /// Monotonic counter for unique temp file names.
 /// Prevents temp-file collisions when multiple async tasks write the same key concurrently.
@@ -85,6 +85,61 @@ static TEMP_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn temp_path_for(path: &Path) -> PathBuf {
     let id = TEMP_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
     path.with_extension(format!("tmp{}{:010}", std::process::id(), id))
+}
+
+/// Works on a file another program holds open and on a read-only file: on
+/// Windows only the right to write attributes is asked for, which no share
+/// mode refuses.
+fn set_modified_now(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        const SHARE_ALL: u32 = 0x7;
+        options
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .share_mode(SHARE_ALL);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options
+        .open(path)?
+        .set_modified(std::time::SystemTime::now())
+}
+
+/// Whether the file at `path` holds exactly what `expected` yields. Both are
+/// read in small pieces.
+async fn holds(path: &Path, mut expected: impl AsyncRead + Unpin) -> bool {
+    async fn fill(r: &mut (impl AsyncRead + Unpin), buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut n = 0;
+        while n < buf.len() {
+            let got = r.read(&mut buf[n..]).await?;
+            if got == 0 {
+                break;
+            }
+            n += got;
+        }
+        Ok(n)
+    }
+    let Ok(mut file) = fs::File::open(path).await else {
+        return false;
+    };
+    let (mut a, mut b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let (Ok(n), Ok(m)) = (
+            fill(&mut file, &mut a).await,
+            fill(&mut expected, &mut b).await,
+        ) else {
+            return false;
+        };
+        if a[..n] != b[..m] {
+            return false;
+        }
+        if n == 0 {
+            return true;
+        }
+    }
 }
 
 /// Returns true if this OS error code is a transient Windows error worth retrying.
@@ -223,8 +278,9 @@ impl LocalBackend {
             match fs::rename(&tmp, dest).await {
                 // A concurrent writer stored the same content (CAS key).
                 Err(e)
-                    if e.kind() == std::io::ErrorKind::AlreadyExists
-                        || e.raw_os_error() == Some(183) =>
+                    if (e.kind() == std::io::ErrorKind::AlreadyExists
+                        || e.raw_os_error() == Some(183))
+                        && holds(dest, fs::File::open(&tmp).await?).await =>
                 {
                     Ok(())
                 }
@@ -682,26 +738,18 @@ impl StorageBackend for LocalBackend {
                     continue;
                 }
 
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::AlreadyExists
-                        || e.raw_os_error() == Some(183) =>
-                {
-                    // Windows ERROR_ALREADY_EXISTS (183): another concurrent writer won the
-                    // race and already stored the same content (CAS: same OID = same data).
-                    // The destination is correct — treat as success.
-                    let _ = fs::remove_file(&temp_path).await;
-                    return Ok(());
-                }
-
-                Err(e) if is_transient_windows_error(&e) && fs::metadata(&path).await.is_ok() => {
-                    // ACCESS_DENIED on rename but destination exists: concurrent winner
-                    // already wrote the correct object. Safe to treat as success.
-                    let _ = fs::remove_file(&temp_path).await;
-                    return Ok(());
-                }
-
                 Err(e) => {
                     let _ = fs::remove_file(&temp_path).await;
+                    // ERROR_ALREADY_EXISTS (183) or a destination that cannot
+                    // be replaced: success only if a concurrent writer already
+                    // stored these very bytes. An old or damaged copy that
+                    // another program holds open is not one.
+                    let replaced_or_busy = e.kind() == std::io::ErrorKind::AlreadyExists
+                        || e.raw_os_error() == Some(183)
+                        || is_transient_windows_error(&e);
+                    if replaced_or_busy && holds(&path, data).await {
+                        return Ok(());
+                    }
                     return Err(e.into());
                 }
             }
@@ -1040,6 +1088,30 @@ mod tests {
 
         assert_eq!(fs::read(&dest).unwrap(), b"intact");
         assert_eq!(fs::read_dir(dest.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    /// N17: a target another program holds is not replaced, and the source
+    /// stays for a retry. This does not reach the "already exists" arm: a
+    /// held target gives access denied, and nothing a test can set up makes a
+    /// replacing rename answer "already exists".
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn copy_into_place_over_a_locked_dest_keeps_src() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp_dir = TempDir::new().unwrap();
+        let (src, dest) = (temp_dir.path().join("src"), temp_dir.path().join("dest"));
+        fs::write(&src, b"new bytes").unwrap();
+        fs::write(&dest, b"old bytes").unwrap();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&dest)
+            .unwrap();
+
+        assert!(LocalBackend::copy_into_place(&src, &dest).await.is_err());
+
+        assert_eq!(fs::read(&dest).unwrap(), b"old bytes");
+        assert_eq!(fs::read(&src).unwrap(), b"new bytes");
     }
 
     /// The temp name is unique across processes: another process's in-flight
