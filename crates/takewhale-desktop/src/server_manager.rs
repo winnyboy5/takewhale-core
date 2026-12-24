@@ -613,7 +613,8 @@ impl ServerManager {
         let mut inside: Vec<PathBuf> = cfg
             .data_dirs()
             .into_iter()
-            .filter(|d| is_inside(&folder, d))
+            // One that was never made (`auth` with sign-in off) has nothing to empty.
+            .filter(|d| d.is_dir() && is_inside(&folder, d))
             .collect();
         for d in ["repos", "auth"].map(|n| folder.join(n)) {
             if !d.is_dir() || inside.contains(&d) {

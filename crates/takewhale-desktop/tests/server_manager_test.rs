@@ -1189,6 +1189,27 @@ async fn delete_refuses_when_a_server_listed_through_a_link_lives_inside() {
     assert!(a.join("takewhale-server.toml").is_file());
 }
 
+/// With sign-in off the `auth` folder is never made.
+#[tokio::test]
+async fn delete_with_sign_in_off_does_not_need_an_auth_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let m = manager(tmp.path());
+    let dir = tmp.path().join("open");
+    std::fs::create_dir_all(dir.join("repos")).unwrap();
+    std::fs::write(dir.join("repos").join("obj"), b"data").unwrap();
+    std::fs::write(
+        dir.join("takewhale-server.toml"),
+        format!(
+            "port = {}\nrepos_dir = './repos'\nenable_auth = false\n",
+            free_range_port()
+        ),
+    )
+    .unwrap();
+    let st = m.adopt(dir.to_str().unwrap(), "Open").await.unwrap();
+    let out = m.remove(&st.id, true, "Open").await.unwrap();
+    assert!(out.deleted && !dir.exists(), "{out:?}");
+}
+
 #[tokio::test]
 async fn a_folder_whose_data_is_another_servers_is_not_adopted() {
     let tmp = tempfile::tempdir().unwrap();
