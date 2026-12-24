@@ -354,40 +354,168 @@ impl ObjectDatabase {
     /// # Ok(())
     /// # }
     /// ```
-    /// `exists()` for the write-path dedup check, degrading to "absent" when the
-    /// backend cannot answer.
+    /// Whether the write of `oid` can be skipped. Skipping renews the age of
+    /// the stored copy, so that a gc whose scan is older than this reuse
+    /// leaves it alone.
     ///
-    /// WHY. This check is an OPTIMISATION - it skips re-uploading bytes that are
-    /// already there - not a correctness gate. Propagating its error made one
-    /// transient metadata hiccup fail an entire push: in 20260901-ga39 a single
-    /// GCS `get_object` returned `Cancelled` ("connection closed") after its 3
-    /// retry attempts, and `POST /objects/pack` answered 500 and killed a
-    /// multi-thousand-object push that was otherwise fine.
-    ///
-    /// Assuming ABSENT is the safe direction. Keys here are content-addressed
-    /// (`oid.to_hex()`), so the worst case is re-writing identical bytes to the
-    /// same key - idempotent, costing one redundant upload.
-    ///
-    /// This cannot mask a genuinely broken backend: the write that follows goes
-    /// to the same storage, so a real outage still fails loudly one line later.
-    /// What it stops is a *metadata* blip taking down a *data* transfer.
+    /// An existence check that cannot answer is not an error: this is a dedup
+    /// optimisation, and one transient metadata failure must not fail a whole
+    /// push (20260901-ga39). The object is then written again with an
+    /// overwriting put, which also renews its age.
     ///
     /// NOT used by `delete_object`: there a failed `exists()` means we cannot
     /// tell whether a delete is needed, and assuming absent would silently skip
-    /// it. That call keeps propagating its error.
-    async fn exists_for_dedup(&self, key: &str) -> bool {
-        match self.storage.exists(key).await {
-            Ok(present) => present,
+    /// it.
+    pub(super) async fn reuse(&self, oid: &Oid) -> Reuse {
+        // A difference filed under the id is read before the loose copy.
+        // Both at once: on cloud storage each is a round trip.
+        let key = oid.to_hex();
+        let (has_delta, exists) =
+            tokio::join!(self.renew_delta_chain(oid), self.storage.exists(&key));
+        // "Cannot tell" is not broken.
+        if has_delta && matches!(self.blob_rebuildable(oid).await, Ok(false)) {
+            return Reuse::Broken;
+        }
+        match exists {
+            Ok(false) => Reuse::Absent,
+            Ok(true) if self.fresh(&key).await => Reuse::Kept,
+            Ok(true) => Reuse::Rewrite,
             Err(e) => {
-                tracing::warn!(
-                    key = %key,
-                    err = ?e,
-                    "dedup existence check failed; assuming the object is absent and \
-                     writing it. This costs one redundant upload, not the push."
-                );
-                false
+                tracing::warn!(key = %key, err = ?e, "dedup existence check failed; writing the object");
+                Reuse::Unknown
             }
         }
+    }
+
+    /// The age of `key` is now renewed, or young enough that it need not be.
+    async fn fresh(&self, key: &str) -> bool {
+        if self.storage.touch(key).await {
+            return true;
+        }
+        match self.storage.modified_at(key).await {
+            Ok(Some(t)) => t
+                .elapsed()
+                .is_ok_and(|age| age < crate::gc_grace_period() / 2),
+            _ => false,
+        }
+    }
+
+    /// `put_new` for a new object; an overwriting put where an old copy must
+    /// get a new age.
+    async fn store_loose(&self, oid: &Oid, data: &[u8], reuse: Reuse) -> anyhow::Result<()> {
+        let key = oid.to_hex();
+        let stored = match reuse {
+            Reuse::Absent => self.storage.put_new(&key, data).await.map(|_| ()),
+            _ => self.storage.put(&key, data).await,
+        };
+        // A copy another program holds open cannot be replaced. It will do if
+        // its age is renewed and it reads back as this object; its bytes need
+        // not be `data`, as two seals of one content differ.
+        if let Err(e) = stored
+            && !(self.fresh(&key).await
+                && self
+                    .read_stored(oid)
+                    .await
+                    .is_ok_and(|held| Oid::hash(&held) == *oid))
+        {
+            return Err(e);
+        }
+        if matches!(reuse, Reuse::Broken) {
+            self.storage.delete(&format!("deltas/{key}.meta")).await?;
+        }
+        Ok(())
+    }
+
+    /// Renew the age of an object something is about to depend on, storing its
+    /// bytes again where the backend cannot just renew it. A key that is not
+    /// there (packed, or no such file) is left as it is.
+    async fn renew(&self, key: &str) {
+        if self.fresh(key).await {
+            return;
+        }
+        if let Ok(data) = self.storage.get(key).await
+            && let Err(e) = self.storage.put(key, &data).await
+        {
+            tracing::warn!(key, err = ?e, "could not renew the age of a reused object");
+        }
+    }
+
+    /// Renew `oid`'s stored difference, if it has one, and every member of its
+    /// chain: each is needed to read it, and gc judges each by its own age.
+    /// Returns whether a difference is filed under `oid`.
+    pub(super) async fn renew_delta_chain(&self, oid: &Oid) -> bool {
+        let mut has_delta = false;
+        let mut current = *oid;
+        for _ in 0..=MAX_DELTA_DEPTH {
+            let meta_key = format!("deltas/{}.meta", current.to_hex());
+            let Ok(meta) = self.storage.get(&meta_key).await else {
+                break;
+            };
+            has_delta = true;
+            self.renew(&meta_key).await;
+            self.renew(&format!("deltas/{}", current.to_hex())).await;
+            let base = std::str::from_utf8(&meta)
+                .ok()
+                .and_then(|s| s.trim().strip_prefix("base:"))
+                .and_then(|s| Oid::from_hex(s.split(':').next()?.trim()).ok());
+            let Some(base) = base else {
+                break;
+            };
+            self.renew_complete(&base).await;
+            current = base;
+        }
+        has_delta
+    }
+
+    /// [`Self::renew`] for the base of a difference about to be written, and
+    /// for everything that base is itself rebuilt from. `false`: the base is
+    /// gone from storage, or that cannot be told (the cache may still hold it):
+    /// store in full.
+    pub(super) async fn renew_base(&self, base: &Oid) -> bool {
+        self.renew_complete(base).await;
+        self.renew_delta_chain(base).await;
+        matches!(self.blob_rebuildable(base).await, Ok(true))
+    }
+
+    /// Whether storage still holds everything `oid` is read from, in the order
+    /// `read` looks: manifest, difference, loose or packed copy.
+    async fn blob_rebuildable(&self, oid: &Oid) -> anyhow::Result<bool> {
+        let mut current = *oid;
+        let mut seen = HashSet::new();
+        while seen.insert(current) {
+            let hex = current.to_hex();
+            if self.storage.exists(&format!("manifests/{hex}")).await? {
+                return Ok(true);
+            }
+            let meta_key = format!("deltas/{hex}.meta");
+            if !self.storage.exists(&meta_key).await? {
+                if self.storage.exists(&hex).await? {
+                    return Ok(true);
+                }
+                self.ensure_pack_membership_loaded().await?;
+                let guard = self.pack_membership.read().await;
+                return Ok(guard.as_ref().is_some_and(|set| set.contains(&current)));
+            }
+            if !self.storage.exists(&format!("deltas/{hex}")).await? {
+                return Ok(false);
+            }
+            let meta = self.storage.get(&meta_key).await?;
+            let base = std::str::from_utf8(&meta)
+                .ok()
+                .and_then(|s| s.trim().strip_prefix("base:"))
+                .and_then(|s| Oid::from_hex(s.split(':').next()?.trim()).ok());
+            match base {
+                Some(base) => current = base,
+                None => return Ok(false),
+            }
+        }
+        Ok(false)
+    }
+
+    /// The complete copy of a base: loose, or its manifest.
+    async fn renew_complete(&self, oid: &Oid) {
+        self.renew(&oid.to_hex()).await;
+        self.renew(&format!("manifests/{}", oid.to_hex())).await;
     }
 
     pub async fn write(&self, obj_type: ObjectType, data: &[u8]) -> anyhow::Result<Oid> {
@@ -409,14 +537,10 @@ impl ObjectDatabase {
             "Writing object"
         );
 
-        // Build storage key (LocalBackend will handle sharding)
-        let key = oid.to_hex();
-
         // Check if object already exists (deduplication).
-        // Degrades to "absent" on a transient backend error - see exists_for_dedup.
-        let exists = self.exists_for_dedup(&key).await;
+        let reuse = self.reuse(&oid).await;
 
-        if exists {
+        if matches!(reuse, Reuse::Kept) {
             debug!(oid = %oid, "Object already exists (deduplicated)");
             // Update metrics for duplicate write
             let mut metrics = self.metrics.write().await;
@@ -443,7 +567,9 @@ impl ObjectDatabase {
             };
 
             // Store object (compressed or raw)
-            self.storage.put_new(&key, &storage_data).await?;
+            // A renewed or repaired copy of known content is a duplicate.
+            let new = matches!(reuse, Reuse::Absent | Reuse::Unknown);
+            self.store_loose(&oid, &storage_data, reuse).await?;
 
             info!(
                 oid = %oid,
@@ -455,7 +581,7 @@ impl ObjectDatabase {
 
             // Update metrics for new write
             let mut metrics = self.metrics.write().await;
-            metrics.record_write(data.len() as u64, true);
+            metrics.record_write(data.len() as u64, new);
         }
 
         // Cache the UNCOMPRESSED object for future reads (skip large objects)
@@ -527,14 +653,10 @@ impl ObjectDatabase {
             "Writing object with smart compression"
         );
 
-        // Build storage key
-        let key = oid.to_hex();
-
         // Check if object already exists (deduplication).
-        // Degrades to "absent" on a transient backend error - see exists_for_dedup.
-        let exists = self.exists_for_dedup(&key).await;
+        let reuse = self.reuse(&oid).await;
 
-        if exists {
+        if matches!(reuse, Reuse::Kept) {
             debug!(oid = %oid, "Object already exists (deduplicated)");
             let mut metrics = self.metrics.write().await;
             metrics.record_write(data.len() as u64, false);
@@ -563,7 +685,9 @@ impl ObjectDatabase {
             };
 
             // Store object
-            self.storage.put_new(&key, &storage_data).await?;
+            // A renewed or repaired copy of known content is a duplicate.
+            let new = matches!(reuse, Reuse::Absent | Reuse::Unknown);
+            self.store_loose(&oid, &storage_data, reuse).await?;
 
             info!(
                 oid = %oid,
@@ -575,7 +699,7 @@ impl ObjectDatabase {
 
             // Update metrics
             let mut metrics = self.metrics.write().await;
-            metrics.record_write(data.len() as u64, true);
+            metrics.record_write(data.len() as u64, new);
         }
 
         // Cache the UNCOMPRESSED object (skip large objects)

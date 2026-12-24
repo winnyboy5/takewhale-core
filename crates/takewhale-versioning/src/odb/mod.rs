@@ -1111,6 +1111,39 @@ pub trait ObjectFetcher: Send + Sync {
     async fn fetch(&self, odb: &ObjectDatabase, oids: &[Oid]) -> anyhow::Result<()>;
 }
 
+/// How recently an object must have been written to be spared by gc.
+///
+/// Default one hour. The window only has to exceed the realistic gap between
+/// "chunk uploaded" and "the commit referencing it lands" - minutes, even for
+/// a 10 GB push - so an hour is generous without letting real garbage
+/// accumulate.
+///
+/// `TAKEWHALE_GC_GRACE_SECS` overrides it. `0` disables the protection, which
+/// is a deliberate data-loss risk on any repo with concurrent writers.
+pub fn gc_grace_period() -> std::time::Duration {
+    const DEFAULT_GRACE_SECS: u64 = 3600;
+    let secs = std::env::var("TAKEWHALE_GC_GRACE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_GRACE_SECS);
+    std::time::Duration::from_secs(secs)
+}
+
+/// What a write does about an object that may already be stored.
+pub(super) enum Reuse {
+    /// Not there: write it, if nobody else does meanwhile.
+    Absent,
+    /// There, and safe from a running gc: skip the write.
+    Kept,
+    /// Write it with an overwriting put.
+    Rewrite,
+    /// The existence check failed: written like `Rewrite`, counted as new.
+    Unknown,
+    /// Its stored difference has no base and would be read first: write the
+    /// full copy, then drop the difference.
+    Broken,
+}
+
 mod pack_locator;
 pub mod promised;
 use pack_locator::{PackLocation, PackLocator};
@@ -3093,6 +3126,9 @@ mod tests {
         }
         async fn head(&self, key: &str) -> anyhow::Result<Option<u64>> {
             self.inner.head(key).await
+        }
+        async fn touch(&self, key: &str) -> bool {
+            self.inner.exists(key).await.unwrap_or(false)
         }
     }
 

@@ -181,6 +181,13 @@ impl StorageBackend for NamespacedBackend {
         self.inner.put_new(&self.prefixed(key)?, data).await
     }
 
+    async fn touch(&self, key: &str) -> bool {
+        match self.prefixed(key) {
+            Ok(key) => self.inner.touch(&key).await,
+            Err(_) => false,
+        }
+    }
+
     async fn exists(&self, key: &str) -> anyhow::Result<bool> {
         self.inner.exists(&self.prefixed(key)?).await
     }

@@ -123,7 +123,9 @@ pub use merge::{
 pub use metrics::OdbMetrics;
 pub use object::ObjectType;
 pub use odb::promised::set_process_fetcher;
-pub use odb::{CHUNKED_ZP_MAX_DEPTH, ChunkSource, ObjectDatabase, ObjectFetcher, RepackStats};
+pub use odb::{
+    CHUNKED_ZP_MAX_DEPTH, ChunkSource, ObjectDatabase, ObjectFetcher, RepackStats, gc_grace_period,
+};
 pub use oid::{Oid, StorageKey};
 pub use pack::{
     DEFAULT_PACK_BYTES, DEFAULT_PACK_CHUNKS, MAX_PACK_BYTES, MAX_PACK_CHUNKS, PackHeader,

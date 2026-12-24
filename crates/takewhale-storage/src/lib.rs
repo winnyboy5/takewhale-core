@@ -795,6 +795,13 @@ pub trait StorageBackend: Send + Sync + Debug {
     async fn modified_at(&self, _key: &str) -> anyhow::Result<Option<std::time::SystemTime>> {
         Ok(None)
     }
+
+    /// Set the object's modification time to now, without rewriting it.
+    /// `false`: not supported, not there, or it failed; the caller then has to
+    /// judge the age or store the object again.
+    async fn touch(&self, _key: &str) -> bool {
+        false
+    }
 }
 
 /// Prepend `prefix` to `key`, separated by `/`.

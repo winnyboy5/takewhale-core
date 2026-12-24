@@ -847,6 +847,15 @@ impl StorageBackend for LocalBackend {
         }
     }
 
+    async fn touch(&self, key: &str) -> bool {
+        let Ok(path) = self.object_path_checked(key) else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || set_modified_now(&path))
+            .await
+            .is_ok_and(|r| r.is_ok())
+    }
+
     /// Delete an object
     ///
     /// This operation is idempotent: deleting a non-existent object succeeds.

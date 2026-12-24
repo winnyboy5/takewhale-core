@@ -666,11 +666,8 @@ impl ObjectDatabase {
         );
 
         // Check if object already exists
-        let key = oid.to_hex();
-        let exists = self.storage.exists(&key).await.map_err(|e| {
-            anyhow::anyhow!("Failed to check if chunked object {} exists: {}", key, e)
-        })?;
-        if exists {
+        let reuse = self.reuse(&oid).await;
+        if matches!(reuse, Reuse::Kept) {
             debug!(oid = %oid, "Chunked object already exists (deduplicated)");
             let mut metrics = self.metrics.write().await;
             metrics.record_write(data.len() as u64, false);
@@ -832,7 +829,10 @@ impl ObjectDatabase {
 
         // Update metrics
         let mut metrics = self.metrics.write().await;
-        metrics.record_write(data.len() as u64, true);
+        metrics.record_write(
+            data.len() as u64,
+            matches!(reuse, Reuse::Absent | Reuse::Unknown),
+        );
 
         // NOTE: Don't cache full data for chunked objects - individual chunks are
         // already stored and the manifest provides reconstruction. Caching the full
@@ -891,12 +891,7 @@ impl ObjectDatabase {
 
         // Check if object already exists
         let key = oid.to_hex();
-        if self
-            .storage
-            .exists(&key)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to check object existence: {}", e))?
-        {
+        if matches!(self.reuse(&oid).await, Reuse::Kept) {
             let mut metrics = self.metrics.write().await;
             metrics.record_write(data.len() as u64, false);
             return Ok(oid);
@@ -3041,7 +3036,7 @@ impl ObjectDatabase {
     }
 
     /// The loose-object, then packed, read of `read`: no manifest, no delta.
-    async fn read_stored(&self, oid: &Oid) -> anyhow::Result<Vec<u8>> {
+    pub(super) async fn read_stored(&self, oid: &Oid) -> anyhow::Result<Vec<u8>> {
         // Try standard loose object path first
         let key = oid.to_hex();
         let storage_data = match self.storage.get(&key).await {

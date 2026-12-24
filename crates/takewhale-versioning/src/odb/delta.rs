@@ -125,7 +125,7 @@ impl ObjectDatabase {
                             // Only use delta if it's smaller than 80% of original
                             let delta_ratio = delta_data.len() as f64 / data.len() as f64;
 
-                            if delta_ratio < 0.80 {
+                            if delta_ratio < 0.80 && self.renew_base(&base_oid).await {
                                 info!(
                                     oid = %oid,
                                     original_size = data.len(),
@@ -288,6 +288,10 @@ impl ObjectDatabase {
             ratio = delta_ratio,
             "phash-nominated delta beneficial, storing delta"
         );
+
+        if !self.renew_base(&forced_base_oid).await {
+            return Ok(None);
+        }
 
         let delta_key = format!("deltas/{}", oid.to_hex());
         let compressed_delta = if let Some(smart_comp) = &self.smart_compressor {

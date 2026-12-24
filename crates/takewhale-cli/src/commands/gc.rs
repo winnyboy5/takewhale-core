@@ -15,7 +15,7 @@ use std::time::Instant;
 use takewhale_storage::StorageBackend;
 use takewhale_versioning::{
     BranchManager, Commit, FileMode, Index, ObjectType, Oid, RefDatabase, RefType, Reflog,
-    ReflogEntry, Tag, Tree, scan_state_oids,
+    ReflogEntry, Tag, Tree, gc_grace_period, scan_state_oids,
 };
 use tracing::{debug, info, warn};
 
@@ -52,25 +52,6 @@ fn gc_reflog_horizon_days() -> i64 {
             })
         })
         .unwrap_or(DEFAULT_GC_REFLOG_HORIZON_DAYS)
-}
-
-/// How recently an object must have been written to be spared by gc.
-///
-/// Default one hour. The window only has to exceed the realistic gap between
-/// "chunk uploaded" and "the commit referencing it lands" — minutes, even for a
-/// 10 GB push — so an hour is generous without letting real garbage accumulate.
-/// Real systems in this class use anywhere from an hour to several days.
-///
-/// `TAKEWHALE_GC_GRACE_SECS` overrides it. `0` disables the protection, which is
-/// the pre-VC-2 behaviour and is a deliberate data-loss risk on any repo with
-/// concurrent writers.
-fn grace_period() -> std::time::Duration {
-    const DEFAULT_GRACE_SECS: u64 = 3600;
-    let secs = std::env::var("TAKEWHALE_GC_GRACE_SECS")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_GRACE_SECS);
-    std::time::Duration::from_secs(secs)
 }
 
 /// Clean up repository and optimize storage
@@ -1195,7 +1176,7 @@ impl GarbageCollector {
     }
 
     /// VC-2: prune grace period. Keeps only the candidates whose age is
-    /// proven to be at least `grace_period()`; everything else is spared.
+    /// proven to be at least `gc_grace_period()`; everything else is spared.
     ///
     /// Rooting is inherently racy against a concurrent writer. A push or an
     /// `add` writes chunks, deltas and manifests before the ref that reaches
@@ -1217,7 +1198,7 @@ impl GarbageCollector {
         key: impl Fn(&T) -> &str,
         what: &str,
     ) -> Vec<T> {
-        let grace = grace_period();
+        let grace = gc_grace_period();
         if grace.is_zero() {
             return candidates;
         }
@@ -1273,6 +1254,12 @@ impl GarbageCollector {
         old
     }
 
+    /// The age again, right before a delete: the scan can be minutes old, and
+    /// a write that reused the object since then has renewed its age.
+    async fn still_old(&self, key: &str) -> bool {
+        !self.past_grace(vec![key], |k| k, "object").await.is_empty()
+    }
+
     /// Delete unreachable objects with safety checks
     async fn delete_objects(
         &self,
@@ -1303,7 +1290,7 @@ impl GarbageCollector {
                 }
                 stats.objects_deleted += 1;
                 stats.bytes_reclaimed += size;
-            } else {
+            } else if self.still_old(&key).await {
                 match self.storage.delete(&key).await {
                     Ok(_) => {
                         if verbose {
@@ -1640,7 +1627,7 @@ impl GarbageCollector {
                 }
                 deleted += 1;
                 bytes_reclaimed += size;
-            } else {
+            } else if self.still_old(delta_key).await {
                 // Delete delta data
                 if let Err(e) = self.storage.delete(delta_key).await {
                     warn!("Failed to delete delta {}: {}", delta_key, e);
@@ -1779,6 +1766,10 @@ impl GarbageCollector {
                 .cloned()
                 .collect()
         };
+        // Their age again: a writer that reused one since the scan renewed it.
+        let orphan_manifests = self
+            .past_grace(orphan_manifests, |key| key, "manifest")
+            .await;
         let orphan_manifests = &orphan_manifests[..];
         let doomed: HashSet<&String> = orphan_manifests.iter().collect();
         let still_named: Vec<Oid> = self
@@ -2144,10 +2135,10 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
     }
     let Scan {
         objects_scanned,
-        unreachable,
+        mut unreachable,
         orphan_manifests,
         orphan_chunks,
-        orphan_blob_deltas,
+        mut orphan_blob_deltas,
         orphan_chunk_deltas,
     } = gc.scan(&mut reachable).await?;
     stats.objects_scanned = objects_scanned;
@@ -2257,6 +2248,24 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
                     println!("{} GC cancelled by user", style("✗").red());
                     return Ok(stats);
                 }
+
+                // The answer can take minutes: delete only what is
+                // unreachable both times.
+                reachable = gc.build_reachability_set(&repo_root).await?;
+                let again: HashSet<Oid> = gc
+                    .find_unreachable_objects(&mut reachable)
+                    .await?
+                    .into_iter()
+                    .map(|(oid, _)| oid)
+                    .collect();
+                unreachable.retain(|(oid, _)| again.contains(oid));
+                let again: HashSet<String> = gc
+                    .find_orphan_blob_deltas(&reachable)
+                    .await?
+                    .into_iter()
+                    .map(|(key, _, _)| key)
+                    .collect();
+                orphan_blob_deltas.retain(|(key, _, _)| again.contains(key));
             }
 
             // Step 4: Delete objects
@@ -2729,6 +2738,84 @@ mod tests {
             "walk succeeded without reading tree {tree}; blob {blob} protected: {}",
             reachable.contains(&blob)
         );
+    }
+
+    /// D8: the same for a stored difference.
+    #[tokio::test]
+    async fn a_difference_renewed_after_the_scan_is_not_deleted() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let objects = tmp.path().join("objects");
+        let local = takewhale_storage::LocalBackend::new(&objects)
+            .await
+            .unwrap();
+        let gc = GarbageCollector::new(Arc::new(local), tmp.path());
+        let mut data: Vec<u8> = (0..20_000u32)
+            .flat_map(|i| format!("line {i}\n").into_bytes())
+            .collect();
+        let base = gc.odb.write(ObjectType::Blob, &data).await.unwrap();
+        data[1000..1006].copy_from_slice(b"EDITED");
+        let tip = gc
+            .odb
+            .write_delta_against_base(ObjectType::Blob, &data, "a.txt", base)
+            .await
+            .unwrap()
+            .expect("must be stored as a difference");
+        age_files(&objects, &tip.to_hex());
+
+        let doomed = gc.find_orphan_blob_deltas(&HashSet::new()).await.unwrap();
+        assert_eq!(doomed.len(), 1);
+        gc.odb.write(ObjectType::Blob, &data).await.unwrap();
+
+        gc.delete_deltas(&doomed, false, false).await.unwrap();
+        let key = format!("deltas/{}", tip.to_hex());
+        assert!(gc.storage.exists(&key).await.unwrap());
+    }
+
+    /// A manifest renewed after the scan is kept by the sweep.
+    #[tokio::test]
+    async fn a_young_manifest_is_not_swept() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let local = takewhale_storage::LocalBackend::new(tmp.path().join("objects"))
+            .await
+            .unwrap();
+        let gc = GarbageCollector::new(Arc::new(local), tmp.path());
+        let key = format!("manifests/{}", Oid::hash(b"reused").to_hex());
+        gc.storage.put(&key, b"{}").await.unwrap();
+
+        gc.sweep_chunks(
+            tmp.path(),
+            std::slice::from_ref(&key),
+            &[],
+            std::time::Duration::from_secs(1),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(gc.storage.exists(&key).await.unwrap());
+    }
+
+    /// D8: an object that a write reuses after the scan is not deleted.
+    #[tokio::test]
+    async fn an_object_renewed_after_the_scan_is_not_deleted() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let objects = tmp.path().join("objects");
+        let local = takewhale_storage::LocalBackend::new(&objects)
+            .await
+            .unwrap();
+        let gc = GarbageCollector::new(Arc::new(local), tmp.path());
+        let data = b"unreferenced until the writer commits";
+        let oid = gc.odb.write(ObjectType::Blob, data).await.unwrap();
+        age_files(&objects, &oid.to_hex());
+
+        let doomed = gc
+            .find_unreachable_objects(&mut HashSet::new())
+            .await
+            .unwrap();
+        assert_eq!(doomed.len(), 1);
+        gc.odb.write(ObjectType::Blob, data).await.unwrap();
+
+        gc.delete_objects(&doomed, false, false).await.unwrap();
+        assert!(gc.storage.exists(&oid.to_hex()).await.unwrap());
     }
 
     /// #41: a reachable blob stored as a blob-level delta (`deltas/<oid>` +
