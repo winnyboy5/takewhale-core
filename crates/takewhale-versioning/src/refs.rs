@@ -635,7 +635,22 @@ impl RefDatabase {
     /// * `new_oid` - New OID to set
     /// * `force` - If true, update even if ref exists with different OID
     pub async fn update(&self, ref_name: &str, new_oid: Oid, force: bool) -> anyhow::Result<()> {
-        if let Ok(existing) = self.read(ref_name).await {
+        // A ref that is there but cannot be read is not a missing one: writing
+        // over it would skip the check below and lose what it held.
+        let existing = match self.read_if_exists(ref_name).await {
+            Ok(existing) => existing,
+            Err(e) => {
+                let file = self.ref_path(ref_name)?;
+                let way_out = match ref_name.strip_prefix("refs/heads/") {
+                    Some(name) => {
+                        format!("To repair it, run: takewhale branch create {name} <commit id>")
+                    }
+                    None => "Repair or remove that file, then try again".to_string(),
+                };
+                anyhow::bail!("{e}. The file is {}. {way_out}", file.display());
+            }
+        };
+        if let Some(existing) = existing {
             if existing.ref_type != RefType::Direct {
                 anyhow::bail!(
                     "Cannot update symbolic reference: {}. Use update_symbolic instead.",
