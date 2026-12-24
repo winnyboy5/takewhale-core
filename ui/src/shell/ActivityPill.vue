@@ -40,6 +40,11 @@ watch(
 onBeforeUnmount(() => clearTimeout(timer))
 
 const show = computed(() => !!op.value || !!ended.value)
+// A warning's own sentence; the fixed state words are used otherwise.
+const summary = computed(() => {
+  const e = ended.value
+  return e?.status === 'done' && e.warn && e.warn !== 'decide' ? e.summary : ''
+})
 </script>
 
 <template>
@@ -64,10 +69,10 @@ const show = computed(() => !!op.value || !!ended.value)
       <ProgressBar class="mini" size="sm" :label="op.label" :value="bar?.len != null ? bar.pos : null" :max="bar?.len ?? 100" />
     </template>
     <template v-else-if="ended">
-      <TriangleAlert v-if="ended.status === 'failed' || ended.warn" :size="16" aria-hidden="true" />
+      <TriangleAlert v-if="ended.status !== 'done' || ended.warn" :size="16" aria-hidden="true" />
       <Check v-else :size="16" aria-hidden="true" />
       <strong>{{ ended.label }}</strong>
-      <span class="note">{{ ended.status === 'failed' ? 'failed' : ended.status === 'cancelled' ? 'cancelled' : ended.warn === 'decide' ? 'needs you' : (ended.warn && ended.summary) || 'done' }}</span>
+      <span class="note" :class="{ word: !summary }">{{ summary || (ended.status === 'failed' ? 'failed' : ended.status === 'cancelled' ? 'cancelled' : ended.warn === 'decide' ? 'needs you' : 'done') }}</span>
     </template>
   </button>
 </template>
@@ -118,6 +123,19 @@ const show = computed(() => !!op.value || !!ended.value)
   white-space: normal;
   overflow-wrap: anywhere;
   line-height: 1.4;
+}
+/* Only the label is cut: the icon and the state word keep their size. A long summary takes half at most. */
+.pill > svg {
+  flex: none;
+}
+.note {
+  flex-shrink: 0;
+  max-width: 50%;
+}
+/* A state word is never cut; only a summary is. */
+.note.word {
+  max-width: none;
+  white-space: nowrap;
 }
 /* The bar gives way first. */
 .mini {

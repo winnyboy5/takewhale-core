@@ -92,6 +92,15 @@ watch(current, showActive)
     gap: var(--space-3);
     padding: 0 var(--space-4);
   }
+  /* No room for the server chip beside a transfer pill: it would be squeezed to an empty box under the
+     buttons. The Sync page names the server. A chip with a problem keeps its word and stays. */
+  .hubhead:has([data-activity-pill]) :deep(.chipwrap:has(button.chip:not(.wordonly))) {
+    display: none;
+  }
+  /* A problem word and Publish… are never squeezed under the buttons: the tabs scroll instead. */
+  .hubhead :deep(.chipwrap:has(.wordonly, .plain)) {
+    flex-shrink: 0;
+  }
 }
 h1 {
   flex: none;

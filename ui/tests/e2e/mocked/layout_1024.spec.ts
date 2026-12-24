@@ -16,6 +16,21 @@ async function go(page: Page, path: string, commands: Record<string, unknown>) {
   await page.goto(`/#/${path}`, { waitUntil: 'domcontentloaded' })
 }
 const box = async (l: Locator) => (await l.boundingBox())!
+// What is drawn, not the wrappers: a squeezed chip overflows its own wrapper.
+async function headerApart(page: Page) {
+  const parts = page.locator('.hubhead').locator('h1, .seg, [data-activity-pill], [data-testid="server-chip"] > *, .btns').filter({ visible: true })
+  const boxes = await Promise.all((await parts.all()).map(box))
+  boxes.sort((a, b) => a.x - b.x)
+  for (let i = 1; i < boxes.length; i++) expect(boxes[i]!.x, `header part ${i} overlaps the one before`).toBeGreaterThanOrEqual(boxes[i - 1]!.x + boxes[i - 1]!.width - 0.5)
+}
+// The finished pill's state word, whole: not clamped, not squeezed, not pushed out of the pill.
+async function stateWord(pill: Locator, word: string) {
+  const note = pill.locator('.note')
+  await expect(note).toHaveText(word)
+  expect(await note.evaluate((e) => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight)).toBe(true)
+  await inside(note, await box(pill))
+  expect((await box(pill.locator('svg'))).width).toBeGreaterThanOrEqual(16)
+}
 async function inside(el: Locator, outer = { x: 0, y: 0, width: W, height: H }) {
   const b = await box(el)
   expect(b.x).toBeGreaterThanOrEqual(outer.x - 0.5)
@@ -76,6 +91,57 @@ for (const [w, h] of [[1024, 768], [1280, 800]] as const) {
       await inside(message)
       expect((await box(message)).width).toBeGreaterThan(200)
     })
+
+    test('the header keeps its parts apart and the finished pill whole', async ({ page }) => {
+      const pill = page.locator('[data-activity-pill]')
+
+      await mockIpc(page, { commands: healthy({ remote_list: fixture('remotes') }), scripts: { repo_push: fixture('push_progress') }, storage: REPO })
+      await page.goto('/#/branches/sync')
+      await page.getByRole('button', { name: /^Send( \d+)?$/ }).click()
+      await expect(pill).toBeVisible()
+      await headerApart(page)
+
+      const long = `art/characters/dragon/textures/approved_for_delivery/${'dragon_body_diffuse_warm_grade_'.repeat(3)}v012.psd`
+      const status = { ...fixture<Record<string, unknown>>('status_populated'), modified: [long] }
+      // A new page: the first one's mock cannot be replaced.
+      const other = await page.context().newPage()
+      await mockIpc(other, { commands: healthy({ repo_status: status, repo_restore: { source: 'o', restored: [], deleted: [], unstaged: [], failed: [] } }), storage: REPO })
+      await other.goto('/#/files/changes')
+      await other.getByRole('treeitem', { name: /dragon_body/ }).click()
+      await other.getByRole('button', { name: 'Discard selected (1)…' }).click()
+      await other.getByRole('dialog').getByRole('button', { name: 'Discard', exact: true }).click()
+      const done = other.locator('[data-activity-pill]')
+      await stateWord(done, 'done')
+      expect((await box(done)).width).toBeLessThanOrEqual(460)
+    })
+
+    for (const [name, commands] of [
+      ['a stopped server', { remote_list: { remotes: [{ name: 'origin', url: 'http://127.0.0.1:4100/team/hero' }] }, server_local_list: [{ id: 'a1', name: 'Studio', state: 'stopped', url: null, port: 4100, pid: null, data_dir: 'server', log_path: 'server.log', lan: false }] }],
+      ['no remote', { remote_list: { remotes: [] } }],
+    ] as const) {
+      test(`the header keeps its parts apart with ${name}`, async ({ page }) => {
+        // A held job puts the pill on the header: without it nothing is crowded. No reload, or the job is gone.
+        await mockIpc(page, { commands: healthy(commands), scripts: { repo_add: [{ hold: true }] }, storage: REPO })
+        await page.goto('/#/files/changes')
+        await page.getByRole('button', { name: 'Include all', exact: true }).click()
+        await page.evaluate(() => void (location.hash = '#/branches/sync'))
+        await expect(page.getByTestId('server-chip')).toContainText(name === 'no remote' ? 'Publish' : /stopped/i)
+        await expect(page.locator('[data-activity-pill]')).toBeVisible()
+        await headerApart(page)
+      })
+    }
+
+    for (const word of ['failed', 'cancelled'] as const) {
+      test(`the pill says "${word}" in full after a send on Sync`, async ({ page }) => {
+        const step = word === 'failed' ? { reject: { code: 'error', message: 'No.' } } : { hold: true }
+        await mockIpc(page, { commands: healthy({ remote_list: fixture('remotes') }), scripts: { repo_push: [step] }, storage: REPO })
+        await page.goto('/#/branches/sync')
+        await page.getByRole('button', { name: /^Send( \d+)?$/ }).click()
+        if (word === 'cancelled') await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await stateWord(page.locator('[data-activity-pill]'), word)
+        await headerApart(page)
+      })
+    }
 
     test('the selected choice has a border of its own', async ({ page }) => {
       await go(page, 'files/changes', {})
