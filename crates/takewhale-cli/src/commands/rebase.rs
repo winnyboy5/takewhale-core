@@ -168,7 +168,7 @@ impl RebaseCmd {
             return self.abort_rebase(&repo_root).await;
         }
         if self.continue_rebase {
-            return self.continue_rebase_process(&repo_root, true).await;
+            return self.continue_rebase_process(&repo_root, true, false).await;
         }
         if self.skip {
             return self.skip_commit(&repo_root).await;
@@ -746,6 +746,39 @@ impl RebaseCmd {
             .await
             .context("Cannot read the commit this rebase started from; nothing was changed")?;
 
+        // Before anything changes: refuse over an edit, or an untracked file,
+        // at a path that going back to the original head writes.
+        let index = Index::load(repo_root)?;
+        let mut edited = edits_outside_step(repo_root, &odb, &state, &index).await?;
+        let mut step = match state.current_commit {
+            Some(current) => changed_by(repo_root, &odb, &current).await?,
+            None => HashSet::new(),
+        };
+        step.extend(index.unresolved_paths());
+        step.extend(state.conflict_files.iter().cloned());
+        let checkout = CheckoutManager::new(&odb, repo_root);
+        let base = checkout.tracked_files_at(&state.new_parent).await?;
+        let start = checkout.tracked_files_at(&state.original_head).await?;
+        edited
+            .modified
+            .retain(|p| !step.contains(p) && base.get(p) != start.get(p));
+        edited.untracked_collisions = crate::worktree_guard::AtRisk::check_exact(
+            repo_root,
+            &odb,
+            Some(&state.new_parent),
+            Some(&state.original_head),
+        )
+        .await?
+        .untracked_collisions;
+        edited.staged_collisions = Vec::new();
+        if !edited.is_empty() {
+            return Err(edited.bail_with(
+                "rebase --abort",
+                &way_out(&state.new_parent, "rebase --abort"),
+                "move or remove them before you rebase --abort",
+            ));
+        }
+
         // Put the files the rebase changed back to the original head, clear
         // the index and the merge files (BUG-026). Other edits and untracked
         // files are kept (C9). X2: the stop checked out the new base.
@@ -794,6 +827,7 @@ impl RebaseCmd {
         &self,
         repo_root: &std::path::Path,
         check_edits: bool,
+        keep_edits: bool,
     ) -> Result<Outcome> {
         // Check if rebase is in progress
         if !RebaseState::in_progress(repo_root) {
@@ -850,43 +884,33 @@ impl RebaseCmd {
         // the checkouts below would write over it: refuse, naming it.
         if check_edits {
             let index = Index::load(repo_root)?;
-            let staged: HashSet<std::path::PathBuf> = index
-                .entries()
-                .map(|e| e.path.clone())
-                .chain(index.deleted_paths().cloned())
-                .collect();
-            // D12: after a final checkout stopped part-way, files already
-            // holding the final bytes are as expected as untouched ones.
-            let mut edited = match state.checkout_from {
-                Some(from) => {
-                    crate::worktree_guard::AtRisk::check_exact(
-                        repo_root,
-                        &odb,
-                        Some(&from),
-                        Some(&state.new_parent),
-                    )
-                    .await?
-                }
-                None => {
-                    crate::worktree_guard::AtRisk::check(
-                        repo_root,
-                        &odb,
-                        Some(&state.new_parent),
-                        None,
-                    )
-                    .await?
-                }
-            };
-            edited.modified.retain(|p| !staged.contains(p));
+            let mut edited = edits_outside_step(repo_root, &odb, &state, &index).await?;
             // F1: a staged path is the user's again once its file differs
             // from what was staged.
             let (paths, unreadable) = crate::worktree_guard::edited_since_staged(repo_root, &index);
             edited.modified.extend(paths);
-            edited.unreadable.extend(unreadable);
             edited.modified.sort();
             edited.modified.dedup();
+            edited.unreadable.extend(unreadable);
+            edited.unreadable.sort();
+            edited.unreadable.dedup();
             if !edited.is_empty() {
-                return Err(edited.bail("rebase --continue"));
+                let mut fix = way_out(&state.new_parent, "rebase --continue");
+                // Putting back the base version would not match what was staged.
+                if edited
+                    .modified
+                    .iter()
+                    .any(|p| index.contains(p) || index.is_deleted(p))
+                {
+                    fix.push_str(
+                        " (for a file you had already staged, `takewhale add <file>` instead)",
+                    );
+                }
+                return Err(edited.bail_with(
+                    "rebase --continue",
+                    &fix,
+                    "move or remove them before you rebase --continue",
+                ));
             }
         }
 
@@ -964,11 +988,15 @@ impl RebaseCmd {
 
         if remaining_commits.is_empty() {
             // No more commits, finalize
-            let checkout_mgr = CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
-            checkout_mgr
-                .checkout_commit(&state.new_parent)
-                .await
-                .context(CHECKOUT_STOPPED)?;
+            // With edits to keep, the disk already holds `new_parent`.
+            if !keep_edits {
+                let checkout_mgr =
+                    CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
+                checkout_mgr
+                    .checkout_commit(&state.new_parent)
+                    .await
+                    .context(CHECKOUT_STOPPED)?;
+            }
 
             if let Some(ref branch) = state.original_branch {
                 let new_ref = Ref::new_direct(branch.clone(), state.new_parent);
@@ -1005,12 +1033,40 @@ impl RebaseCmd {
                 state.checkout_from = Some(on_disk);
                 state.save(repo_root)?;
 
+                // An untracked file at a path a replayed commit writes is the
+                // person's. State is saved, so `--continue` finishes later.
+                let risk = crate::worktree_guard::AtRisk::check_exact(
+                    repo_root,
+                    &odb,
+                    Some(&on_disk),
+                    Some(&new_head),
+                )
+                .await?;
+                let risk = crate::worktree_guard::AtRisk {
+                    modified: Vec::new(),
+                    ..risk
+                };
+                if !risk.is_empty() {
+                    return Err(risk.bail_with(
+                        "rebase",
+                        "",
+                        "move or remove them, then run `takewhale rebase --continue`",
+                    ));
+                }
+
                 let checkout_mgr =
                     CheckoutManager::new(&odb, repo_root).with_tracked_paths(tracked);
-                checkout_mgr
-                    .checkout_commit(&new_head)
-                    .await
-                    .context(CHECKOUT_STOPPED)?;
+                // `checkout_commit` rewrites every file that differs, edits
+                // included; `checkout_diff` only what the two versions change.
+                if keep_edits {
+                    checkout_mgr
+                        .checkout_diff(&on_disk, &new_head)
+                        .await
+                        .map(drop)
+                } else {
+                    checkout_mgr.checkout_commit(&new_head).await.map(drop)
+                }
+                .context(CHECKOUT_STOPPED)?;
 
                 // Update HEAD
                 if let Some(ref branch) = state.original_branch {
@@ -1067,6 +1123,40 @@ impl RebaseCmd {
         // clear the index and merge files; then drop the commit.
         let storage = create_storage_backend(repo_root).await?;
         let odb = ObjectDatabase::with_smart_compression(storage, 1000);
+
+        // Before anything is dropped or saved: an edit to a file outside the
+        // step stays, unless a commit still to be replayed writes that file.
+        let index = Index::load(repo_root)?;
+        let mut edited = edits_outside_step(repo_root, &odb, &state, &index).await?;
+        // The step's own files, whatever the index still says about them.
+        let mut step = match state.current_commit {
+            Some(current) => changed_by(repo_root, &odb, &current).await?,
+            None => HashSet::new(),
+        };
+        step.extend(index.unresolved_paths());
+        step.extend(state.conflict_files.iter().cloned());
+        let (of_step, outside): (Vec<_>, Vec<_>) = std::mem::take(&mut edited.modified)
+            .into_iter()
+            .partition(|p| step.contains(p));
+        edited.modified = outside;
+        let keep_edits = !edited.modified.is_empty();
+        if keep_edits {
+            let mut rest = HashSet::new();
+            for oid in &state.commits_remaining {
+                rest.extend(changed_by(repo_root, &odb, oid).await?);
+            }
+            edited.modified.retain(|p| rest.contains(p));
+            if !edited.modified.is_empty() {
+                let fix = way_out(&state.new_parent, "rebase --skip");
+                let lost = crate::worktree_guard::AtRisk {
+                    modified: edited.modified,
+                    unreadable: edited.unreadable,
+                    ..Default::default()
+                };
+                return Err(lost.bail_with("rebase --skip", &fix, ""));
+            }
+        }
+
         crate::worktree_guard::drop_skipped_step(
             repo_root,
             &odb,
@@ -1080,12 +1170,24 @@ impl RebaseCmd {
                 .collect::<Vec<_>>(),
         )
         .await?;
+        // `checkout_diff` will not rewrite a step file that was taken out of the
+        // index, so the drop above left it: put it back to the new base.
+        if keep_edits {
+            let checkout = CheckoutManager::new(&odb, repo_root);
+            let base = checkout.tracked_files_at(&state.new_parent).await?;
+            for path in &of_step {
+                if let Some((oid, mode)) = base.get(path) {
+                    checkout.materialize_file(path, oid, *mode).await?;
+                }
+            }
+        }
         state.skip_current();
         state.checkout_from = None;
         state.save(repo_root)?;
 
         // Continue with remaining
-        self.continue_rebase_process(repo_root, false).await
+        self.continue_rebase_process(repo_root, false, keep_edits)
+            .await
     }
 
     /// Load remaining commits from state
@@ -1104,6 +1206,71 @@ impl RebaseCmd {
 
         Ok(commits)
     }
+}
+
+/// Tracked files that differ from what the stop left on disk, without the
+/// paths the stopped step staged.
+async fn edits_outside_step(
+    repo_root: &std::path::Path,
+    odb: &ObjectDatabase,
+    state: &RebaseState,
+    index: &Index,
+) -> Result<crate::worktree_guard::AtRisk> {
+    let staged: HashSet<std::path::PathBuf> = index
+        .entries()
+        .map(|e| e.path.clone())
+        .chain(index.deleted_paths().cloned())
+        .collect();
+    // D12: after a final checkout stopped part-way, files already holding the
+    // final bytes are as expected as untouched ones.
+    let mut edited = match state.checkout_from {
+        Some(from) => {
+            crate::worktree_guard::AtRisk::check_exact(
+                repo_root,
+                odb,
+                Some(&from),
+                Some(&state.new_parent),
+            )
+            .await?
+        }
+        None => {
+            crate::worktree_guard::AtRisk::check(repo_root, odb, Some(&state.new_parent), None)
+                .await?
+        }
+    };
+    edited.modified.retain(|p| !staged.contains(p));
+    Ok(edited)
+}
+
+/// What to do about an edit in the way of `command`. `commit` and `stash` are
+/// no way out in the middle of a rebase.
+fn way_out(base: &Oid, command: &str) -> String {
+    format!(
+        "copy any edit you want to keep elsewhere, put those files back with \
+         `takewhale restore --yes --source {} -- <file>` (run it in the project folder), \
+         then run `takewhale {command}` again",
+        base.to_hex()
+    )
+}
+
+/// Paths `commit` changes compared with its first parent.
+async fn changed_by(
+    repo_root: &std::path::Path,
+    odb: &ObjectDatabase,
+    commit: &Oid,
+) -> Result<HashSet<std::path::PathBuf>> {
+    let checkout = CheckoutManager::new(odb, repo_root);
+    let after = checkout.tracked_files_at(commit).await?;
+    let before = match Commit::read(odb, commit).await?.parents.first() {
+        Some(parent) => checkout.tracked_files_at(parent).await?,
+        None => Default::default(),
+    };
+    Ok(after
+        .keys()
+        .chain(before.keys())
+        .filter(|p| after.get(*p) != before.get(*p))
+        .cloned()
+        .collect())
 }
 
 #[cfg(test)]

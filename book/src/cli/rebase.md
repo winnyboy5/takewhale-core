@@ -97,6 +97,18 @@ takewhale rebase --abort
 
 `rebase` refuses before it writes anything when you have unsaved changes, or any staged change. Save them with `commit`, or unstage with `takewhale reset <path>`.
 
+### Edits you make while a rebase is stopped
+
+`--continue` refuses when you have edited another file. `--skip` and `--abort` refuse only when they would write over that edit; otherwise the edit stays. Nothing changes when they refuse.
+
+`commit` and `stash` do not help while a rebase is stopped. Copy your edit somewhere else first. Then put the file back with the command the message shows, and run the rebase command again. Run it in the project folder:
+
+```bash
+takewhale restore --yes --source <commit> -- <file>
+```
+
+A new file of your own, at a path the rebase writes, is refused too. Move it away and go on.
+
 ## Common errors
 
 | Message | What to do |

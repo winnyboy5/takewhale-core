@@ -754,8 +754,15 @@ fn test_rebase_continue_refuses_unrelated_tracked_edit() {
     assert!(!out.status.success(), "continue must refuse: {all}");
     assert!(all.contains("up.txt"), "names the edited path: {all}");
     assert_eq!(fs::read_to_string(d.join("up.txt")).unwrap(), "my edit\n");
-    // Rebase still resumable: put the file back and continue.
-    fs::write(d.join("up.txt"), "from main\n").unwrap();
+    // Commit and stash do not work mid-rebase, so neither is advised.
+    assert!(!all.contains("stash"), "{all}");
+    assert!(all.contains("takewhale restore --yes --source "), "{all}");
+    // Rebase still resumable: the named way out works.
+    takewhale()
+        .args(["restore", "--yes", "--source", "main", "--", "up.txt"])
+        .current_dir(d)
+        .assert()
+        .success();
     takewhale()
         .args(["rebase", "--continue"])
         .current_dir(d)

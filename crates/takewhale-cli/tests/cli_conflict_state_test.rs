@@ -2260,3 +2260,185 @@ fn marker_text_outside_a_clash_and_in_a_binary_clash_is_accepted() {
     );
     assert_eq!(status_data(d)["unresolved"], serde_json::json!([]));
 }
+
+// ============================================================================
+// `rebase --skip` must not write over an edit made during the stop.
+// ============================================================================
+
+/// A rebase of `feature` onto `main`, stopped on a clash in `shared.txt`.
+/// `keep.txt` is tracked; the commit after the stopped one changes `later`.
+fn stopped_rebase(dir: &Path, later: &str) {
+    init_repo(dir);
+    commit_file(dir, "keep.txt", "base\n", "keep");
+    commit_file(dir, "shared.txt", "base\n", "base");
+    assert!(run(dir, &["branch", "create", "feature"]).status.success());
+    commit_file(dir, "shared.txt", "main-change\n", "main edit");
+    assert!(run(dir, &["branch", "switch", "feature"]).status.success());
+    commit_file(dir, "shared.txt", "feature-change\n", "feature edit");
+    commit_file(dir, later, "feature-only\n", "feature second");
+    assert!(!run(dir, &["rebase", "main"]).status.success());
+}
+
+#[test]
+fn rebase_skip_keeps_an_edit_the_rest_does_not_touch() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    stopped_rebase(d, "other.txt");
+    fs::write(d.join("keep.txt"), "my edit\n").unwrap();
+
+    let out = run(d, &["rebase", "--skip"]);
+
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(fs::read_to_string(d.join("keep.txt")).unwrap(), "my edit\n");
+    assert_eq!(
+        fs::read_to_string(d.join("other.txt")).unwrap(),
+        "feature-only\n"
+    );
+    assert_eq!(
+        fs::read_to_string(d.join("shared.txt")).unwrap(),
+        "main-change\n"
+    );
+}
+
+#[test]
+fn rebase_skip_refuses_to_write_over_an_edit() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    stopped_rebase(d, "keep.txt");
+    fs::write(d.join("keep.txt"), "my edit\n").unwrap();
+    let state = |d: &Path| {
+        ["index", "MERGE_HEAD", "MERGE_MSG"]
+            .map(|f| fs::read(d.join(".takewhale").join(f)).unwrap_or_default())
+    };
+    let before = (state(d), fs::read(d.join("shared.txt")).unwrap());
+
+    let out = run(d, &["rebase", "--skip"]);
+
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("keep.txt"), "{err}");
+    assert_eq!(fs::read_to_string(d.join("keep.txt")).unwrap(), "my edit\n");
+    assert_eq!((state(d), fs::read(d.join("shared.txt")).unwrap()), before);
+
+    // The way out the message names works.
+    assert!(
+        run(
+            d,
+            &["restore", "--yes", "--source", "main", "--", "keep.txt"]
+        )
+        .status
+        .success()
+    );
+    assert!(run(d, &["rebase", "--skip"]).status.success());
+}
+
+/// `feature` clashes with `main` twice (`shared.txt`, then `two.txt`) and then
+/// adds `other.txt`; stopped at the second clash, where the files on disk do
+/// not know `other.txt` yet.
+fn stopped_twice(dir: &Path) {
+    init_repo(dir);
+    commit_file(dir, "shared.txt", "base\n", "base");
+    commit_file(dir, "two.txt", "base\n", "base two");
+    assert!(run(dir, &["branch", "create", "feature"]).status.success());
+    commit_file(dir, "shared.txt", "main\n", "main one");
+    commit_file(dir, "two.txt", "main\n", "main two");
+    assert!(run(dir, &["branch", "switch", "feature"]).status.success());
+    commit_file(dir, "shared.txt", "feature\n", "feature one");
+    commit_file(dir, "two.txt", "feature\n", "feature two");
+    commit_file(dir, "other.txt", "feature-only\n", "feature adds");
+    assert!(!run(dir, &["rebase", "main"]).status.success());
+    resolve(dir, "shared.txt");
+    assert!(!run(dir, &["rebase", "--continue"]).status.success());
+}
+
+#[test]
+fn rebase_does_not_replace_an_untracked_file_made_during_a_stop() {
+    for command in ["--skip", "--continue"] {
+        let t = TempDir::new().unwrap();
+        let d = t.path();
+        stopped_twice(d);
+        if command == "--continue" {
+            resolve(d, "two.txt");
+        }
+        fs::write(d.join("other.txt"), "mine\n").unwrap();
+
+        let out = run(d, &["rebase", command]);
+
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{command}");
+        assert!(err.contains("other.txt"), "{command}: {err}");
+        assert_eq!(fs::read_to_string(d.join("other.txt")).unwrap(), "mine\n");
+        fs::remove_file(d.join("other.txt")).unwrap();
+        assert!(run(d, &["rebase", "--continue"]).status.success());
+        assert_eq!(
+            fs::read_to_string(d.join("other.txt")).unwrap(),
+            "feature-only\n"
+        );
+    }
+}
+
+#[test]
+fn rebase_skip_puts_back_a_step_file_taken_out_of_the_index() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    stopped_rebase(d, "other.txt");
+    fs::write(d.join("keep.txt"), "my edit\n").unwrap();
+    // Resolved first: a path still unresolved is rewritten by the drop anyway.
+    fs::write(d.join("shared.txt"), "half done\n").unwrap();
+    assert!(run(d, &["add", "shared.txt"]).status.success());
+    assert!(run(d, &["reset", "shared.txt"]).status.success());
+
+    assert!(run(d, &["rebase", "--skip"]).status.success());
+
+    assert_eq!(
+        fs::read_to_string(d.join("shared.txt")).unwrap(),
+        "main-change\n"
+    );
+    assert_eq!(fs::read_to_string(d.join("keep.txt")).unwrap(), "my edit\n");
+}
+
+#[test]
+fn rebase_abort_refuses_to_write_over_an_edit() {
+    let t = TempDir::new().unwrap();
+    let d = t.path();
+    init_repo(d);
+    commit_file(d, "keep.txt", "base\n", "keep");
+    commit_file(d, "moved.txt", "base\n", "moved");
+    commit_file(d, "shared.txt", "base\n", "base");
+    assert!(run(d, &["branch", "create", "feature"]).status.success());
+    commit_file(d, "moved.txt", "main\n", "main moves a file");
+    commit_file(d, "shared.txt", "main-change\n", "main edit");
+    assert!(run(d, &["branch", "switch", "feature"]).status.success());
+    commit_file(d, "shared.txt", "feature-change\n", "feature edit");
+    assert!(!run(d, &["rebase", "main"]).status.success());
+    fs::write(d.join("keep.txt"), "my edit\n").unwrap();
+    fs::write(d.join("moved.txt"), "my edit\n").unwrap();
+
+    let out = run(d, &["rebase", "--abort"]);
+
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.contains("moved.txt") && !err.contains("keep.txt"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(d.join("moved.txt")).unwrap(),
+        "my edit\n"
+    );
+    assert!(
+        run(
+            d,
+            &["restore", "--yes", "--source", "main", "--", "moved.txt"]
+        )
+        .status
+        .success()
+    );
+    assert!(run(d, &["rebase", "--abort"]).status.success());
+    assert_eq!(fs::read_to_string(d.join("moved.txt")).unwrap(), "base\n");
+    assert_eq!(fs::read_to_string(d.join("keep.txt")).unwrap(), "my edit\n");
+}

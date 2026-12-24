@@ -172,6 +172,10 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **A rebase no longer writes over edits made while it is stopped.** `rebase
+  --continue` refuses over an edit to another file; `--skip` and `--abort` refuse
+  only when they would write over it. A new file of yours is not replaced. Copy the edit elsewhere and put
+  the file back with `takewhale restore --yes --source <commit> -- <file>`.
 - **A file that cannot be read counts as possibly changed.** A file that another
   program holds open, or that you may not read, was treated as unchanged and
   could be written over. Commands that replace files now refuse or ask, `stash
