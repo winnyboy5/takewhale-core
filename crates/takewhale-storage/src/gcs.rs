@@ -1411,9 +1411,8 @@ impl StorageBackend for GcsBackend {
             anyhow::bail!("GCS complete_presigned_mpu called without a signer");
         };
         // Not write-once (#138 allows it): the multipart complete carries no
-        // generation condition, so it relies on the existence check before the
-        // upload starts and on the content check at `chunks/complete`. Same
-        // bytes either way for a content-addressed key.
+        // generation condition. The server looks for the object before it
+        // calls this (N4), and `chunks/complete` checks the content.
         let key = crate::prefixed_key(&self.config.prefix, key);
         let url = SignedUrlBuilder::for_object(self.bucket_path(), &key)
             .with_method(http::Method::POST)

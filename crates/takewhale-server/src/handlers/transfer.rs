@@ -824,7 +824,7 @@ async fn mpu_complete_for(
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
     Json(req): Json<MpuCompleteRequest>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<Response, StatusCode> {
     check_permission(
         auth_user.as_deref(),
         "repo:write",
@@ -844,6 +844,23 @@ async fn mpu_complete_for(
     }
     let storage = get_or_init_storage(&state, &repo_path).await?;
     let key = format!("{}/{}", prefix, req.chunk_id);
+
+    // N4: an object is never replaced (GCS would). If one is there, drop this
+    // upload; `chunks/complete` and `packs/complete` then check what is stored.
+    match storage.exists(&key).await {
+        Ok(false) => {}
+        Ok(true) => {
+            tracing::info!(repo = %repo, key = %key, "Already stored; dropping the upload");
+            if let Err(e) = storage.abort_presigned_mpu(&key, &req.upload_id).await {
+                tracing::warn!(repo = %repo, key = %key, err = %e, "mpu abort failed");
+            }
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        Err(e) => {
+            tracing::warn!(repo = %repo, key = %key, err = %e, "Cannot tell whether it is stored");
+            return Ok(unavailable_retry_later("storage cannot be read"));
+        }
+    }
 
     let parts = req
         .parts
@@ -865,7 +882,7 @@ async fn mpu_complete_for(
         })?;
 
     tracing::debug!(repo = %repo, chunk = %req.chunk_id, "MPU completed");
-    Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// POST /:repo/chunks/mpu/abort — Abort a presigned multipart upload, freeing uncommitted parts.
