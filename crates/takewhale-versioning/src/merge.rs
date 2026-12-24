@@ -526,7 +526,11 @@ impl MergeEngine {
 /// binaries), stages it and flags the path unresolved.
 ///
 /// Also writes `.takewhale/MERGE_HEAD`, `MERGE_MSG` (`message`, the text the
-/// stopped operation will commit with) and `ORIG_HEAD`.
+/// stopped operation will commit with) and `ORIG_HEAD`, and saves the index
+/// with every path it is about to change. Both happen before the first file
+/// changes, so that `merge --abort` can undo an interrupted apply. `MERGE_MODE`
+/// exists from then until the files and the final index are written: while it
+/// is there the merge must not be continued.
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_merge_to_workdir(
     result: &MergeResult,
@@ -552,17 +556,61 @@ pub async fn apply_merge_to_workdir(
         .context("merge result has no clean tree for its conflicts")?;
 
     // Paths ours has that the merge dropped: a clean deletion.
-    for path_str in ours_tree.entries.keys() {
-        if conflict_paths.contains(path_str.as_str()) || clean.entries.contains_key(path_str) {
+    let deleted: Vec<&String> = ours_tree
+        .entries
+        .keys()
+        .filter(|p| !conflict_paths.contains(p.as_str()) && !clean.entries.contains_key(*p))
+        .collect();
+
+    // --- Say what is about to happen, before any file changes ---
+    for path_str in &deleted {
+        crate::checkout::worktree_path(workdir, Path::new(path_str.as_str()))?;
+        index.mark_deleted(std::path::PathBuf::from(path_str));
+    }
+    let planned = |path: &str, oid: Oid, mode: u32| {
+        IndexEntry::new(std::path::PathBuf::from(path), oid, mode, 0, None)
+    };
+    for (path_str, entry) in &clean.entries {
+        if ours_tree.entries.get(path_str).map(|o| o.oid) == Some(entry.oid) {
             continue;
         }
+        crate::checkout::worktree_path(workdir, Path::new(path_str))?;
+        index.add_entry(planned(path_str, entry.oid, entry.mode.as_u32()));
+    }
+    for conflict in &result.conflicts {
+        crate::checkout::worktree_path(workdir, Path::new(&conflict.path))?;
+        if let Some(side) = conflict.ours.as_ref().or(conflict.theirs.as_ref()) {
+            index.add_entry(planned(&conflict.path, side.oid, 0o100644));
+            index.mark_unresolved(std::path::PathBuf::from(&conflict.path));
+        }
+    }
+    // MERGE_HEAD right after the marker: the marker must never stand without a
+    // visible merge. Abort falls back to HEAD while ORIG_HEAD is missing.
+    // A left-over one would send an abort to the wrong commit after a crash
+    // before the new one is written.
+    match std::fs::remove_file(takewhale_dir.join("ORIG_HEAD")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).context("Failed to remove the old ORIG_HEAD");
+        }
+        _ => {}
+    }
+    std::fs::write(takewhale_dir.join("MERGE_MODE"), "writing\n")
+        .context("Failed to write MERGE_MODE")?;
+    std::fs::write(takewhale_dir.join("MERGE_HEAD"), theirs_tip.to_hex())
+        .context("Failed to write MERGE_HEAD")?;
+    std::fs::write(takewhale_dir.join("MERGE_MSG"), format!("{message}\n"))
+        .context("Failed to write MERGE_MSG")?;
+    std::fs::write(takewhale_dir.join("ORIG_HEAD"), orig_head.to_hex())
+        .context("Failed to write ORIG_HEAD")?;
+    index.save(workdir)?;
+
+    for path_str in deleted {
         let dest = crate::checkout::worktree_path(workdir, Path::new(path_str))?;
         match std::fs::remove_file(&dest) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| format!("Failed to delete {}", path_str)),
         }
-        index.mark_deleted(std::path::PathBuf::from(path_str));
     }
 
     for (path_str, entry) in &clean.entries {
@@ -689,13 +737,10 @@ pub async fn apply_merge_to_workdir(
         index.mark_unresolved(std::path::PathBuf::from(path_str));
     }
 
-    // --- Write MERGE_HEAD, MERGE_MSG, ORIG_HEAD ---
-    std::fs::write(takewhale_dir.join("MERGE_HEAD"), theirs_tip.to_hex())
-        .context("Failed to write MERGE_HEAD")?;
-    std::fs::write(takewhale_dir.join("MERGE_MSG"), format!("{message}\n"))
-        .context("Failed to write MERGE_MSG")?;
-    std::fs::write(takewhale_dir.join("ORIG_HEAD"), orig_head.to_hex())
-        .context("Failed to write ORIG_HEAD")?;
+    // Here, so that no caller has to before the marker goes.
+    index.save(workdir)?;
+    std::fs::remove_file(takewhale_dir.join("MERGE_MODE"))
+        .context("Failed to remove MERGE_MODE")?;
 
     Ok(())
 }

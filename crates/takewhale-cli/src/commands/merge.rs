@@ -672,6 +672,12 @@ impl MergeCmd {
         if !merge_head_path.exists() {
             anyhow::bail!("No merge in progress");
         }
+        if takewhale_dir.join("MERGE_MODE").exists() {
+            anyhow::bail!(
+                "The last merge did not finish writing. \
+                 Run `takewhale merge --abort` and start again."
+            );
+        }
 
         // Read MERGE_HEAD to get the OID being merged
         let merge_head_content =

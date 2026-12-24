@@ -1224,7 +1224,9 @@ impl<'a> CheckoutManager<'a> {
                     warn!("Skipping unsafe path in source tree: {}", path.display());
                     continue;
                 };
-                if full_path.exists() {
+                // A real folder where the file was is the user's: left alone.
+                if full_path.exists() && !fs::symlink_metadata(&full_path).is_ok_and(|m| m.is_dir())
+                {
                     stale.push((path.clone(), full_path));
                 }
             }

@@ -891,3 +891,61 @@ fn test_merge_continue_message_and_author() {
     assert!(!log.contains("Takewhale User"), "{log}");
     assert!(log.contains("Test User"), "{log}");
 }
+
+/// D23: a merge stopped by a file another program holds cannot be continued,
+/// and abort puts everything back, leaving a folder the user made since.
+#[cfg(windows)]
+#[test]
+fn test_merge_that_did_not_finish_writing_is_only_abortable() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp_dir = TempDir::new().unwrap();
+    let dir = temp_dir.path();
+    init_repo(dir);
+    add_and_commit(dir, "a.txt", "base", "base");
+    create_and_switch_branch(dir, "feature");
+    add_and_commit(dir, "a.txt", "theirs", "theirs a");
+    add_and_commit(dir, "b.txt", "theirs", "theirs b");
+    takewhale()
+        .args(["branch", "switch", "main"])
+        .current_dir(dir)
+        .assert()
+        .success();
+    add_and_commit(dir, "c.txt", "ours", "ours");
+
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(dir.join("a.txt"))
+        .unwrap();
+    takewhale()
+        // --no-commit: the path that applies the merge and can be continued. A
+        // committing merge moves the branch last and never writes MERGE_HEAD.
+        .args(["merge", "--no-commit", "feature"])
+        .current_dir(dir)
+        .assert()
+        .failure();
+    drop(held);
+
+    takewhale()
+        .args(["add", "."])
+        .current_dir(dir)
+        .assert()
+        .success();
+    takewhale()
+        .args(["merge", "--continue"])
+        .current_dir(dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("did not finish writing"));
+
+    let _ = fs::remove_file(dir.join("b.txt"));
+    fs::create_dir(dir.join("b.txt")).unwrap();
+    fs::write(dir.join("b.txt/mine"), "mine").unwrap();
+    takewhale()
+        .args(["merge", "--abort"])
+        .current_dir(dir)
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "base");
+    assert_eq!(fs::read_to_string(dir.join("b.txt/mine")).unwrap(), "mine");
+}
