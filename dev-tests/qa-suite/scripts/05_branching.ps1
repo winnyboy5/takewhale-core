@@ -1270,7 +1270,7 @@ function Check-40-ShorthandVerbsTag {
   $bareRefused = ($bare.Exit -ne 0) -and ($bare.Out -match "tag create <name>")
   $ls = Invoke-TW $repo @("tag", "ls") $Phase
   $lsBoth = ($ls.Exit -eq 0) -and ($ls.Out -match "v1") -and ($ls.Out -match "v2")
-  $rm = Invoke-TW $repo @("tag", "rm", "-f", "v1") $Phase
+  $rm = Invoke-TW $repo @("tag", "rm", "--yes", "v1") $Phase
   $list = Invoke-TW $repo @("tag", "list") $Phase
   $gone = ($list.Out -notmatch "v1") -and ($list.Out -match "v2") -and ($list.Out -notmatch "v3")
   # The old bug turned `tag rm v1` into `tag create rm v1`: no tag may be named rm/ls.
