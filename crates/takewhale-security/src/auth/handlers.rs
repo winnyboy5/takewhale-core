@@ -5,7 +5,11 @@
 //!
 //! Provides Axum handlers for user registration, login, logout, and token refresh.
 
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
@@ -308,6 +312,18 @@ pub fn validate_registration_input(
 
 // Handler functions
 
+/// 503 with `Retry-After`: every place for a password check stayed taken.
+fn busy() -> (StatusCode, HeaderMap, Json<ErrorResponse>) {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    let error = AuthError::Busy.to_string();
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        headers,
+        Json(ErrorResponse { error }),
+    )
+}
+
 /// Register new user
 ///
 /// POST /auth/register
@@ -315,18 +331,21 @@ pub fn validate_registration_input(
 pub async fn register_handler(
     State(auth_service): State<Arc<AuthService>>,
     Json(req): Json<RegisterRequest>,
-) -> Result<(StatusCode, Json<AuthResponse>), (StatusCode, Json<ErrorResponse>)> {
+) -> Result<(StatusCode, Json<AuthResponse>), (StatusCode, HeaderMap, Json<ErrorResponse>)> {
     if !auth_service.allow_open_registration {
         return Err((
             StatusCode::FORBIDDEN,
+            HeaderMap::new(),
             Json(ErrorResponse {
                 error: "Registration is closed on this server; ask an administrator to create your account".to_string(),
             }),
         ));
     }
 
-    validate_registration_input(&req.username, &req.email, &req.password)
-        .map_err(|error| (StatusCode::BAD_REQUEST, Json(ErrorResponse { error })))?;
+    validate_registration_input(&req.username, &req.email, &req.password).map_err(|error| {
+        let body = Json(ErrorResponse { error });
+        (StatusCode::BAD_REQUEST, HeaderMap::new(), body)
+    })?;
 
     // Create user with unique ID.
     //
@@ -364,6 +383,7 @@ pub async fn register_handler(
                     warn!("Token generation failed: {}", e);
                     (
                         StatusCode::INTERNAL_SERVER_ERROR,
+                        HeaderMap::new(),
                         Json(ErrorResponse {
                             error: "Failed to generate tokens".to_string(),
                         }),
@@ -380,8 +400,12 @@ pub async fn register_handler(
         }
         Err(e) => {
             warn!("User registration failed: {}", e);
+            if matches!(e, AuthError::Busy) {
+                return Err(busy());
+            }
             Err((
                 StatusCode::CONFLICT,
+                HeaderMap::new(),
                 Json(ErrorResponse {
                     error: e.to_string(),
                 }),
@@ -397,7 +421,7 @@ pub async fn register_handler(
 pub async fn login_handler(
     State(auth_service): State<Arc<AuthService>>,
     Json(req): Json<LoginRequest>,
-) -> Result<Json<AuthResponse>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<AuthResponse>, (StatusCode, HeaderMap, Json<ErrorResponse>)> {
     // Authenticate user
     match auth_service
         .credentials_store
@@ -416,6 +440,7 @@ pub async fn login_handler(
                     warn!("Token generation failed: {}", e);
                     (
                         StatusCode::INTERNAL_SERVER_ERROR,
+                        HeaderMap::new(),
                         Json(ErrorResponse {
                             error: "Failed to generate tokens".to_string(),
                         }),
@@ -432,10 +457,12 @@ pub async fn login_handler(
             // `authenticate` only words a specific reason (disabled, locked)
             // after the password verified, so passing it through is no oracle.
             let error = match e {
+                AuthError::Busy => return Err(busy()),
                 AuthError::Unauthorized(msg) => msg,
                 _ => "Invalid credentials".to_string(),
             };
-            Err((StatusCode::UNAUTHORIZED, Json(ErrorResponse { error })))
+            let body = Json(ErrorResponse { error });
+            Err((StatusCode::UNAUTHORIZED, HeaderMap::new(), body))
         }
     }
 }
@@ -562,6 +589,7 @@ pub fn auth_error_to_response(error: AuthError) -> (StatusCode, Json<ErrorRespon
         AuthError::InvalidApiKey => (StatusCode::UNAUTHORIZED, "Invalid API key".to_string()),
         AuthError::UserNotFound(id) => (StatusCode::NOT_FOUND, format!("User not found: {}", id)),
         AuthError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
+        e @ AuthError::Busy => (StatusCode::SERVICE_UNAVAILABLE, e.to_string()),
         AuthError::Internal(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
 
@@ -694,7 +722,7 @@ mod tests {
         let result = login_handler(State(auth_service), Json(login_req)).await;
 
         assert!(result.is_err());
-        let (status, _) = result.unwrap_err();
+        let (status, ..) = result.unwrap_err();
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
@@ -725,10 +753,10 @@ mod tests {
                 }),
             )
         };
-        let (status, body) = login("render farm quiet hum").await.unwrap_err();
+        let (status, _, body) = login("render farm quiet hum").await.unwrap_err();
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(body.error.contains("disabled"), "got {}", body.error);
-        let (_, body) = login("wrong password here").await.unwrap_err();
+        let (.., body) = login("wrong password here").await.unwrap_err();
         assert_eq!(body.error, "Invalid credentials");
     }
 
@@ -745,7 +773,7 @@ mod tests {
         let result = register_handler(State(auth_service), Json(register_req)).await;
 
         assert!(result.is_err());
-        let (status, _) = result.unwrap_err();
+        let (status, ..) = result.unwrap_err();
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
@@ -764,7 +792,7 @@ mod tests {
         let result = register_handler(State(auth_service), Json(register_req)).await;
 
         assert!(result.is_err());
-        let (status, _) = result.unwrap_err();
+        let (status, ..) = result.unwrap_err();
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 

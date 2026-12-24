@@ -67,6 +67,10 @@ pub enum AuthError {
     #[error("Unauthorized: {0}")]
     Unauthorized(String),
 
+    /// Every place for a password check stayed taken; the caller may retry.
+    #[error("Too many password checks at once; try again shortly")]
+    Busy,
+
     /// Internal error
     #[error("Authentication error: {0}")]
     Internal(#[from] anyhow::Error),

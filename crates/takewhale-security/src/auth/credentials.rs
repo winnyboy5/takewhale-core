@@ -9,7 +9,7 @@ use bcrypt::{DEFAULT_COST, hash, verify};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 use tracing::warn;
 
 use super::{AuthError, AuthResult, User, UserId, persist, user::Role};
@@ -105,15 +105,65 @@ fn bcrypt_cost() -> u32 {
         .unwrap_or(DEFAULT_COST)
 }
 
+/// X8: password hashes computed at once, server-wide.
+static BCRYPT: Semaphore = Semaphore::const_new(4);
+
+/// How long a request waits for one of those places before it is turned away.
+const BCRYPT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own places, so that filling them stalls no other test.
+    static PLACES: std::cell::Cell<Option<&'static Semaphore>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn places() -> &'static Semaphore {
+    #[cfg(test)]
+    if let Some(own) = PLACES.get() {
+        return own;
+    }
+    &BCRYPT
+}
+
+/// Run bcrypt work on a blocking thread, at most [`BCRYPT`] at a time. The
+/// permit goes with the thread, so a dropped request keeps it until the work
+/// is done.
+async fn bcrypt_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> AuthResult<T> {
+    let failed = |e| AuthError::Internal(anyhow::anyhow!("password check failed: {e}"));
+    let permit = tokio::time::timeout(BCRYPT_WAIT, places().acquire())
+        .await
+        .map_err(|_| AuthError::Busy)?
+        .map_err(|e| failed(e.to_string()))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|e| failed(e.to_string()))
+}
+
+async fn verify_blocking(password: &str, password_hash: String) -> AuthResult<bool> {
+    let password = password.to_owned();
+    bcrypt_blocking(move || verify(password, &password_hash).unwrap_or(false)).await
+}
+
 /// Pay the same bcrypt cost as a wrong password for an unknown identifier, so
 /// response time does not reveal which identifiers exist.
-fn verify_dummy(password: &str) {
+async fn verify_dummy(password: &str) -> AuthResult<()> {
     static DUMMY_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    // Counted here, not on the blocking thread: the test reads its own thread.
     #[cfg(test)]
     DUMMY_VERIFIES.with(|c| c.set(c.get() + 1));
-    let dummy = DUMMY_HASH
-        .get_or_init(|| hash("dummy", bcrypt_cost()).expect("bcrypt hash of a fixed string"));
-    let _ = verify(password, dummy);
+    let password = password.to_owned();
+    bcrypt_blocking(move || {
+        let dummy = DUMMY_HASH
+            .get_or_init(|| hash("dummy", bcrypt_cost()).expect("bcrypt hash of a fixed string"));
+        let _ = verify(password, dummy);
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -242,13 +292,29 @@ impl CredentialsStore {
         }
 
         // Create credentials
-        let credentials = UserCredentials::new(user.clone(), password)?;
+        let (new_user, password) = (user.clone(), password.to_owned());
+        let credentials =
+            bcrypt_blocking(move || UserCredentials::new(new_user, &password)).await??;
 
         // Store credentials and update indices
         {
             let mut creds = self.credentials.write().await;
             let mut email_idx = self.email_index.write().await;
             let mut username_idx = self.username_index.write().await;
+
+            // Again: others may have registered while this one was hashing.
+            if email_idx.contains_key(&user.email) {
+                return Err(AuthError::Internal(anyhow::anyhow!(
+                    "Email already registered: {}",
+                    user.email
+                )));
+            }
+            if username_idx.contains_key(&user.username) {
+                return Err(AuthError::Internal(anyhow::anyhow!(
+                    "Username already taken: {}",
+                    user.username
+                )));
+            }
 
             creds.insert(user.id.clone(), credentials.clone());
             email_idx.insert(user.email.clone(), user.id.clone());
@@ -281,15 +347,12 @@ impl CredentialsStore {
         };
 
         let Some(user_id) = user_id else {
-            verify_dummy(password);
+            verify_dummy(password).await?;
             return Err(AuthError::Unauthorized("Invalid credentials".to_string()));
         };
 
-        // Get credentials and verify password
-        let credentials = self.credentials.read().await;
-        let creds = credentials
-            .get(&user_id)
-            .ok_or_else(|| AuthError::UserNotFound(user_id.clone()))?;
+        // Get the hash; no lock is held while it is checked (X8).
+        let password_hash = self.password_hash(&user_id).await?;
 
         // AU-7: verify the password *first*, then apply the lockout.
         //
@@ -311,9 +374,18 @@ impl CredentialsStore {
         // told. No extra DoS surface either: the bcrypt cost paid here is the
         // same one an attacker could already force against any unlocked
         // account.
-        let password_ok = creds.verify_password(password);
-        let is_disabled = creds.user.disabled;
-        drop(credentials);
+        let password_ok = verify_blocking(password, password_hash.clone()).await?;
+
+        // Read again: the check takes long enough for the account to change.
+        let is_disabled = {
+            let credentials = self.credentials.read().await;
+            match credentials.get(&user_id) {
+                // A changed password does not let the old one in, and is not a
+                // failed attempt against the new one.
+                Some(c) if c.password_hash == password_hash => c.user.disabled,
+                _ => return Err(AuthError::Unauthorized("Invalid credentials".to_string())),
+            }
+        };
 
         // AU-11: same ordering, same reason. Announcing "account is disabled"
         // before checking the password would tell any anonymous caller that
@@ -367,6 +439,14 @@ impl CredentialsStore {
 
             Ok(user)
         }
+    }
+
+    async fn password_hash(&self, user_id: &str) -> AuthResult<String> {
+        let credentials = self.credentials.read().await;
+        credentials
+            .get(user_id)
+            .map(|c| c.password_hash.clone())
+            .ok_or_else(|| AuthError::UserNotFound(user_id.to_string()))
     }
 
     /// AU-7: whether `user_id` is currently locked out, expiring the lock if
@@ -433,6 +513,41 @@ impl CredentialsStore {
 
     /// Update user password
     pub async fn update_password(&self, user_id: &str, new_password: &str) -> AuthResult<()> {
+        // Unknown users cost no hash (X8).
+        self.password_hash(user_id).await?;
+        self.store_password(user_id, new_password, None).await?;
+        Ok(())
+    }
+
+    /// Change a password on the strength of the current one. `false` when
+    /// `current` is wrong, or the password was replaced while this waited, as
+    /// by an administrator's reset: nothing is written then.
+    pub async fn change_password(
+        &self,
+        user_id: &str,
+        current: &str,
+        new_password: &str,
+    ) -> AuthResult<bool> {
+        let verified = self.password_hash(user_id).await?;
+        if !verify_blocking(current, verified.clone()).await? {
+            return Ok(false);
+        }
+        self.store_password(user_id, new_password, Some(verified))
+            .await
+    }
+
+    /// Hash and store, with no lock held while hashing. With `only_over`, only
+    /// if that is still the stored hash.
+    async fn store_password(
+        &self,
+        user_id: &str,
+        new_password: &str,
+        only_over: Option<String>,
+    ) -> AuthResult<bool> {
+        let password = new_password.to_owned();
+        let password_hash = bcrypt_blocking(move || hash(password, bcrypt_cost()))
+            .await?
+            .map_err(|e| AuthError::Internal(anyhow::anyhow!("Password hashing failed: {}", e)))?;
         {
             let mut credentials = self.credentials.write().await;
 
@@ -440,10 +555,14 @@ impl CredentialsStore {
                 .get_mut(user_id)
                 .ok_or_else(|| AuthError::UserNotFound(user_id.to_string()))?;
 
-            creds.update_password(new_password)?;
+            if only_over.is_some_and(|old| old != creds.password_hash) {
+                return Ok(false);
+            }
+            creds.password_hash = password_hash;
         }
 
-        self.persist().await
+        self.persist().await?;
+        Ok(true)
     }
 
     /// Verify a user's current password by ID, without mutating anything.
@@ -451,11 +570,8 @@ impl CredentialsStore {
     /// the caller knows their current password before calling
     /// [`CredentialsStore::update_password`].
     pub async fn verify_password(&self, user_id: &str, password: &str) -> AuthResult<bool> {
-        let credentials = self.credentials.read().await;
-        let creds = credentials
-            .get(user_id)
-            .ok_or_else(|| AuthError::UserNotFound(user_id.to_string()))?;
-        Ok(creds.verify_password(password))
+        let password_hash = self.password_hash(user_id).await?;
+        verify_blocking(password, password_hash).await
     }
 
     /// Change a user's role, persisting through the same path
@@ -586,6 +702,89 @@ mod tests {
             before + 1,
             "known user pays its real verify, not the dummy"
         );
+    }
+
+    fn own_places(count: usize) -> &'static Semaphore {
+        let own: &'static Semaphore = Box::leak(Box::new(Semaphore::new(count)));
+        PLACES.set(Some(own));
+        own
+    }
+
+    #[tokio::test]
+    async fn with_no_place_for_ten_seconds_a_check_is_turned_away() {
+        let store = CredentialsStore::new();
+        let user = User::new("u1".into(), "ada".into(), "a@b.com".into(), Role::Read);
+        store
+            .register_user(user, "the first password")
+            .await
+            .unwrap();
+
+        own_places(0);
+        let (known, unknown) = tokio::join!(
+            store.authenticate("ada", "a wrong password"),
+            store.authenticate("nobody", "a wrong password"),
+        );
+        assert!(matches!(known, Err(AuthError::Busy)));
+        assert!(matches!(unknown, Err(AuthError::Busy)));
+        assert!(store.failures.read().await.is_empty(), "not a failed login");
+    }
+
+    #[tokio::test]
+    async fn a_queued_change_does_not_undo_a_reset() {
+        let store = CredentialsStore::new();
+        let user = User::new("u1".into(), "ada".into(), "a@b.com".into(), Role::Read);
+        store
+            .register_user(user, "the first password")
+            .await
+            .unwrap();
+
+        // One place, handed out in the order asked for: the change checks the
+        // old password, the reset hashes, the change hashes.
+        let places = own_places(0);
+        let (change, reset, ()) = tokio::join!(
+            store.change_password("u1", "the first password", "chosen by the change"),
+            store.update_password("u1", "chosen by the reset"),
+            async { places.add_permits(1) },
+        );
+        reset.unwrap();
+        assert!(!change.unwrap());
+        assert!(
+            store
+                .verify_password("u1", "chosen by the reset")
+                .await
+                .unwrap()
+        );
+    }
+
+    /// X8: every check waits for a free place, and a password changed while
+    /// one waits does not let the old one in.
+    #[tokio::test]
+    async fn checks_wait_for_a_place_and_see_a_changed_password() {
+        let store = std::sync::Arc::new(store_with_user("u8").await);
+        let all = BCRYPT.acquire_many(4).await.unwrap();
+
+        let login = tokio::spawn({
+            let store = std::sync::Arc::clone(&store);
+            async move {
+                store
+                    .authenticate("u8@example.com", "render farm quiet hum")
+                    .await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!login.is_finished(), "a check ran with no free place");
+
+        store
+            .credentials
+            .write()
+            .await
+            .get_mut("u8")
+            .unwrap()
+            .password_hash = "changed meanwhile".to_string();
+        drop(all);
+        let e = login.await.unwrap().unwrap_err();
+        assert!(matches!(&e, AuthError::Unauthorized(m) if m == "Invalid credentials"));
+        assert!(!store.failures.read().await.contains_key("u8"));
     }
 
     async fn store_with_user(id: &str) -> CredentialsStore {

@@ -23,7 +23,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use takewhale_security::auth::middleware::AuthMethod;
 use takewhale_security::auth::{
-    ApiKey, User, user::Role, validate_password_strength, validate_registration_input,
+    ApiKey, AuthError, User, user::Role, validate_password_strength, validate_registration_input,
 };
 
 /// User info for the admin listing — deliberately excludes the password
@@ -647,7 +647,7 @@ pub async fn change_password(
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
     Json(req): Json<ChangePasswordRequest>,
-) -> Result<Json<ChangePasswordResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let caller = auth_user.as_deref().ok_or(StatusCode::UNAUTHORIZED)?;
     let auth_service = state.auth_service().ok_or(StatusCode::NOT_FOUND)?;
     refuse_narrow_key(&state, caller).await?;
@@ -655,24 +655,20 @@ pub async fn change_password(
     validate_password_strength(&req.new_password)
         .map_err(|m| ApiError::bad_request("password_invalid", m))?;
 
-    let verified = auth_service
+    match auth_service
         .credentials_store
-        .verify_password(&caller.user_id, &req.current_password)
+        .change_password(&caller.user_id, &req.current_password, &req.new_password)
         .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-    if !verified {
-        return Err(StatusCode::UNAUTHORIZED.into());
+    {
+        Ok(true) => Ok(Json(ChangePasswordResponse {
+            note: ROLE_CHANGE_NOTE.to_string(),
+        })
+        .into_response()),
+        Ok(false) => Err(StatusCode::UNAUTHORIZED.into()),
+        Err(AuthError::Busy) => Ok(unavailable_retry_later(AuthError::Busy.to_string())),
+        Err(AuthError::UserNotFound(_)) => Err(StatusCode::NOT_FOUND.into()),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into()),
     }
-
-    auth_service
-        .credentials_store
-        .update_password(&caller.user_id, &req.new_password)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(ChangePasswordResponse {
-        note: ROLE_CHANGE_NOTE.to_string(),
-    }))
 }
 
 #[derive(Deserialize)]
@@ -687,7 +683,7 @@ pub async fn reset_password(
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
     Json(req): Json<ResetPasswordRequest>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Response, ApiError> {
     check_permission(
         auth_user.as_deref(),
         "user:manage",
@@ -702,12 +698,15 @@ pub async fn reset_password(
         .map_err(|m| ApiError::bad_request("password_invalid", m))?;
 
     let auth_service = state.auth_service().ok_or(StatusCode::NOT_FOUND)?;
-    auth_service
+    match auth_service
         .credentials_store
         .update_password(&id, &req.new_password)
         .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-    Ok(StatusCode::NO_CONTENT)
+    {
+        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(AuthError::Busy) => Ok(unavailable_retry_later(AuthError::Busy.to_string())),
+        Err(_) => Err(StatusCode::NOT_FOUND.into()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -725,7 +724,7 @@ pub async fn create_user(
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
     Json(req): Json<CreateUserRequest>,
-) -> Result<(StatusCode, Json<AdminUserInfo>), ApiError> {
+) -> Result<Response, ApiError> {
     check_permission(
         auth_user.as_deref(),
         "user:manage",
@@ -739,18 +738,20 @@ pub async fn create_user(
 
     let auth_service = state.auth_service().ok_or(StatusCode::NOT_FOUND)?;
     let user_id = uuid::Uuid::new_v4().to_string();
-    let creds = auth_service
+    match auth_service
         .credentials_store
         .create_user_with_role(user_id, req.username, req.email, &req.password, req.role)
         .await
-        .map_err(|_| {
-            ApiError::conflict(
-                "user_exists",
-                "That username or email is already in use. Choose another.",
-            )
-        })?;
-
-    Ok((StatusCode::CREATED, Json(AdminUserInfo::from(creds.user))))
+    {
+        Ok(creds) => {
+            Ok((StatusCode::CREATED, Json(AdminUserInfo::from(creds.user))).into_response())
+        }
+        Err(AuthError::Busy) => Ok(unavailable_retry_later(AuthError::Busy.to_string())),
+        Err(_) => Err(ApiError::conflict(
+            "user_exists",
+            "That username or email is already in use. Choose another.",
+        )),
+    }
 }
 
 #[derive(Serialize)]
