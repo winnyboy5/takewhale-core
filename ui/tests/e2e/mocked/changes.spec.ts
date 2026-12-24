@@ -71,6 +71,20 @@ test.describe('Changes: states', () => {
   })
 })
 
+test.describe('Changes: files that could not be read (G16)', () => {
+  test('names a few, counts the rest, at 1024x768; no axe violations', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 })
+    const unreadable = ['shots/010/hero_comp_final.psd', 'b.psd', 'c.psd', 'd.psd']
+    await boot(page, { repo_status: { ...fixture<object>('status_populated'), unreadable } })
+    const notice = page.getByTestId('unreadable-files')
+    await expect(notice).toHaveAttribute('role', 'status')
+    await expect(notice).toContainText('4 files could not be read.')
+    await expect(notice).toContainText('shots/010/hero_comp_final.psd, b.psd, c.psd and 1 more')
+    await expect(notice).toBeInViewport()
+    await expectNoAxeViolations(page)
+  })
+})
+
 test.describe('Changes: cancel staging (BUG-038)', () => {
   test('Cancel staging stops it, says so, and the controls come back', async ({ page }) => {
     await boot(page, {}, {}, { repo_add: [{ hold: true }, { resolve: null }] })

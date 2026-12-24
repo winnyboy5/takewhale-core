@@ -43,6 +43,12 @@ const MORE = [{ id: 'discard', label: 'Discard all unsaved changes…', danger: 
 const loadingFirst = computed(() => !repo.status && !repo.error)
 const empty = computed(() => !!repo.status && changes.counts.total === 0)
 const busy = computed(() => changes.busy !== null)
+// Files the engine could not read: a few names, then a count.
+const unreadable = computed(() => repo.status?.unreadable ?? [])
+const unreadableNames = computed(() => {
+  const more = unreadable.value.length - 3
+  return unreadable.value.slice(0, 3).join(', ') + (more > 0 ? ` and ${more} more` : '')
+})
 
 // The file being staged, taken from the add op's bar message when it names a row.
 const progress = computed(() => {
@@ -93,6 +99,13 @@ const MODES = [
       <RouterLink v-if="changes.stopped.link" :to="changes.stopped.link" class="link">{{ changes.stopped.kind === 'merge' ? 'Open the merge' : 'Decide the files' }}</RouterLink>
     </div>
 
+    <div v-if="unreadable.length" class="stopped unread" role="status" data-testid="unreadable-files">
+      <span>
+        <strong>{{ unreadable.length }} {{ unreadable.length === 1 ? 'file' : 'files' }} could not be read.</strong>
+        {{ unreadableNames }}. Changes in {{ unreadable.length === 1 ? 'it' : 'them' }} are not shown. Close any program that may have {{ unreadable.length === 1 ? 'it' : 'them' }} open, and check that you are allowed to open {{ unreadable.length === 1 ? 'it' : 'them' }}.
+      </span>
+    </div>
+
     <div v-if="loadingFirst" class="pad"><SkeletonRows :count="8" /></div>
 
     <div v-else-if="repo.error && !repo.status" class="pad">
@@ -100,7 +113,7 @@ const MODES = [
     </div>
 
     <div v-else-if="empty" class="pad">
-      <EmptyState title="No changes" description="Everything is saved. Edit a file and it shows up here.">
+      <EmptyState title="No changes" :description="unreadable.length ? 'No change was found in the files that could be read.' : 'Everything is saved. Edit a file and it shows up here.'">
         <template #icon><CircleCheck :size="24" /></template>
       </EmptyState>
     </div>
@@ -222,5 +235,8 @@ const MODES = [
 }
 .stopped span {
   flex: 1;
+}
+.unread span {
+  overflow-wrap: anywhere;
 }
 </style>

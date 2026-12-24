@@ -13,6 +13,7 @@ import TextField from '@/components/TextField.vue'
 import { firstNames as names, formatBytes } from '@/components/format'
 import { errorAction } from '@/lib/errorActions'
 import { shortOid } from '@/lib/history'
+import { unreadableFiles } from '@/lib/staging'
 import { useHistoryStore } from '@/stores/history'
 import { primaryBar } from '@/stores/ops'
 import { useRepoStore } from '@/stores/repo'
@@ -47,6 +48,10 @@ const discardTitle = computed(() => {
 const size = (n: number | null) => (n == null ? '' : formatBytes(n))
 
 const s = computed(() => repo.status?.summary)
+const mayBeLost = computed(() => {
+  const u = unreadableFiles(repo.status)
+  return u ? `${u.said}. Changes in ${u.them} may be lost.` : ''
+})
 const unsaved = computed(() => (s.value ? s.value.staged + s.value.modified + s.value.deleted : 0))
 // A new file that was included has no earlier copy: going back deletes it. Say which ones.
 const newFiles = computed(() => repo.status?.staged.filter((f) => f.kind === 'added').map((f) => f.path) ?? [])
@@ -77,7 +82,7 @@ const endText = computed(() => {
     ? 'This version is left as it is and the undo goes on with the rest. Your changes to the files of this version are lost, whether you ticked them or not'
     : 'The undo is cancelled. All changes since it started are lost, new files from the undo included, also to files that did not clash, and also to files you already repaired and ticked'
   const files = lost.length ? `: ${lost.length} ${lost.length === 1 ? 'file' : 'files'} (${names(lost)})` : ''
-  return `${what}${files}. Files you never included are kept.`
+  return [`${what}${files}. Files you never included are kept.`, mayBeLost.value].filter(Boolean).join(' ')
 })
 const understood = ref<boolean | 'indeterminate'>(false)
 watch(hardOpen, (o) => o && (understood.value = false))
@@ -212,7 +217,8 @@ const bar = computed(() => (undo.running ? primaryBar(undo.running) : undefined)
       <ul class="cons">
         <li>Your files are replaced with how they were at {{ rev }}.</li>
         <li v-if="unsaved"><strong>{{ unsaved }} {{ unsaved === 1 ? 'file with unsaved changes' : 'files with unsaved changes' }} will be lost.</strong></li>
-        <li v-else>You have no unsaved changes to lose.</li>
+        <li v-if="mayBeLost" data-testid="discard-unreadable"><strong>{{ mayBeLost }}</strong></li>
+        <li v-else-if="!unsaved">You have no unsaved changes to lose.</li>
         <li v-if="newFiles.length" data-testid="discard-new">
           <strong>{{ newFiles.length }} new {{ newFiles.length === 1 ? 'file' : 'files' }} will be deleted:</strong> {{ names(newFiles) }}. They were never saved, so they cannot be brought back.
         </li>

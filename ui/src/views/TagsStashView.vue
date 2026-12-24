@@ -15,6 +15,7 @@ import ProgressBar from '@/components/ProgressBar.vue'
 import SkeletonRows from '@/components/SkeletonRows.vue'
 import TagPill from '@/components/TagPill.vue'
 import TextField from '@/components/TextField.vue'
+import { unreadableFiles } from '@/lib/staging'
 import { errorAction } from '@/lib/errorActions'
 import { refNameError } from '@/lib/inspect'
 import { shortOid } from '@/lib/history'
@@ -59,6 +60,11 @@ const pickedPaths = computed(() => changed.value.filter((p) => picked.value.has(
 const stashable = computed(() =>
   pickedPaths.value.length ? true : tracked.value > 0 || (s.value?.untracked ?? 0) > 0,
 )
+const stashNote = computed(() => {
+  const u = unreadableFiles(repo.status)
+  const nothing = stashable.value ? '' : 'You have no unsaved changes to set aside.'
+  return [nothing, u && `${u.said}. Changes in ${u.them} stay where they are and are not set aside.`].filter(Boolean).join(' ')
+})
 const saveLabel = computed(() =>
   pickedPaths.value.length ? `Set aside ${pickedPaths.value.length} selected file${pickedPaths.value.length === 1 ? '' : 's'}` : 'Stash my changes',
 )
@@ -238,7 +244,7 @@ const when = (iso: string) => (Number.isNaN(Date.parse(iso)) ? '' : timeAgo(Date
             <p v-if="changed.length > SHOWN" class="hint">Showing the first {{ SHOWN }} of {{ changed.length }} files.</p>
           </MoreOptions>
           <Button type="submit" variant="secondary" class="end" :disabled="!stashable || ts.busy" :loading="ts.busy && !ts.running">{{ saveLabel }}</Button>
-          <p v-if="!stashable" class="hint">You have no unsaved changes to set aside.</p>
+          <p v-if="stashNote" class="hint">{{ stashNote }}</p>
         </form>
 
         <div v-if="ts.running" class="busy" role="status" data-testid="stash-progress">

@@ -121,6 +121,8 @@ export function plainError(code: string, message: string, details?: string | nul
       const m = /\bport (\d{2,5})\b/i.exec(`${raw} ${details ?? ''}`)
       if (m) text = portBusy(m[1]!)
     }
+    // The engine refused over a file it could not read: saving or undoing cannot help with that one.
+    if (code === 'would_overwrite' && `${raw} ${details ?? ''}`.includes('files could not be read')) text += ' Some could not be read: close the program that has them open, or check that you are allowed to open them.'
     if (code === 'not_signed_in' && !/sign in/i.test(text)) text += ' Sign in and try again.'
   } else {
     // An unknown code: a short plain message is shown as it is, never the code.

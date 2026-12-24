@@ -139,6 +139,8 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
         const batches = paths.length ? batchPaths(paths, Infinity) : [paths]
         const join = new ProgressJoin()
         let done = 0
+        // Files the reports name: a picked file that stayed behind is not among them.
+        let taken = 0
         const made: string[] = []
         let result!: Awaited<ReturnType<typeof api.stashSave>>
         for (const [i, batch] of batches.entries()) {
@@ -147,6 +149,7 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
             const r = await api.stashSave(root, name, includeUntracked, batch, (p) => report(join.map(p)))
             if (r.oid) made.push(`"${text.slice(0, 40) || 'Selected files'} (${i + 1} of ${batches.length})"`)
             if (!i || r.oid) result = r
+            taken += r.paths?.length ?? batch.length
           } catch (e) {
             if (!made.length) throw e
             const names = made.length > 1 ? `${made[0]} to ${made.at(-1)}` : made[0]
@@ -155,12 +158,13 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
           join.next()
           done += batch.length
         }
-        return { ...result, made: made.length }
+        return { ...result, made: made.length, taken, left: paths.length - taken }
       },
       (r) => {
-        if (!r.oid) return 'Nothing to stash'
-        if (r.made > 1) return `Set aside in ${r.made} parts; restore all ${r.made} to get everything back`
-        return paths.length ? `Set aside ${paths.length} file${paths.length === 1 ? '' : 's'}` : 'Changes set aside'
+        const left = r.left > 0 ? `. ${r.left} ${r.left === 1 ? 'file was not set aside and stays where it is' : 'files were not set aside and stay where they are'}` : ''
+        if (!r.oid) return `Nothing to stash${left}`
+        if (r.made > 1) return `Set aside in ${r.made} parts; restore all ${r.made} to get everything back${left}`
+        return (paths.length ? `Set aside ${r.taken} file${r.taken === 1 ? '' : 's'}` : 'Changes set aside') + left
       },
     )
   const apply = (i: number, opts: StashRestore = {}) =>

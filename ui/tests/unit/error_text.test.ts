@@ -146,6 +146,14 @@ describe('ErrorState actions follow the code and the raw text', () => {
   it('permission_denied keeps Retry, as the table says', () => {
     expect(show('permission_denied', 'Access to a file or folder was denied. It may be open in another program or read-only. Close that program or check its permissions, then try again.').text()).toContain('Retry')
   })
+  it('would_overwrite over a file that could not be read says to close the program, also on a second reading', () => {
+    const raw = 'Your local changes would be overwritten.\n\nThese files could not be read, so changes in them cannot be ruled out:\n  a.psd\nClose the program that has them open or check the permission, then try again.'
+    const v = plainError('would_overwrite', raw)
+    expect(v.text).toContain('close the program that has them open')
+    expect(plainError('would_overwrite', v.text, v.details).text).toBe(v.text)
+    expect(plainError('would_overwrite', 'Your local changes would be overwritten.').text).not.toContain('close the program')
+  })
+
   it('would_overwrite explains the loss and offers no Retry', () => {
     const raw = 'Your local changes to the following files would be overwritten by merge: new.psd. Please commit your changes or stash them before you merge.'.replace(': ', ':\n')
     const v = plainError('would_overwrite', raw)

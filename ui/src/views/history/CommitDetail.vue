@@ -14,6 +14,7 @@ import SkeletonRows from '@/components/SkeletonRows.vue'
 import Select from '@/components/Select.vue'
 import TagPill from '@/components/TagPill.vue'
 import TextField from '@/components/TextField.vue'
+import { unreadableFiles } from '@/lib/staging'
 import { refNameError } from '@/lib/inspect'
 import { usePickStore } from '@/stores/advanced'
 import { useCompareStore } from '@/stores/compare'
@@ -150,6 +151,12 @@ function pick(f: { path: string; size: number | null; status: FileStatus }) {
 
 // `switching` outlives the dialog: the confirm click closes it before our handler runs.
 const switching = ref<string | null>(null)
+// The engine refuses to switch while it cannot read a file.
+const switchText = computed(() => {
+  const u = unreadableFiles(repo.status)
+  const refused = u ? ` ${u.said}, so the switch will be refused until ${u.them} can be read.` : ''
+  return `Your files change to match that branch. If you have unsaved changes the switch is refused and nothing is lost.${refused}`
+})
 const switchOpen = ref(false)
 function askSwitch(name: string) {
   switching.value = name
@@ -245,7 +252,7 @@ function askSwitch(name: string) {
     <AlertDialog
       v-model:open="switchOpen"
       :title="`Switch to ${switching ?? ''}?`"
-      description="Your files change to match that branch. If you have unsaved changes the switch is refused and nothing is lost."
+      :description="switchText"
       confirm-label="Switch branch"
       @confirm="switching && branches.switchTo(switching)"
     />
