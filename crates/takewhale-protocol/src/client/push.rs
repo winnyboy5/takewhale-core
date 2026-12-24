@@ -58,19 +58,55 @@ async fn handle_pack_upload_response(response: reqwest::Response) -> Result<()> 
     Ok(())
 }
 
-/// A metadata pack written to a temp file instead of an in-RAM `Vec<u8>`.
-/// Keeping the `TempDir` here is what keeps the file alive through
+/// Object content per metadata pack. Below the server's 2 GiB request cap.
+const METADATA_PACK_BYTES: u64 = 1 << 30;
+
+/// A metadata pack being written to a temp file instead of an in-RAM
+/// `Vec<u8>`. Keeping the `TempDir` here is what keeps the file alive through
 /// `upload_pack_file`'s retries.
-struct GeneratedPack {
-    _temp_dir: TempDir,
-    path: PathBuf,
-    byte_len: u64,
+struct OpenPack {
+    temp_dir: TempDir,
+    writer: StreamingPackWriter<tokio::fs::File>,
+    /// Object count in the header; fewer are in `oids` if the pack filled up.
+    expected: u32,
+    oids: Vec<Oid>,
+    /// Object content written so far.
+    content_bytes: u64,
 }
 
-impl GeneratedPack {
-    fn len(&self) -> usize {
-        self.byte_len as usize
+impl OpenPack {
+    fn path(temp_dir: &TempDir) -> PathBuf {
+        temp_dir.path().join("metadata.pack")
     }
+
+    async fn create(expected: u32) -> Result<Self> {
+        let temp_dir = TempDir::new().context("create metadata pack temp dir")?;
+        // Read too: a pack closed early is read back for its checksum.
+        let file = tokio::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(Self::path(&temp_dir))
+            .await
+            .context("create metadata pack temp file")?;
+        let writer = StreamingPackWriter::new(file, expected, temp_dir.path())
+            .await
+            .context("init streaming pack writer")?;
+        Ok(Self {
+            temp_dir,
+            writer,
+            expected,
+            oids: Vec::new(),
+            content_bytes: 0,
+        })
+    }
+}
+
+fn deadline_error(secs: u64) -> anyhow::Error {
+    anyhow::anyhow!(
+        "push aborted: exceeded TAKEWHALE_PUSH_DEADLINE_SECS ({secs}s) \
+         uploading to remote; the storage backend may be unavailable"
+    )
 }
 
 impl ProtocolClient {
@@ -184,11 +220,12 @@ impl ProtocolClient {
 
             // Only upload if there are new objects
             if !objects.is_empty() {
-                // Generate and upload pack file with new objects only
-                let (pack, chunked_oids, rechunked) =
-                    self.generate_pack(odb, objects, true).await?;
-                stats.bytes_uploaded = pack.len();
-                self.upload_pack_file(&pack.path, pack.byte_len).await?;
+                // Generate and upload pack files with new objects only
+                let total_objects = objects.len();
+                let (rest, chunked_oids, rechunked) = self.sort_objects(odb, objects, true).await?;
+                stats.bytes_uploaded = self
+                    .send_packs(odb, rest, total_objects, None, &|_| {})
+                    .await? as usize;
 
                 if let Some(r) = &rechunked {
                     let (_chunks, chunk_bytes) = self
@@ -320,12 +357,7 @@ impl ProtocolClient {
             .unwrap_or(3600);
         let push_deadline =
             tokio::time::Instant::now() + std::time::Duration::from_secs(push_deadline_secs);
-        let deadline_err = || {
-            anyhow::anyhow!(
-                "push aborted: exceeded TAKEWHALE_PUSH_DEADLINE_SECS ({push_deadline_secs}s) \
-                 uploading to remote; the storage backend may be unavailable"
-            )
-        };
+        let deadline_err = || deadline_error(push_deadline_secs);
 
         if !objects.is_empty() {
             // Phase 2: Generate pack with progress
@@ -337,37 +369,19 @@ impl ProtocolClient {
                 message: "Generating pack...".to_string(),
             });
 
-            let (pack, chunked_oids, rechunked) = self.generate_pack(odb, objects, true).await?;
-            stats.bytes_uploaded = pack.len();
+            let total = objects.len();
+            let (rest, chunked_oids, rechunked) = self.sort_objects(odb, objects, true).await?;
 
-            on_progress(PushProgress {
-                phase: PushPhase::Packing,
-                current: total_objects,
-                total: total_objects,
-                message: format!("Packed {} objects ({} bytes)", total_objects, pack.len()),
-            });
-
-            // Phase 3: Upload pack with progress
-            on_progress(PushProgress {
-                phase: PushPhase::Uploading,
-                current: 0,
-                total: pack.byte_len,
-                message: "Uploading pack...".to_string(),
-            });
-
-            tokio::time::timeout_at(
-                push_deadline,
-                self.upload_pack_file(&pack.path, pack.byte_len),
-            )
-            .await
-            .map_err(|_| deadline_err())??;
-
-            on_progress(PushProgress {
-                phase: PushPhase::Uploading,
-                current: pack.byte_len,
-                total: pack.byte_len,
-                message: "Pack upload complete".to_string(),
-            });
+            // Phase 3: Upload the packs with progress
+            stats.bytes_uploaded = self
+                .send_packs(
+                    odb,
+                    rest,
+                    total,
+                    Some((push_deadline, push_deadline_secs)),
+                    &on_progress,
+                )
+                .await? as usize;
 
             // Phase 4: Upload chunked objects (large files)
             if !chunked_oids.is_empty() {
@@ -449,10 +463,9 @@ impl ProtocolClient {
 
     /// Upload a metadata pack straight from disk, as a streaming body.
     ///
-    /// C1: the metadata pack has no size cap (unlike the cloud chunk pack,
-    /// capped at TAKEWHALE_PACK_BYTES), so a history-heavy push must not hold
-    /// it in RAM. `generate_pack` writes it to `pack_path` via
-    /// `StreamingPackWriter`; this streams it back off disk instead.
+    /// C1: a metadata pack can be up to METADATA_PACK_BYTES (or one object
+    /// larger than that), so it must not be held in RAM. `send_packs` writes it
+    /// to `pack_path` via `StreamingPackWriter`; this streams it back off disk.
     ///
     /// A streamed body cannot be replayed, so `send_control` re-opening the
     /// file inside its closure (called fresh on every retry) is what makes
@@ -670,19 +683,18 @@ impl ProtocolClient {
         Ok(result)
     }
 
-    /// Generate a pack file containing specified objects with their types
+    /// Sort the objects by how they travel.
     ///
-    /// Uses incremental pack generation to minimize memory usage.
-    /// Note: Chunked blobs (large files stored as chunks) are SKIPPED in packs.
-    /// They should be transferred separately via manifest + chunks.
+    /// Chunked blobs (large files stored as chunks) do not go into packs; they
+    /// are transferred separately via manifest + chunks.
     ///
-    /// Returns: (pack_data, chunked_object_oids)
-    async fn generate_pack(
+    /// Returns: (objects for packs, chunked_object_oids, rechunked)
+    async fn sort_objects(
         &self,
         odb: &ObjectDatabase,
         objects: Vec<(Oid, ObjectType)>,
         allow_rechunk: bool,
-    ) -> Result<(GeneratedPack, Vec<Oid>, Option<Rechunked>)> {
+    ) -> Result<(Vec<(Oid, ObjectType)>, Vec<Oid>, Option<Rechunked>)> {
         let rechunk = self.rechunk.as_ref().filter(|_| allow_rechunk);
         // First, filter out chunked objects
         let mut chunked_objects: Vec<Oid> = Vec::new();
@@ -733,51 +745,197 @@ impl ProtocolClient {
             );
         }
 
-        // C1: stream to a temp file via StreamingPackWriter instead of an
-        // in-RAM PackWriter. Unlike the cloud chunk pack (capped at
-        // TAKEWHALE_PACK_BYTES), this metadata pack has no size cap, so a
-        // history-heavy push grew it in RAM without bound.
-        let temp_dir = TempDir::new().context("create metadata pack temp dir")?;
-        let pack_path = temp_dir.path().join("metadata.pack");
-        let file = tokio::fs::File::create(&pack_path)
-            .await
-            .context("create metadata pack temp file")?;
-        let mut writer = StreamingPackWriter::new(file, non_chunked.len() as u32, temp_dir.path())
-            .await
-            .context("init streaming pack writer")?;
+        Ok((non_chunked, chunked_objects, rechunked))
+    }
 
-        for (oid, obj_type) in non_chunked {
-            // Read single object
-            let obj_data = odb
-                .read(&oid)
+    /// Write `objects` into packs and upload them, one temp file and one object
+    /// in memory at a time. A new pack starts when the next object would take
+    /// the current one past the limit, because the server refuses a request
+    /// over 2 GiB.
+    ///
+    /// `total_objects` is the whole push, for progress; `deadline` is the
+    /// instant and the configured seconds. Returns the bytes really sent.
+    async fn send_packs<F>(
+        &self,
+        odb: &ObjectDatabase,
+        objects: Vec<(Oid, ObjectType)>,
+        total_objects: usize,
+        deadline: Option<(tokio::time::Instant, u64)>,
+        on_progress: &F,
+    ) -> Result<u64>
+    where
+        F: Fn(PushProgress),
+    {
+        let limit = std::env::var("TAKEWHALE_METADATA_PACK_BYTES")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&s| s > 0)
+            .unwrap_or(METADATA_PACK_BYTES);
+        let count = objects.len();
+        // Objects that do not travel in a pack count as done.
+        let skipped = total_objects.saturating_sub(count);
+        // Bytes of closed packs, and the part of them that was uploaded.
+        let (mut finished, mut sent) = (0u64, 0u64);
+        let mut open: Option<OpenPack> = None;
+
+        for (i, (oid, obj_type)) in objects.into_iter().enumerate() {
+            // One pass: nothing packed is read again, so keep it out of the cache.
+            let data = ObjectDatabase::one_pass(odb.read(&oid))
                 .await
                 .context(format!("Failed to read object {}", oid))?;
 
-            // Add to pack (internally compressed/processed)
-            writer
-                .write_object(oid, obj_type, &obj_data)
+            if let Some(full) = open.take_if(|p| p.content_bytes + data.len() as u64 > limit) {
+                let done = skipped + i;
+                let (len, uploaded) = self
+                    .send_pack(full, finished, done, total_objects, deadline, on_progress)
+                    .await?;
+                finished += len;
+                sent += uploaded;
+            }
+            let pack = match &mut open {
+                Some(pack) => pack,
+                None => open.insert(OpenPack::create((count - i) as u32).await?),
+            };
+            pack.writer
+                .write_object(oid, obj_type, &data)
                 .await
                 .context(format!("Failed to write object {} to pack", oid))?;
+            pack.oids.push(oid);
+            pack.content_bytes += data.len() as u64;
 
-            // obj_data is dropped here, freeing memory before next iteration
+            if finished == 0 {
+                on_progress(PushProgress {
+                    phase: PushPhase::Packing,
+                    current: (skipped + i + 1) as u64,
+                    total: total_objects as u64,
+                    message: "Generating pack...".to_string(),
+                });
+            }
         }
 
-        // Finalize pack (writes index + checksum)
-        writer.finalize().await.context("finalize metadata pack")?;
-        let byte_len = tokio::fs::metadata(&pack_path)
+        if let Some(last) = open {
+            let (_, uploaded) = self
+                .send_pack(
+                    last,
+                    finished,
+                    total_objects,
+                    total_objects,
+                    deadline,
+                    on_progress,
+                )
+                .await?;
+            sent += uploaded;
+        }
+        Ok(sent)
+    }
+
+    /// Close one pack and upload it, unless an earlier push already did.
+    /// `finished` is the size of the packs before it, `done` the objects dealt
+    /// with once it is sent. Returns the pack size and the bytes sent.
+    async fn send_pack<F>(
+        &self,
+        pack: OpenPack,
+        finished: u64,
+        done: usize,
+        total_objects: usize,
+        deadline: Option<(tokio::time::Instant, u64)>,
+        on_progress: &F,
+    ) -> Result<(u64, u64)>
+    where
+        F: Fn(PushProgress),
+    {
+        let OpenPack {
+            temp_dir,
+            writer,
+            expected,
+            oids,
+            ..
+        } = pack;
+        let path = OpenPack::path(&temp_dir);
+        let early = oids.len() != expected as usize;
+        if early {
+            writer.finalize_early().await
+        } else {
+            writer.finalize().await
+        }
+        .context("finalize metadata pack")?;
+        let len = tokio::fs::metadata(&path)
             .await
             .context("stat metadata pack")?
             .len();
+        // One of several packs.
+        let split = early || finished > 0;
 
-        Ok((
-            GeneratedPack {
-                _temp_dir: temp_dir,
-                path: pack_path,
-                byte_len,
-            },
-            chunked_objects,
-            rechunked,
-        ))
+        if !split {
+            on_progress(PushProgress {
+                phase: PushPhase::Packing,
+                current: total_objects as u64,
+                total: total_objects as u64,
+                message: format!("Packed {} objects ({} bytes)", total_objects, len),
+            });
+        }
+        // While more packs follow, the total is an estimate for all of them, so
+        // the bar does not reach the end after each pack.
+        let upload_total = if early {
+            let estimate = u128::from(finished + len) * total_objects as u128 / done.max(1) as u128;
+            (estimate as u64).max(finished + len)
+        } else {
+            finished + len
+        };
+        on_progress(PushProgress {
+            phase: PushPhase::Uploading,
+            current: finished,
+            total: upload_total,
+            message: "Uploading pack...".to_string(),
+        });
+
+        let send = async {
+            if split && self.server_has_all(&oids).await {
+                return Ok::<u64, anyhow::Error>(0);
+            }
+            self.upload_pack_file(&path, len).await?;
+            Ok(len)
+        };
+        let uploaded = match deadline {
+            Some((at, secs)) => tokio::time::timeout_at(at, send)
+                .await
+                .map_err(|_| deadline_error(secs))??,
+            None => send.await?,
+        };
+
+        on_progress(PushProgress {
+            phase: PushPhase::Uploading,
+            current: finished + len,
+            total: upload_total,
+            message: "Pack upload complete".to_string(),
+        });
+        Ok((len, uploaded))
+    }
+
+    /// Whether the server already holds every object of a pack, intact, so a
+    /// push that stopped half way need not send it again. Any doubt: send it.
+    async fn server_has_all(&self, oids: &[Oid]) -> bool {
+        let hex: Vec<String> = oids.iter().map(Oid::to_hex).collect();
+        let Some(last) = hex.last() else {
+            return false;
+        };
+        // `true` in both questions: the server then lets the upload replace a
+        // damaged copy. Without it the write is skipped because the object exists.
+        let check = async {
+            // One question first: a fresh push then costs one short request.
+            if !self
+                .strong_verify_objects(std::slice::from_ref(last), true)
+                .await?
+                .is_empty()
+            {
+                return Ok::<bool, anyhow::Error>(false);
+            }
+            Ok(self.strong_verify_objects(&hex, true).await?.is_empty())
+        };
+        check.await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "cannot ask the server what it has; sending the pack");
+            false
+        })
     }
 
     // ========================================================================
@@ -2684,11 +2842,22 @@ impl ProtocolClient {
                 }
                 to_reupload.push((*oid, *obj_type));
             }
-            let (pack, _, _) = self.generate_pack(odb, to_reupload, false).await?;
-            match self.upload_pack_file(&pack.path, pack.byte_len).await {
-                Ok(()) => reuploaded = sent,
-                Err(_) => unrepairable.extend(sent),
+            let (rest, _, _) = self.sort_objects(odb, to_reupload, false).await?;
+            let total = rest.len();
+            if let Err(e) = self.send_packs(odb, rest, total, None, &|_| {}).await {
+                // A fault on this computer ends the command with its own
+                // message; only a failed upload lets the repair go on.
+                let upload_failed = e
+                    .chain()
+                    .any(|c| c.is::<crate::http_error::HttpError>() || c.is::<reqwest::Error>());
+                if !upload_failed {
+                    return Err(e);
+                }
+                tracing::warn!(error = %format!("{e:#}"), "repair upload failed");
             }
+            // The second check below says what arrived, packs before a failed
+            // one included.
+            reuploaded = sent;
         }
 
         if !chunk_hexes.is_empty() {

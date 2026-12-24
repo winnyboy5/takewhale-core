@@ -1289,6 +1289,28 @@ pub struct VerifyObjectsResponse {
     evicted: Vec<String>,
 }
 
+/// Whether the stored copy of `oid` is intact, and whether it is damaged: read
+/// in full with the wrong hash.
+async fn check_stored_object(
+    odb: &takewhale_versioning::ObjectDatabase,
+    oid: &takewhale_versioning::Oid,
+) -> (bool, bool) {
+    // The disk is what is being checked, not a copy in memory.
+    odb.invalidate_cache(oid).await;
+    match odb.read(oid).await {
+        Ok(data) => {
+            let ok = takewhale_versioning::Oid::hash(&data) == *oid;
+            (ok, !ok)
+        }
+        // `read`'s own hash check, for this object (not for a delta base, whose
+        // id it would name instead).
+        Err(e) => {
+            let wrong_hash = format!("Object integrity check failed: expected {oid},");
+            (false, e.to_string().starts_with(&wrong_hash))
+        }
+    }
+}
+
 /// POST /:repo/objects/verify-integrity — read + BLAKE3 re-hash whole objects
 /// (commits/trees/blobs) through the server's ODB. Complements the chunk-level
 /// verify above: `push --repair` needs this for blobs stored un-chunked, which
@@ -1393,20 +1415,7 @@ pub async fn verify_object_integrity(
                 }
                 // Ids are compared parsed: the request may spell them in
                 // upper case.
-                // The disk is what is being checked, not a copy in memory.
-                odb.invalidate_cache(&oid).await;
-                let (ok, damaged) = match odb.read(&oid).await {
-                    Ok(data) => {
-                        let ok = takewhale_versioning::Oid::hash(&data) == oid;
-                        (ok, !ok)
-                    }
-                    // `read`'s own hash check, for this object (not for a delta
-                    // base, whose id it would name instead).
-                    Err(e) => {
-                        let wrong_hash = format!("Object integrity check failed: expected {oid},");
-                        (false, e.to_string().starts_with(&wrong_hash))
-                    }
-                };
+                let (ok, damaged) = check_stored_object(&odb, &oid).await;
                 Checked {
                     oid_hex,
                     ok,
@@ -1445,7 +1454,9 @@ pub async fn verify_object_integrity(
             let shut = storage.get(&oid.to_hex()).await.is_ok_and(|data| {
                 takewhale_compression::is_sealed(&data) && compressor.open_bytes(&data).is_err()
             });
-            if c.damaged && !shut {
+            // Read again: another push may have written a good copy since the
+            // batch was read.
+            if c.damaged && !shut && check_stored_object(&odb, &oid).await.1 {
                 match odb.delete_object(&oid).await {
                     Ok(()) => evicted.push(c.oid_hex.clone()),
                     Err(e) => {

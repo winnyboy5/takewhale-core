@@ -172,6 +172,11 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **A push with more than 2 GB of files under 5 MB works.** They went to the
+  server in one upload, which it refuses above 2 GB, with the advice to try
+  again. `push` and `push --repair` now send them in parts of up to 1 GB. A push
+  that stopped half way does not send again the parts that arrived. If a server
+  still refuses an upload as too large, the message says so.
 - **A rebase no longer writes over edits made while it is stopped.** `rebase
   --continue` refuses over an edit to another file; `--skip` and `--abort` refuse
   only when they would write over it. A new file of yours is not replaced. Copy the edit elsewhere and put

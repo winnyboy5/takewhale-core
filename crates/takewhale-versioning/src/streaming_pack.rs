@@ -352,26 +352,10 @@ impl<W: AsyncWrite + Unpin> StreamingPackWriter<W> {
             ));
         }
 
-        // Current offset is where the chunk_index will start (after header + objects)
         let chunk_index_offset: u64 = self.current_offset;
-
-        // Finalize streaming index to get serialized bytes (count u32 + entries)
-        let index_bytes = match self.index.take() {
-            Some(index) => index.finalize().await?,
-            _ => {
-                // Empty index still needs 4-byte count prefix
-                vec![0, 0, 0, 0]
-            }
-        };
-
-        // Write index bytes
-        self.writer.write_all(&index_bytes).await?;
+        let index_bytes = self.write_index().await?;
         self.hasher.update(&index_bytes);
-
-        // Write chunk_index_offset as u64 LE immediately before checksum
-        let index_offset_bytes = chunk_index_offset.to_le_bytes();
-        self.writer.write_all(&index_offset_bytes).await?;
-        self.hasher.update(&index_offset_bytes);
+        self.hasher.update(&chunk_index_offset.to_le_bytes());
 
         // Write final checksum
         let checksum: [u8; 32] = self.hasher.finalize();
@@ -387,6 +371,21 @@ impl<W: AsyncWrite + Unpin> StreamingPackWriter<W> {
         );
 
         Ok(())
+    }
+
+    /// Write the chunk index after the objects, then its offset (u64 LE, right
+    /// before the checksum). Returns the index bytes; nothing is hashed here.
+    async fn write_index(&mut self) -> io::Result<Vec<u8>> {
+        let index_bytes = match self.index.take() {
+            Some(index) => index.finalize().await?,
+            // Empty index still needs 4-byte count prefix
+            _ => vec![0, 0, 0, 0],
+        };
+        self.writer.write_all(&index_bytes).await?;
+        self.writer
+            .write_all(&self.current_offset.to_le_bytes())
+            .await?;
+        Ok(index_bytes)
     }
 
     /// Get number of objects written so far
@@ -455,30 +454,23 @@ impl StreamingPackWriter<tokio::fs::File> {
         })
     }
 
-    /// Finalize the open-ended pack: patch the header, write the trailer, compute BLAKE3.
-    ///
-    /// Returns a `CloudPackResult` with the temp file path left on disk.
-    /// The caller is responsible for uploading and then dropping the file.
-    pub async fn finalize_cloud(mut self) -> io::Result<CloudPackResult> {
-        let actual_count = self.objects_written;
-        let chunk_index_offset: u64 = self.current_offset;
+    /// Close a pack that holds fewer objects than `new` was told: the header
+    /// gets the real count and the checksum is computed by reading the file
+    /// once, so the bytes are the same as with the right count from the start.
+    /// The file must be open for reading and writing.
+    pub async fn finalize_early(mut self) -> io::Result<()> {
+        self.patch_header_and_seal().await?;
+        Ok(())
+    }
 
-        // Finalize the streaming index to get [count u32][entries 44B×N]
-        let index_bytes = match self.index.take() {
-            Some(index) => index.finalize().await?,
-            _ => {
-                vec![0, 0, 0, 0]
-            }
-        };
-
-        // Write index bytes then chunk_index_offset pointer (no BLAKE3 yet)
-        self.writer.write_all(&index_bytes).await?;
-        self.writer
-            .write_all(&chunk_index_offset.to_le_bytes())
-            .await?;
+    /// Write the index, put the real object count in the header, then hash the
+    /// whole file and append the checksum. Returns the index bytes and the
+    /// checksum.
+    async fn patch_header_and_seal(&mut self) -> io::Result<(Vec<u8>, [u8; 32])> {
+        let index_bytes = self.write_index().await?;
 
         // --- Patch the 13-byte header at offset 0 ---
-        let mut real_header = PackHeader::new(actual_count);
+        let mut real_header = PackHeader::new(self.objects_written);
         real_header.kind = self.kind;
         let header_bytes = real_header.to_bytes();
 
@@ -504,6 +496,18 @@ impl StreamingPackWriter<tokio::fs::File> {
         self.writer.seek(std::io::SeekFrom::End(0)).await?;
         self.writer.write_all(&checksum).await?;
         self.writer.flush().await?;
+
+        Ok((index_bytes, checksum))
+    }
+
+    /// Finalize the open-ended pack: patch the header, write the trailer, compute BLAKE3.
+    ///
+    /// Returns a `CloudPackResult` with the temp file path left on disk.
+    /// The caller is responsible for uploading and then dropping the file.
+    pub async fn finalize_cloud(mut self) -> io::Result<CloudPackResult> {
+        let actual_count = self.objects_written;
+        let chunk_index_offset: u64 = self.current_offset;
+        let (index_bytes, checksum) = self.patch_header_and_seal().await?;
 
         // Total file size
         let byte_len = self.writer.seek(std::io::SeekFrom::End(0)).await?;
@@ -571,6 +575,47 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
     use tokio::fs::File;
+
+    #[tokio::test]
+    async fn finalize_early_matches_a_writer_with_the_right_count() {
+        let temp_dir = TempDir::new().unwrap();
+        let objects: [&[u8]; 3] = [b"one", b"two two", &[7u8; 100_000]];
+        let mut packs = Vec::new();
+        for announced in [3u32, 10] {
+            let path = temp_dir.path().join(format!("{announced}.pack"));
+            let file = tokio::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .await
+                .unwrap();
+            let mut writer = StreamingPackWriter::new(file, announced, temp_dir.path())
+                .await
+                .unwrap();
+            for data in objects {
+                writer
+                    .write_object(Oid::hash(data), ObjectType::Blob, data)
+                    .await
+                    .unwrap();
+            }
+            if announced == 3 {
+                writer.finalize().await.unwrap();
+            } else {
+                writer.finalize_early().await.unwrap();
+            }
+            packs.push(tokio::fs::read(&path).await.unwrap());
+        }
+        assert_eq!(packs[0], packs[1]);
+
+        crate::PackReader::new(packs[1].clone()).expect("checksum and index");
+        let mut reader = StreamingPackReader::new(&packs[1][..]).await.unwrap();
+        for data in objects {
+            let (oid, _, read) = reader.next_object().await.unwrap().unwrap();
+            assert_eq!((oid, read.as_slice()), (Oid::hash(data), data));
+        }
+        assert!(reader.next_object().await.is_none());
+    }
 
     #[tokio::test]
     async fn test_streaming_pack_empty() {
@@ -777,7 +822,7 @@ mod tests {
         let _ = std::fs::remove_file(&result.temp_path);
     }
 
-    /// C1: `generate_pack` (takewhale-protocol) moved the metadata pack from
+    /// C1: `takewhale-protocol` moved the metadata pack from
     /// an in-RAM `PackWriter` to a file-backed `StreamingPackWriter` so a
     /// history-heavy push does not buffer the whole pack. This pins the two
     /// producing byte-identical output for the same objects in the same

@@ -126,6 +126,10 @@ pub fn http_friendly(h: &HttpError) -> (&'static str, String) {
                 None => "The server hit a problem. Try again in a moment; if it keeps happening, tell the server admin.".into(),
             },
         ),
+        HttpErrorKind::Other if h.status == 413 => (
+            "too_large",
+            "The server refuses an upload this large, so trying again will not help. Ask the server admin to raise the upload limit.".into(),
+        ),
         HttpErrorKind::Other => (
             "request_failed",
             "The server could not complete the request. Try again in a moment.".into(),
@@ -256,6 +260,7 @@ mod tests {
             (403, "no_access"),
             (404, "remote_not_found"),
             (409, "conflict"),
+            (413, "too_large"),
             (422, "request_rejected"),
             (500, "server_error"),
             (503, "server_error"),

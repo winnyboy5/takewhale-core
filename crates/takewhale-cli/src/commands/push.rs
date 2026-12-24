@@ -936,10 +936,8 @@ impl PushCmd {
                                     *guard = Some(tracker.push_bar(progress.total));
                                 }
                                 if let Some(ref pb) = *guard {
-                                    // Grow total dynamically as more objects are checked
-                                    if progress.total > pb.length().unwrap_or(0) {
-                                        pb.set_length(progress.total);
-                                    }
+                                    // The total is an estimate while more packs follow, so it may also fall.
+                                    pb.set_length(progress.total.max(progress.current));
                                     // RP-3: pack seals *are* the unit of progress
                                     // here — a pack's bytes are credited when its
                                     // upload is confirmed, so every credit is a
