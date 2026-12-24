@@ -10,7 +10,7 @@
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
-use std::net::ToSocketAddrs;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use takewhale_security::auth::{
@@ -696,12 +696,18 @@ async fn set_role_by_lookup(auth_store_dir: &Path, id_or_username: &str, role: R
 /// stale-lock failure class for a check a two-line connect covers.
 fn probe_server_running(config: &ServerConfig) -> bool {
     let addr = config.bind_addr();
-    match addr.to_socket_addrs().ok().and_then(|mut a| a.next()) {
-        Some(sock_addr) => {
-            std::net::TcpStream::connect_timeout(&sock_addr, Duration::from_millis(300)).is_ok()
-        }
-        None => false,
+    let Some(mut sock_addr) = addr.to_socket_addrs().ok().and_then(|mut a| a.next()) else {
+        // Nothing to probe: say "running", so `--force` decides.
+        return true;
+    };
+    // Windows refuses to connect to `0.0.0.0` or `::`.
+    if sock_addr.ip().is_unspecified() {
+        sock_addr.set_ip(match sock_addr {
+            SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+            SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+        });
     }
+    std::net::TcpStream::connect_timeout(&sock_addr, Duration::from_millis(300)).is_ok()
 }
 
 #[cfg(test)]
