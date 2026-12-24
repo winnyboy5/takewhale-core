@@ -3453,10 +3453,11 @@ impl ObjectDatabase {
 
     /// [`Self::get_chunk`], plus one extra place to look for a full chunk.
     ///
-    /// `source` is asked only when the chain's full base is neither loose nor
-    /// in a local pack, and its bytes get the same integrity check as any other
-    /// base before a delta is applied on top. With `None` this is exactly
-    /// `get_chunk`. See [`crate::ChunkSource`] (#112).
+    /// `source` is asked when the chain's full base is neither loose nor in a
+    /// local pack, and for the members of the chain: one it holds whole ends
+    /// the walk, and if the base is nowhere each is asked for, nearest first.
+    /// Its bytes are hash-checked like any other before a delta is applied on
+    /// top. With `None` this is exactly `get_chunk`. See [`crate::ChunkSource`] (#112).
     pub async fn get_chunk_with_source(
         &self,
         chunk_id: &Oid,
@@ -3508,7 +3509,8 @@ impl ObjectDatabase {
         let mut chain: Vec<Oid> = Vec::new(); // leaf-first order
         let mut visited: std::collections::HashSet<Oid> = std::collections::HashSet::new();
         let mut cur = *chunk_id;
-        let base_id = loop {
+        let mut held_base = None;
+        let mut base_id = loop {
             if !visited.insert(cur) {
                 anyhow::bail!(
                     "Circular reference detected in chunk delta chain at {}",
@@ -3523,6 +3525,18 @@ impl ObjectDatabase {
                     max,
                     chunk_id
                 );
+            }
+            // A base the source holds whole ends the chain: a `.meta` left from
+            // before it was sent again must not be followed. Only bytes that
+            // check out end it, so a source that fails leaves the local chain.
+            if cur != *chunk_id
+                && let Some(src) = source
+                && src.holds(&cur).await
+                && let Ok(Some(data)) = src.fetch_full_chunk(&cur).await
+                && Oid::hash(&data) == cur
+            {
+                held_base = Some(data);
+                break cur;
             }
             let meta_key = format!("chunk-deltas/{}.meta", cur.to_hex());
             match self.storage.get(&meta_key).await {
@@ -3551,76 +3565,111 @@ impl ObjectDatabase {
         // (chunk IDs are content hashes too, so its integrity check applies
         // unchanged). `read_from_packs` returns already-decompressed data.
         let base_key = format!("chunks/{}", base_id.to_hex());
-        let current = match self.storage.get(&base_key).await {
-            Ok(compressed_base) => {
-                if let Some(smart_comp) = &self.smart_compressor {
-                    decompress_typed_blocking(smart_comp.clone(), compressed_base)
-                        .await
-                        .map_err(|e| match e {
-                            // Damaged bytes: worded as an integrity failure so
-                            // fsck can restore the chunk.
-                            takewhale_compression::CompressionError::SealBroken(_) => {
-                                anyhow::anyhow!(
-                                    "base chunk {} failed integrity check: {}",
-                                    base_id,
-                                    e
-                                )
-                            }
-                            _ => anyhow::anyhow!("Failed to decompress base chunk: {}", e),
-                        })?
-                } else {
-                    let algo = CompressionAlgorithm::detect(&compressed_base);
-                    match algo {
-                        CompressionAlgorithm::None => compressed_base,
-                        _ => {
-                            let fallback = compressed_base.clone();
-                            decompress_blocking(self.compressor.clone(), compressed_base)
-                                .await
-                                .unwrap_or(fallback)
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                // Same rule as `read`: a present but unreadable base chunk is
-                // an error, not a reason to look in the packs.
-                if !is_plain_not_found(&e) && self.storage.exists(&base_key).await? {
-                    return match self.read_from_packs(&base_id).await {
-                        Ok(d) => Ok(d),
-                        Err(_) => {
-                            Err(e
-                                .context(format!("base chunk {base_id} is present but unreadable")))
-                        }
-                    };
-                }
-                match self.read_from_packs(&base_id).await {
-                    Ok(d) => d,
-                    Err(e) => {
-                        let not_found = || {
-                            anyhow::anyhow!(
-                                "Failed to read base chunk {}: not found loose or in packs: {}",
-                                base_id,
-                                e
-                            )
-                        };
-                        // Last resort, and never trusted: the integrity check
-                        // below runs on these bytes like on any other base.
-                        match source {
-                            Some(src) => match src.fetch_full_chunk(&base_id).await {
-                                Ok(Some(d)) => d,
-                                Ok(None) => return Err(not_found()),
-                                Err(se) => {
-                                    return Err(se.context(format!(
-                                        "base chunk {base_id} is not local and the chunk \
-                                         source could not read it"
-                                    )));
+        let current = match held_base {
+            Some(data) => data,
+            None => match self.storage.get(&base_key).await {
+                Ok(compressed_base) => {
+                    if let Some(smart_comp) = &self.smart_compressor {
+                        decompress_typed_blocking(smart_comp.clone(), compressed_base)
+                            .await
+                            .map_err(|e| match e {
+                                // Damaged bytes: worded as an integrity failure so
+                                // fsck can restore the chunk.
+                                takewhale_compression::CompressionError::SealBroken(_) => {
+                                    anyhow::anyhow!(
+                                        "base chunk {} failed integrity check: {}",
+                                        base_id,
+                                        e
+                                    )
                                 }
-                            },
-                            None => return Err(not_found()),
+                                _ => anyhow::anyhow!("Failed to decompress base chunk: {}", e),
+                            })?
+                    } else {
+                        let algo = CompressionAlgorithm::detect(&compressed_base);
+                        match algo {
+                            CompressionAlgorithm::None => compressed_base,
+                            _ => {
+                                let fallback = compressed_base.clone();
+                                decompress_blocking(self.compressor.clone(), compressed_base)
+                                    .await
+                                    .unwrap_or(fallback)
+                            }
                         }
                     }
                 }
-            }
+                Err(e) => {
+                    // Same rule as `read`: a present but unreadable base chunk is
+                    // an error, not a reason to look in the packs.
+                    if !is_plain_not_found(&e) && self.storage.exists(&base_key).await? {
+                        // The pack's copy is the base: the differences above
+                        // still apply.
+                        self.read_from_packs(&base_id).await.map_err(|_| {
+                            e.context(format!("base chunk {base_id} is present but unreadable"))
+                        })?
+                    } else {
+                        match self.read_from_packs(&base_id).await {
+                            Ok(d) => d,
+                            Err(e) => {
+                                let not_found = || {
+                                    anyhow::anyhow!(
+                                        "Failed to read base chunk {}: not found loose or in packs: {}",
+                                        base_id,
+                                        e
+                                    )
+                                };
+                                // Last resort, and never trusted: the integrity check
+                                // below runs on these bytes like on any other base.
+                                let asked = match source {
+                                    Some(src) => src.fetch_full_chunk(&base_id).await,
+                                    None => Ok(None),
+                                };
+                                match asked {
+                                    Ok(Some(d)) => d,
+                                    asked => {
+                                        // The base is nowhere, so a `.meta` on the
+                                        // way may be left from before its chunk was
+                                        // sent again: ask for those, nearest first.
+                                        // A base in a local pack is damaged instead,
+                                        // and stays reported.
+                                        let mut found = None;
+                                        if let Some(src) = source {
+                                            self.ensure_pack_membership_loaded().await?;
+                                            let damaged = self
+                                                .pack_membership
+                                                .read()
+                                                .await
+                                                .as_ref()
+                                                .is_some_and(|set| set.contains(&base_id));
+                                            let members =
+                                                if damaged { &[][..] } else { &chain[..] };
+                                            for (at, id) in members.iter().enumerate() {
+                                                if let Ok(Some(d)) = src.fetch_full_chunk(id).await
+                                                    && Oid::hash(&d) == *id
+                                                {
+                                                    found = Some((at, d));
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        let Some((at, d)) = found else {
+                                            return Err(match asked {
+                                            Err(se) => se.context(format!(
+                                                "base chunk {base_id} is not local and the chunk \
+                                                 source could not read it"
+                                            )),
+                                            _ => not_found(),
+                                        });
+                                        };
+                                        base_id = chain[at];
+                                        chain.truncate(at);
+                                        d
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
         };
 
         // ST-1: verify the base chunk before building on it.
@@ -3691,6 +3740,19 @@ impl ObjectDatabase {
         }
 
         if !chain.is_empty() {
+            // A damaged difference can still apply, and give other bytes.
+            let (current, actual) = run_cpu(current.len(), move || {
+                let h = Oid::hash(&current);
+                (current, h)
+            })
+            .await?;
+            if actual != *chunk_id {
+                anyhow::bail!(
+                    "chunk {} failed integrity check: its differences rebuild {}",
+                    chunk_id.to_hex(),
+                    actual.to_hex()
+                );
+            }
             tracing::debug!(
                 chunk_id = %chunk_id,
                 base_id = %base_id,
