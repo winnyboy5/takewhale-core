@@ -90,14 +90,15 @@ function tidy(m: string, period = false): string {
 // Server reasons arrive without a final full stop.
 const REASONS = new Set(['conflict', 'request_rejected', 'not_signed_in'])
 
-/**
- * A job in several calls failed part-way: `done` says what already happened. It leads with words and
- * stays short, or `plainError` would swap it for the generic line.
- */
+/** Messages made by `partly`: `plainError` shows them whole, never swapped for the table's text. */
+const counted = new Set<string>()
+
+/** A job in several calls failed part-way: `done` says what already happened; `e` is in plain words already. */
 export function partly(done: string, e: { code: string; message: string; details?: string }) {
-  const full = `${done} ${e.message}`
+  const message = `${done} ${e.message}`
+  counted.add(message)
   // The code stays, so that a lock or a passphrase problem keeps its own button.
-  return { code: e.code, message: full.length <= 220 ? full : done, details: [e.details, e.message].filter(Boolean).join('\n') }
+  return { code: e.code, message, details: [e.details, e.message].filter(Boolean).join('\n') }
 }
 
 /** What a busy port says, with its number. */
@@ -105,6 +106,7 @@ export const portBusy = (port: number | string) => `Port ${port} is used by anot
 
 export function plainError(code: string, message: string, details?: string | null): ErrorView {
   const raw = (message ?? '').trim()
+  if (counted.has(raw)) return { text: raw, details: details?.trim() ?? '', retry: TABLE[code]?.retry ?? true }
   // CLI errors often lead with one plain sentence, then a blank line and terminal
   // instructions: the lead says what failed, so show it rather than a generic line.
   let lead = raw.split(/\r?\n\s*\r?\n/)[0]!.trim()

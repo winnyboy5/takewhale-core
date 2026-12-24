@@ -234,7 +234,14 @@ export const useChangesStore = defineStore('changes', () => {
           id = opId
           const join = new ProgressJoin()
           for (const batch of batchPaths(send)) {
-            const r = await api.add(root, batch, { ...opts }, (p) => report(join.map(p)), opId)
+            let r
+            try {
+              r = await api.add(root, batch, { ...opts }, (p) => report(join.map(p)), opId)
+            } catch (e) {
+              if (!done || opts.dryRun) throw e
+              // The engine stages the other files of a batch it refuses one of, so more may be in.
+              throw partly(`The first ${done} of ${send.length} files were included.`, toApiError(e))
+            }
             join.next()
             done += batch.length
             if (opts.dryRun) dry += r.added + r.modified + r.deleted
