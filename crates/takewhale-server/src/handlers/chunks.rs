@@ -47,26 +47,23 @@ pub async fn check_chunks_exist(
     ensure_pack_index(&state, &repo, &repo_path).await?;
 
     // Build set of chunks stored in packs for this repo (pack-index-aware).
-    let in_pack_set: std::collections::HashSet<String> = {
-        let idx = state.pack_index.read().await;
-        idx.get(&repo)
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default()
-    };
+    let in_pack_set = packed_chunks(&state, &repo).await;
+    let odb = get_or_init_odb(&state, &repo_path).await?;
 
     // Check chunks concurrently — up to 50 in-flight existence checks.
     // storage is Arc<dyn StorageBackend> (Send+Sync), cheap to clone.
     //
     // A chunk counts as "present" if any of:
     //   - `chunks/<id>` exists in storage (full chunk)
-    //   - `chunk-deltas/<id>.meta` exists (delta sidecar)
+    //   - `chunk-deltas/<id>.meta` exists and its chain ends in a full chunk
+    //     that is there (else the push must send it again)
     //   - chunk is recorded in the in-memory pack_index (pack-stored)
     let missing: Vec<String> = futures::stream::iter(chunk_ids)
         .map(|chunk_id_hex| {
             let storage = Arc::clone(&storage);
-            let in_pack = in_pack_set.contains(&chunk_id_hex);
+            let (in_pack_set, odb) = (&in_pack_set, &odb);
             async move {
-                if in_pack {
+                if in_pack_set.contains(&chunk_id_hex) {
                     return None;
                 }
                 let chunk_key = format!("chunks/{}", chunk_id_hex);
@@ -76,7 +73,21 @@ pub async fn check_chunks_exist(
                     storage.exists(&delta_meta_key),
                 )
                 .await;
-                let exists = matches!(full, Ok(true)) || matches!(delta, Ok(true));
+                let exists = match (&full, &delta) {
+                    (Ok(true), _) => true,
+                    // Only the `.meta` answers: look to the end of its chain.
+                    (_, Ok(true)) => match Oid::from_hex(&chunk_id_hex) {
+                        Ok(oid) => odb
+                            .chunk_readable_with(&oid, |id| in_pack_set.contains(&id.to_hex()))
+                            .await
+                            .unwrap_or_else(|e| {
+                                tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking delta chain");
+                                false
+                            }),
+                        Err(_) => false,
+                    },
+                    _ => false,
+                };
                 if exists {
                     None
                 } else {
@@ -1033,8 +1044,9 @@ pub async fn download_chunk(
                 // failed silently (timeout / transport error) and the client is requesting
                 // a delta-only chunk via the wrong /chunks/ route.
                 let meta_key = format!("chunk-deltas/{}.meta", chunk_id);
-                if let Ok(meta_bytes) = storage.get(&meta_key).await {
-                    let meta_str = String::from_utf8_lossy(&meta_bytes);
+                let meta = storage.get(&meta_key).await;
+                if let Ok(meta_bytes) = &meta {
+                    let meta_str = String::from_utf8_lossy(meta_bytes);
                     let base_hex = meta_str
                         .strip_prefix("base:")
                         .unwrap_or("")
@@ -1061,7 +1073,8 @@ pub async fn download_chunk(
                     cause = %format!("{e:#}"),
                     "Chunk not found in storage"
                 );
-                Err(StatusCode::NOT_FOUND)
+                // An unread `.meta` may be there: not final.
+                not_found_or_later(&storage, &meta_key).await
             }
         }
     }
@@ -1118,11 +1131,20 @@ pub async fn check_chunk_deltas_exist(
         return Ok(Json(deltas));
     }
 
+    // A chunk that is also stored in full is left out, and so fetched in full:
+    // its difference may have lost its base.
+    ensure_pack_index(&state, &repo, &repo_path).await?;
+    let in_pack_set = packed_chunks(&state, &repo).await;
+
     // Check chunk-deltas concurrently — up to 200 in-flight meta reads.
     let delta_results: Vec<_> = futures::stream::iter(chunk_ids)
         .map(|chunk_id_hex| {
             let storage = Arc::clone(&storage);
+            let in_pack = in_pack_set.contains(&chunk_id_hex);
             async move {
+                if in_pack {
+                    return None;
+                }
                 let meta_key = format!("chunk-deltas/{}.meta", chunk_id_hex);
                 if let Ok(meta_bytes) = storage.get(&meta_key).await
                     && let Some(base_hex) = parse_chunk_delta_meta(&meta_bytes)
@@ -1133,6 +1155,18 @@ pub async fn check_chunk_deltas_exist(
             }
         })
         .buffer_unordered(200)
+        .filter_map(|x| async { x })
+        .collect()
+        .await;
+    let delta_results: Vec<_> = futures::stream::iter(delta_results)
+        .map(|(chunk_id_hex, base_hex): (String, String)| {
+            let storage = Arc::clone(&storage);
+            async move {
+                let full = storage.exists(&format!("chunks/{chunk_id_hex}")).await;
+                (!matches!(full, Ok(true))).then_some((chunk_id_hex, base_hex))
+            }
+        })
+        .buffer_unordered(50)
         .filter_map(|x| async { x })
         .collect()
         .await;
@@ -1153,7 +1187,7 @@ pub async fn download_chunk_delta(
     Path((repo, chunk_id)): Path<(String, String)>,
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<Response, StatusCode> {
     check_permission(
         auth_user.as_deref(),
         "repo:read",
@@ -1175,16 +1209,55 @@ pub async fn download_chunk_delta(
 
     let storage = get_or_init_storage(&state, &repo_path).await?;
     let delta_key = format!("chunk-deltas/{}", chunk_id);
-    let delta_data = storage.get(&delta_key).await.map_err(|e| {
-        tracing::warn!(chunk = %chunk_id, error = %e, "Chunk-delta not found");
-        StatusCode::NOT_FOUND
-    })?;
+    let delta_data = match storage.get(&delta_key).await {
+        Ok(data) => data,
+        Err(e) => {
+            tracing::warn!(chunk = %chunk_id, error = %e, "Cannot read chunk-delta");
+            return not_found_or_later(&storage, &delta_key).await;
+        }
+    };
 
     Ok((
         StatusCode::OK,
         [("Content-Type", "application/octet-stream")],
         delta_data,
-    ))
+    )
+        .into_response())
+}
+
+/// The chunks this repository holds in cloud packs. Copied, so the lock is not
+/// held over storage requests.
+async fn packed_chunks(state: &AppState, repo: &str) -> std::collections::HashSet<String> {
+    let idx = state.pack_index.read().await;
+    idx.get(repo)
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// Whether `get_chunk` failed on reading storage rather than on what it read.
+/// Matched on its wording for those cases.
+fn storage_read_failed(e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}");
+    [
+        "Failed to load chunk delta",
+        "present but unreadable",
+        "source could not read it",
+        "not found loose or in packs",
+    ]
+    .iter()
+    .any(|words| text.contains(words))
+}
+
+/// After a failed `get`: 404 only when storage says the object is not there.
+/// Anything else is 503, which the client retries; a 404 is final for it.
+async fn not_found_or_later(
+    storage: &Arc<dyn StorageBackend>,
+    key: &str,
+) -> Result<Response, StatusCode> {
+    match storage.exists(key).await {
+        Ok(false) => Err(StatusCode::NOT_FOUND),
+        _ => Ok(unavailable_retry_later("storage cannot be read")),
+    }
 }
 
 /// PUT /:repo/chunk-deltas/:chunk_id - Upload a single chunk-delta payload.
@@ -1208,7 +1281,7 @@ pub async fn upload_chunk_delta(
     auth_user: Option<Extension<AuthUser>>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<Response, StatusCode> {
     check_permission(
         auth_user.as_deref(),
         "repo:write",
@@ -1271,7 +1344,69 @@ pub async fn upload_chunk_delta(
     // in `state.pack_index` only, so `odb.chunk_exists` never sees them -- and
     // cloud packs are the default push path, so every delta over a freshly
     // packed base got 424 forever (GA 20261201-ga-080rc1-6).
-    let packed_base = if odb.chunk_exists(&base_oid).await.unwrap_or(false) {
+    let storage = get_or_init_storage(&state, &repo_path).await?;
+    // A base that is itself a difference counts only if its chain ends in a
+    // full chunk. `chunk_exists` is satisfied by the `.meta` alone.
+    let meta_key = format!("chunk-deltas/{}.meta", base_oid.to_hex());
+    let is_delta = match storage.exists(&meta_key).await {
+        Ok(is_delta) => is_delta,
+        Err(e) => {
+            tracing::warn!(repo = %repo, base = %base_hex, error = %e, "Cannot check delta base");
+            return Ok(unavailable_retry_later("storage cannot be read"));
+        }
+    };
+    let in_pack = is_delta && {
+        ensure_pack_index(&state, &repo, &repo_path).await?;
+        let idx = state.pack_index.read().await;
+        idx.get(&repo)
+            .is_some_and(|m| m.contains_key(&base_oid.to_hex()))
+    };
+    // A base with a difference and a packed copy is read from the pack.
+    let from_odb = !in_pack && odb.chunk_exists(&base_oid).await.unwrap_or(false);
+    if from_odb && is_delta {
+        // The chain's members are noted, then looked up together, so that no
+        // lock is held over a storage request.
+        let chain = std::sync::Mutex::new(Vec::new());
+        let mut readable = odb
+            .chunk_readable_with(&base_oid, |id| {
+                chain
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(*id);
+                false
+            })
+            .await;
+        if !matches!(readable, Ok(true)) {
+            let idx = state.pack_index.read().await;
+            let chain = chain
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if idx
+                .get(&repo)
+                .is_some_and(|m| chain.iter().any(|id| m.contains_key(&id.to_hex())))
+            {
+                readable = Ok(true);
+            }
+        }
+        match readable {
+            Ok(true) => {}
+            Ok(false) => {
+                // Sent again in full since: the dead difference is what would
+                // be read first, so it goes.
+                let key = format!("chunks/{}", base_oid.to_hex());
+                if !matches!(storage.exists(&key).await, Ok(true))
+                    || storage.delete(&meta_key).await.is_err()
+                {
+                    return Err(StatusCode::FAILED_DEPENDENCY);
+                }
+            }
+            Err(e) => {
+                tracing::warn!(repo = %repo, base = %base_hex, error = %e, "Cannot check delta base");
+                return Ok(unavailable_retry_later("storage cannot be read"));
+            }
+        }
+    }
+    let packed_base = if from_odb {
         None
     } else {
         ensure_pack_index(&state, &repo, &repo_path).await?;
@@ -1291,7 +1426,6 @@ pub async fn upload_chunk_delta(
             );
             return Err(StatusCode::FAILED_DEPENDENCY);
         };
-        let storage = get_or_init_storage(&state, &repo_path).await?;
         // Skip the 5-byte pack entry header [type:1][size:4], as the proxy read does.
         let compressed = storage
             .get_range(
@@ -1372,6 +1506,29 @@ pub async fn upload_chunk_delta(
             odb.write_chunk_delta_over_base(&chunk_oid, &base_oid, &body, base)
                 .await
         }
+        // A base that is itself a difference may rest on a cloud pack, which
+        // the database cannot read by itself.
+        None if is_delta => {
+            let source = crate::handlers::packed_read::CloudPackChunkSource::new(
+                Arc::clone(&state),
+                repo.clone(),
+                Arc::clone(&storage),
+                Arc::new(crate::handlers::repo_compressor(&state, &repo_path)?),
+            )
+            .read_first();
+            match odb.get_chunk_with_source(&base_oid, Some(&source)).await {
+                Ok(base) => {
+                    odb.write_chunk_delta_over_base(&chunk_oid, &base_oid, &body, base)
+                        .await
+                }
+                // A storage read that failed may pass: retry, not refuse.
+                Err(e) if source.corrupt_entries().is_empty() && storage_read_failed(&e) => {
+                    tracing::warn!(repo = %repo, base = %base_hex, error = %format!("{e:#}"), "Cannot read delta base");
+                    return Ok(unavailable_retry_later("storage cannot be read"));
+                }
+                Err(e) => Err(e),
+            }
+        }
         None => odb.write_chunk_delta(&chunk_oid, &base_oid, &body).await,
     };
     if let Err(e) = written {
@@ -1393,7 +1550,7 @@ pub async fn upload_chunk_delta(
         "Chunk-delta uploaded"
     );
 
-    Ok(StatusCode::CREATED)
+    Ok(StatusCode::CREATED.into_response())
 }
 
 /// GET /:repo/manifests/:oid - Download a chunk manifest
@@ -1403,7 +1560,7 @@ pub async fn download_manifest(
     Path((repo, oid)): Path<(String, String)>,
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<Response, StatusCode> {
     // Check read permission
     check_permission(
         auth_user.as_deref(),
@@ -1433,10 +1590,13 @@ pub async fn download_manifest(
     // inverse of `upload_manifest`. The client is handed plaintext, which is
     // what it sent and what every version of this endpoint has returned.
     let manifest_key = format!("manifests/{}", oid);
-    let stored = storage.get(&manifest_key).await.map_err(|e| {
-        tracing::warn!(oid = %oid, error = %e, "Manifest not found");
-        StatusCode::NOT_FOUND
-    })?;
+    let stored = match storage.get(&manifest_key).await {
+        Ok(stored) => stored,
+        Err(e) => {
+            tracing::warn!(oid = %oid, error = %e, "Cannot read manifest");
+            return not_found_or_later(&storage, &manifest_key).await;
+        }
+    };
     let compressor = crate::handlers::repo_compressor(&state, &repo_path)?;
     let manifest_data = compressor
         .open_bytes(&stored)
@@ -1451,7 +1611,8 @@ pub async fn download_manifest(
         StatusCode::OK,
         [("Content-Type", "application/octet-stream")],
         manifest_data,
-    ))
+    )
+        .into_response())
 }
 
 // ============================================================================
@@ -3131,7 +3292,8 @@ mod upload_chunk_delta_packed_base_tests {
             headers,
             Bytes::from(delta),
         )
-        .await;
+        .await
+        .map(|response| response.status());
         Case {
             _tmp: tmp,
             state,
@@ -3189,7 +3351,7 @@ mod upload_chunk_delta_packed_base_tests {
             Bytes::from_static(b"not a delta"),
         )
         .await;
-        assert_eq!(status, Err(StatusCode::INTERNAL_SERVER_ERROR));
+        assert_eq!(status.err(), Some(StatusCode::INTERNAL_SERVER_ERROR));
         let still_indexed = state
             .pack_index
             .read()
