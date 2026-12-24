@@ -123,7 +123,7 @@ impl AtRisk {
                     Working::Missing => None,
                     Working::Unreadable => Some((path.clone(), true, None, None)),
                     Working::Is(w, fresh) => {
-                        Some((path.clone(), w != *oid, Some(w), fresh.map(|m| (m, w))))
+                        Some((path.clone(), w != *oid, Some(w), fresh.map(|m| (*m, w))))
                     }
                 },
             )
@@ -609,7 +609,7 @@ pub(crate) enum Working {
     /// A file that cannot be read, so it may hold anything.
     Unreadable,
     /// Its hash, plus the metadata to record when it was not cached.
-    Is(Oid, Option<std::fs::Metadata>),
+    Is(Oid, Option<Box<std::fs::Metadata>>),
 }
 
 /// Hash a working-tree file the same way `add`/`status` do.
@@ -624,7 +624,7 @@ fn working_oid(repo_root: &Path, rel: &Path, stat: &takewhale_versioning::StatCa
         return Working::Is(oid, None);
     }
     match hash_file(&full_path) {
-        Working::Is(oid, _) => Working::Is(oid, Some(sym)),
+        Working::Is(oid, _) => Working::Is(oid, Some(Box::new(sym))),
         other => other,
     }
 }
