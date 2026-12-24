@@ -1057,7 +1057,7 @@ impl ProtocolClient {
                         let missing: Vec<Oid> =
                             futures::stream::iter(manifest.chunks.iter().map(|c| c.id))
                                 .map(|id| async move {
-                                    if odb.chunk_exists(&id).await.unwrap_or(false) {
+                                    if odb.chunk_readable(&id).await.unwrap_or(false) {
                                         None
                                     } else {
                                         Some(id)
@@ -1100,7 +1100,7 @@ impl ProtocolClient {
                 // O(n) sequential filesystem stats on Windows (3ms × 4000 = 12s per object).
                 let missing: Vec<Oid> = futures::stream::iter(manifest.chunks.iter().map(|c| c.id))
                     .map(|id| async move {
-                        if odb.chunk_exists(&id).await.unwrap_or(false) {
+                        if odb.chunk_readable(&id).await.unwrap_or(false) {
                             None
                         } else {
                             Some(id)
