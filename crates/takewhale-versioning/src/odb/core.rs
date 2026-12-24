@@ -53,6 +53,17 @@ fn sealing_compressor_if_keyed() -> Option<Arc<SmartCompressor>> {
     process_key_is_set().then(|| Arc::new(SmartCompressor::new()))
 }
 
+/// Same durability as `LocalBackend::put` (write access: `sync_all` needs it
+/// on Windows).
+async fn sync_file(path: &std::path::Path) -> std::io::Result<()> {
+    tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .await?
+        .sync_all()
+        .await
+}
+
 impl ObjectDatabase {
     pub fn new(storage: Arc<dyn StorageBackend>, cache_capacity: u64) -> Self {
         info!(
@@ -1266,14 +1277,7 @@ impl ObjectDatabase {
     /// place, never read whole into memory.
     async fn store_pack_file(&self, path: &std::path::Path) -> anyhow::Result<(String, String)> {
         let pack_id = format!("pack-{}", Oid::from_file_async(path).await?.to_hex());
-        // Same durability as `LocalBackend::put` (write access: `sync_all`
-        // needs it on Windows).
-        tokio::fs::OpenOptions::new()
-            .write(true)
-            .open(path)
-            .await?
-            .sync_all()
-            .await?;
+        sync_file(path).await?;
         let pack_key = format!("packs/{}.pack", pack_id);
         self.storage.put_file(&pack_key, path).await?;
         Ok((pack_key, pack_id))
@@ -1399,7 +1403,11 @@ impl ObjectDatabase {
         //    orphaned temp pack object, never a lost loose chunk (nothing
         //    below this point has run yet).
         let pack_key = format!("packs/{}", pack_oid_hex);
-        let stored = self.storage.put_file(&pack_key, &result.temp_path).await;
+        // Synced first: the loose chunks are deleted on the strength of this.
+        let stored = match sync_file(&result.temp_path).await {
+            Ok(()) => self.storage.put_file(&pack_key, &result.temp_path).await,
+            Err(e) => Err(e.into()),
+        };
         // Removed before the `?`, so a failed store leaks no temp file.
         let _ = tokio::fs::remove_file(&result.temp_path).await;
         stored?;
