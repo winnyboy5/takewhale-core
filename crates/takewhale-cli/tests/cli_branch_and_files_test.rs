@@ -115,8 +115,9 @@ fn revert_abort_keeps_unrelated_edits() {
     abort_keeps_other_work(d, "revert", "main", "three\n");
 }
 
-/// Keeps `locked/h.txt` from being replaced until dropped: held open without
-/// sharing on Windows, a read-only folder elsewhere.
+/// Keeps `locked/h.txt` from being replaced until dropped: on Windows held open
+/// sharing reads only (a file that cannot be read is refused before anything is
+/// written), a read-only folder elsewhere.
 /// `None` where this user can write anyway (root on Unix): the test then
 /// has nothing to prove and returns.
 #[cfg(windows)]
@@ -125,7 +126,7 @@ fn lock(dir: &Path) -> Option<fs::File> {
     Some(
         fs::OpenOptions::new()
             .read(true)
-            .share_mode(0)
+            .share_mode(1) // FILE_SHARE_READ
             .open(dir.join("locked/h.txt"))
             .unwrap(),
     )

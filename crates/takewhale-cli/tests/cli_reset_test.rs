@@ -367,7 +367,8 @@ fn reset_hard_over_a_locked_file_has_a_plain_headline() {
         .open(dir.join("a.txt"))
         .unwrap();
     let out = takewhale()
-        .args(["--verbose", "reset", "--hard", "HEAD~1"])
+        // --yes: a file that cannot be read is asked about before the rename.
+        .args(["--verbose", "reset", "--hard", "--yes", "HEAD~1"])
         .current_dir(dir)
         .output()
         .unwrap();

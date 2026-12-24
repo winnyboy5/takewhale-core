@@ -220,7 +220,17 @@ impl ResetCmd {
             );
             discarded.sort();
             discarded.dedup();
-            output::confirm_discard(self.yes, &discarded, "reset --hard")?;
+            // A file that cannot be read may well be unchanged: say why it is listed.
+            let note = if at_risk.unreadable.is_empty() {
+                String::new()
+            } else {
+                at_risk.unreadable.sort();
+                format!(
+                    "{}\n",
+                    crate::worktree_guard::unreadable_note(&at_risk.unreadable)
+                )
+            };
+            output::confirm_discard(self.yes, &discarded, "reset --hard", &note)?;
             lost_edits = !discarded.is_empty();
         }
 
@@ -419,6 +429,7 @@ impl ResetCmd {
                 "unstage these files (there is no saved version yet; the files stay on disk)",
                 "unstage them",
                 "Unstage these files? They stay on disk.",
+                "",
             )?;
         }
         if !staged.is_empty() {

@@ -39,6 +39,9 @@ pub struct AtRisk {
     /// Staged new file (absent at HEAD) at a path the target brings with a
     /// different blob. `reset --hard` discards these on purpose, like git.
     pub staged_collisions: Vec<PathBuf>,
+    /// Tracked or staged files that exist but cannot be read. They count as
+    /// edited; a path here is only a hazard while also listed above.
+    pub unreadable: Vec<PathBuf>,
 }
 
 impl AtRisk {
@@ -115,11 +118,17 @@ impl AtRisk {
         let mut stat = takewhale_versioning::StatCache::load(repo_root);
         let hashed: Vec<_> = head_files
             .par_iter()
-            .filter_map(|(path, (oid, _))| {
-                let (w, fresh) = working_oid(repo_root, path, &stat)?;
-                Some((path.clone(), w != *oid, w, fresh.map(|m| (m, w))))
-            })
+            .filter_map(
+                |(path, (oid, _))| match working_oid(repo_root, path, &stat) {
+                    Working::Missing => None,
+                    Working::Unreadable => Some((path.clone(), true, None, None)),
+                    Working::Is(w, fresh) => {
+                        Some((path.clone(), w != *oid, Some(w), fresh.map(|m| (m, w))))
+                    }
+                },
+            )
             .collect();
+        let mut unreadable: HashSet<PathBuf> = HashSet::new();
         let mut modified: Vec<PathBuf> = Vec::new();
         let mut working: std::collections::HashMap<PathBuf, Oid> = Default::default();
         for (path, differs, w, fresh) in hashed {
@@ -127,7 +136,14 @@ impl AtRisk {
                 stat.record(&path.to_string_lossy(), &meta, oid);
             }
             if differs {
-                working.insert(path.clone(), w);
+                match w {
+                    Some(w) => {
+                        working.insert(path.clone(), w);
+                    }
+                    None => {
+                        unreadable.insert(path.clone());
+                    }
+                }
                 modified.push(path);
             }
         }
@@ -145,7 +161,7 @@ impl AtRisk {
                 let staged_only = index.get_entry(p).is_some_and(|e| {
                     Some(&e.oid) != t && Some(&e.oid) != head_files.get(p).map(|(h, _)| h)
                 });
-                t != working.get(p) || staged_only
+                unreadable.contains(p) || t != working.get(p) || staged_only
             });
         }
         modified.sort();
@@ -182,9 +198,7 @@ impl AtRisk {
                             .as_ref()
                             .is_none_or(|b| b.get(p).map(|(o, _)| o) != Some(t))
                     };
-                    let holds = |p: &PathBuf, oid: &Oid| {
-                        working_oid(repo_root, p, &stat).is_some_and(|(w, _)| w == *oid)
-                    };
+                    let holds = |p: &PathBuf, oid: &Oid| matches!(working_oid(repo_root, p, &stat), Working::Is(w, _) if w == *oid);
                     let mut hits: Vec<PathBuf> = untracked
                         .into_iter()
                         .filter(|p| {
@@ -198,8 +212,14 @@ impl AtRisk {
                         .into_iter()
                         .filter_map(|(p, staged)| {
                             let (t, _) = target_files.get(&p)?;
-                            let edited =
-                                working_oid(repo_root, &p, &stat).is_some_and(|(w, _)| w != staged);
+                            let edited = match working_oid(repo_root, &p, &stat) {
+                                Working::Missing => false,
+                                Working::Unreadable => {
+                                    unreadable.insert(p.clone());
+                                    true
+                                }
+                                Working::Is(w, _) => w != staged,
+                            };
                             ((*t != staged || edited) && changed(&p, t)).then_some(p)
                         })
                         .collect();
@@ -214,6 +234,7 @@ impl AtRisk {
             modified,
             untracked_collisions,
             staged_collisions,
+            unreadable: unreadable.into_iter().collect(),
         })
     }
 
@@ -264,6 +285,16 @@ impl AtRisk {
                 "These files are not committed (new or staged) and would be overwritten by {operation}:\n{}\nPlease {fix_untracked}.",
                 indent(&collisions)
             );
+        }
+        let mut unread: Vec<PathBuf> = self
+            .unreadable
+            .iter()
+            .filter(|p| self.modified.contains(p) || self.staged_collisions.contains(p))
+            .cloned()
+            .collect();
+        if !unread.is_empty() {
+            unread.sort();
+            let _ = write!(msg, "\n\n{}", unreadable_note(&unread));
         }
         crate::output::CodedError::new("would_overwrite", msg).into()
     }
@@ -498,7 +529,8 @@ pub async fn drop_skipped_step(
         let other = Tree::read(odb, &Commit::read(odb, also).await?.tree).await?;
         for (name, e) in &other.entries {
             if target_tree.entries.get(name).map(|t| t.oid) != Some(e.oid)
-                && working_oid(repo_root, Path::new(name), &stat).is_some_and(|(w, _)| w == e.oid)
+                // Unreadable is not known to be the operation's: leave it out.
+                && matches!(working_oid(repo_root, Path::new(name), &stat), Working::Is(w, _) if w == e.oid)
             {
                 left.add_entry(e.clone());
             }
@@ -562,36 +594,85 @@ fn untracked_paths(repo_root: &Path, tracked: &HashSet<PathBuf>) -> Result<HashS
         .collect())
 }
 
-/// Hash a working-tree file the same way `add`/`status` do; `None` if it is
-/// missing or unreadable (absence is not this guard's concern).
-fn working_oid(
-    repo_root: &Path,
-    rel: &Path,
-    stat: &takewhale_versioning::StatCache,
-) -> Option<(Oid, Option<std::fs::Metadata>)> {
-    let full_path = repo_root.join(rel);
-    // Same lookup `status` makes: symlink_metadata, never the link's target.
-    let sym = std::fs::symlink_metadata(&full_path).ok()?;
-    if let Some(oid) = stat.lookup(&rel.to_string_lossy(), &sym) {
-        return Some((oid, None));
-    }
-    let len = std::fs::metadata(&full_path).ok()?.len();
-    let oid = if len >= crate::commands::utils::STREAMING_THRESHOLD {
-        Oid::from_file(&full_path).ok()?
-    } else {
-        // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- read-only probe of local worktree
-        Oid::hash(&std::fs::read(&full_path).ok()?)
-    };
-    Some((oid, Some(sym)))
+/// What a refusal says about files it could not read.
+pub(crate) fn unreadable_note(paths: &[PathBuf]) -> String {
+    format!(
+        "These files could not be read, so changes in them cannot be ruled out:\n{}\nClose the program that has them open or check the permission, then try again.",
+        indent(paths)
+    )
 }
 
-/// Staged paths whose working file no longer matches what was staged, plus
-/// staged deletions whose file is back.
-pub fn edited_since_staged(repo_root: &Path, index: &Index) -> Vec<PathBuf> {
+/// What is at a tracked path right now.
+pub(crate) enum Working {
+    /// No file there (absence is not this guard's concern).
+    Missing,
+    /// A file that cannot be read, so it may hold anything.
+    Unreadable,
+    /// Its hash, plus the metadata to record when it was not cached.
+    Is(Oid, Option<std::fs::Metadata>),
+}
+
+/// Hash a working-tree file the same way `add`/`status` do.
+fn working_oid(repo_root: &Path, rel: &Path, stat: &takewhale_versioning::StatCache) -> Working {
+    let full_path = repo_root.join(rel);
+    // Same lookup `status` makes: symlink_metadata, never the link's target.
+    let sym = match std::fs::symlink_metadata(&full_path) {
+        Ok(m) => m,
+        Err(e) => return failed(e),
+    };
+    if let Some(oid) = stat.lookup(&rel.to_string_lossy(), &sym) {
+        return Working::Is(oid, None);
+    }
+    match hash_file(&full_path) {
+        Working::Is(oid, _) => Working::Is(oid, Some(sym)),
+        other => other,
+    }
+}
+
+fn failed(e: std::io::Error) -> Working {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match e.kind() {
+        NotFound | NotADirectory => Working::Missing,
+        _ => Working::Unreadable,
+    }
+}
+
+/// [`working_oid`] without the stat cache: read the file now.
+pub(crate) fn hash_file(full_path: &Path) -> Working {
+    let len = match std::fs::metadata(full_path) {
+        // A folder where the file was: no file to read.
+        Ok(m) if m.is_dir() => return Working::Missing,
+        Ok(m) => m.len(),
+        Err(e) => return failed(e),
+    };
+    let oid = if len >= crate::commands::utils::STREAMING_THRESHOLD {
+        Oid::from_file(full_path).map_err(|e| e.downcast().unwrap_or_else(std::io::Error::other))
+    } else {
+        // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- read-only probe of local worktree
+        std::fs::read(full_path).map(|b| Oid::hash(&b))
+    };
+    match oid {
+        Ok(oid) => Working::Is(oid, None),
+        Err(e) => failed(e),
+    }
+}
+
+/// Staged paths whose working file no longer matches what was staged (or cannot
+/// be read), plus staged deletions whose file is back. The second list is
+/// those that cannot be read, for [`AtRisk::unreadable`].
+pub fn edited_since_staged(repo_root: &Path, index: &Index) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut unreadable = Vec::new();
     let stat = takewhale_versioning::StatCache::load(repo_root);
     let mut out: Vec<PathBuf> = index
         .entries()
-        .filter(|e| working_oid(repo_root, &e.path, &stat).is_some_and(|(w, _)| w != e.oid))
+        .filter(|e| match working_oid(repo_root, &e.path, &stat) {
+            Working::Missing => false,
+            Working::Unreadable => {
+                unreadable.push(e.path.clone());
+                true
+            }
+            Working::Is(w, _) => w != e.oid,
+        })
         .map(|e| e.path.clone())
         .collect();
     out.extend(
@@ -600,7 +681,7 @@ pub fn edited_since_staged(repo_root: &Path, index: &Index) -> Vec<PathBuf> {
             .filter(|p| repo_root.join(p).exists())
             .cloned(),
     );
-    out
+    (out, unreadable)
 }
 
 fn indent(paths: &[PathBuf]) -> String {

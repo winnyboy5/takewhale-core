@@ -172,6 +172,10 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **A file that cannot be read counts as possibly changed.** A file that another
+  program holds open, or that you may not read, was treated as unchanged and
+  could be written over. Commands that replace files now refuse or ask, `stash
+  apply` and `pop` refuse, and `stash push` names the files it could not read.
 - **Desktop: the network setting waits for a server that is starting**, and is
   refused while the server runs elsewhere, so it cannot show "this computer only"
   while the server listens on the network.

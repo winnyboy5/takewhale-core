@@ -75,6 +75,8 @@ takewhale reset --hard HEAD~1
 
 If you have unsaved edits or staged files, Takewhale lists up to 10 of them and asks before it throws them away. Answer `y` to go on. A file that already matches the version you reset to is not listed, because nothing in it is lost.
 
+A file that cannot be read, for example because another program holds it open, counts as possibly changed. `reset --hard` lists it and says it could not be read.
+
 Before your first version there is nothing to go back to:
 
 - `reset` and `reset --hard` only unstage files, and say how many. Your files stay on disk.

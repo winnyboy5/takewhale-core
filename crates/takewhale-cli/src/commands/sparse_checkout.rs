@@ -183,6 +183,7 @@ impl SetOpts {
                 modified: doomed,
                 untracked_collisions: Vec::new(),
                 staged_collisions: Vec::new(),
+                unreadable: at_risk.unreadable,
             }
             .bail("sparse-checkout set"));
         }
@@ -335,6 +336,7 @@ impl DisableOpts {
                     modified: doomed,
                     untracked_collisions: Vec::new(),
                     staged_collisions: Vec::new(),
+                    unreadable: at_risk.unreadable,
                 }
                 .bail("sparse-checkout disable"));
             }

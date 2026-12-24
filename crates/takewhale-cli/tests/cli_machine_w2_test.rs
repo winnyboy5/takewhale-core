@@ -265,6 +265,11 @@ fn stash_machine_errors() {
     init_repo(dir);
     commit_file(dir, "a.txt", b"a", "a");
     assert_eq!(err(dir, &["stash", "drop", "5"]), "error");
+    // The app shows the file names only for a refusal it knows.
+    fs::write(dir.join("a.txt"), b"stashed").unwrap();
+    ok(dir, &["stash", "save"]);
+    fs::write(dir.join("a.txt"), b"newer").unwrap();
+    assert_eq!(err(dir, &["stash", "apply"]), "would_overwrite");
     // Confirmation prompt: the GUI must pass --yes itself.
     assert_eq!(err(dir, &["stash", "clear"]), "needs_input");
     assert_eq!(ok(dir, &["stash", "clear", "--yes"])["action"], "clear");

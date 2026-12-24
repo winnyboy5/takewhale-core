@@ -104,6 +104,8 @@ takewhale stash clear --yes
 
 Stashes have a fixed internal author, so `stash` works even before you set your name and email.
 
+A file that cannot be read, for example because another program holds it open, counts as possibly changed. `apply` and `pop` refuse over it. `push` names it and leaves it where it is.
+
 ## Common errors
 
 | Message | What to do |

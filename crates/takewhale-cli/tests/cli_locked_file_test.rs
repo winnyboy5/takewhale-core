@@ -73,7 +73,8 @@ fn add_over_a_locked_file_is_plain_and_names_it() {
 #[test]
 fn reset_hard_over_a_locked_file_is_plain_and_names_it() {
     let (t, _held) = locked_repo();
-    assert_plain(&run(t.path(), &["reset", "--hard", "HEAD"]));
+    // --yes: a file that cannot be read is asked about before it is written.
+    assert_plain(&run(t.path(), &["reset", "--hard", "--yes", "HEAD"]));
 }
 
 #[test]

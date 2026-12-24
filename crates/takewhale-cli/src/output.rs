@@ -112,6 +112,7 @@ pub fn confirm_discard(
     yes: bool,
     files: &[std::path::PathBuf],
     operation: &str,
+    note: &str,
 ) -> anyhow::Result<()> {
     confirm_loss(
         yes,
@@ -120,6 +121,7 @@ pub fn confirm_discard(
         "discard uncommitted changes to",
         "discard these files",
         "Discard these changes? This cannot be undone.",
+        note,
     )
 }
 
@@ -133,6 +135,7 @@ pub fn confirm_loss(
     loss: &str,
     act: &str,
     question: &str,
+    note: &str,
 ) -> anyhow::Result<()> {
     if yes || files.is_empty() {
         return Ok(());
@@ -145,7 +148,8 @@ pub fn confirm_loss(
     if files.len() > 10 {
         list.push_str(&format!("  ... and {} more\n", files.len() - 10));
     }
-    let what = format!("{operation} would {loss}:\n{list}");
+    // `note`: more to say about the files, empty or ending in a newline.
+    let what = format!("{operation} would {loss}:\n{list}{note}");
     if !can_prompt() {
         anyhow::bail!("{what}Not a terminal; pass --yes to {act}.");
     }

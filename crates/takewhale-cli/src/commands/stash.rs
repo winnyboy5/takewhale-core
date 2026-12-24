@@ -16,6 +16,7 @@ use takewhale_versioning::{
 use super::restore::delete_new_file;
 use crate::ignore_rules::IgnoreMatcher;
 use crate::output;
+use crate::worktree_guard::{Working, hash_file, unreadable_note};
 
 /// `--machine` data for every `stash` subcommand.
 #[derive(Debug, Clone, Serialize)]
@@ -272,11 +273,9 @@ pub struct ClearOpts {
 /// Content hash of a worktree file; files at or above the streaming threshold
 /// are hashed in constant memory (same split as `add`/`status`).
 fn hash_worktree_file(path: &Path) -> Option<Oid> {
-    let large = std::fs::metadata(path).is_ok_and(|m| m.len() >= super::utils::STREAMING_THRESHOLD);
-    if large {
-        Oid::from_file(path).ok()
-    } else {
-        std::fs::read(path).ok().map(|b| Oid::hash(&b))
+    match hash_file(path) {
+        Working::Is(oid, _) => Some(oid),
+        Working::Missing | Working::Unreadable => None,
     }
 }
 
@@ -370,17 +369,20 @@ impl StashCmd {
         // Scan working directory for modifications against HEAD
         let working_files = self.scan_working_directory(&repo_root)?;
         let mut working_tree_changes: Vec<(PathBuf, Oid)> = Vec::new();
+        // Selected files that cannot be read: left on disk, and named at the end.
+        let mut unreadable: Vec<PathBuf> = Vec::new();
 
         for (path, head_oid) in &head_files {
             if !working_files.contains(path) {
                 continue; // Deleted file — collected below
             }
             let full_path = repo_root.join(path);
-            let Some(working_oid) = hash_worktree_file(&full_path) else {
-                continue;
-            };
-            if working_oid != *head_oid {
-                working_tree_changes.push((path.clone(), working_oid));
+            match hash_file(&full_path) {
+                Working::Is(oid, _) if oid != *head_oid => {
+                    working_tree_changes.push((path.clone(), oid));
+                }
+                Working::Unreadable if sparse.is_included(path) => unreadable.push(path.clone()),
+                _ => {}
             }
         }
 
@@ -406,8 +408,10 @@ impl StashCmd {
                 continue;
             }
             let full_path = repo_root.join(path);
-            if let Some(oid) = hash_worktree_file(&full_path) {
-                untracked_changes.push((path.clone(), oid));
+            match hash_file(&full_path) {
+                Working::Is(oid, _) => untracked_changes.push((path.clone(), oid)),
+                Working::Unreadable => unreadable.push(path.clone()),
+                Working::Missing => {}
             }
         }
 
@@ -435,14 +439,17 @@ impl StashCmd {
         // disk, so those are saved. The staged version is kept beside them.
         let mut edited: Vec<&takewhale_versioning::IndexEntry> = Vec::new();
         for entry in &staged {
-            if let Some(oid) = hash_worktree_file(&repo_root.join(&entry.path))
-                && oid != entry.oid
-            {
-                let path = PathBuf::from(key_of(&entry.path));
-                if !head_files.contains_key(&path) {
-                    untracked_changes.push((path, oid));
+            let path = PathBuf::from(key_of(&entry.path));
+            match hash_file(&repo_root.join(&entry.path)) {
+                Working::Is(oid, _) if oid != entry.oid => {
+                    if !head_files.contains_key(&path) {
+                        untracked_changes.push((path, oid));
+                    }
+                    edited.push(entry);
                 }
-                edited.push(entry);
+                // Only the staged version can be saved.
+                Working::Unreadable => unreadable.push(path),
+                _ => {}
             }
         }
 
@@ -478,6 +485,27 @@ impl StashCmd {
             .map(|(path, _)| path.clone())
             .collect();
 
+        unreadable.retain(|p| selected(p));
+        unreadable.sort();
+        unreadable.dedup();
+        // A staged file's staged version is saved; only the disk is not.
+        let (partly, unreadable): (Vec<PathBuf>, Vec<PathBuf>) =
+            unreadable.into_iter().partition(|p| index.contains(p));
+        let warn_unreadable = || {
+            for (paths, what) in [
+                (&unreadable, "not stashed"),
+                (&partly, "only the staged version was stashed"),
+            ] {
+                if !paths.is_empty() {
+                    let names: Vec<String> = paths.iter().map(|p| key_of(p)).collect();
+                    output::warning(&format!(
+                        "Could not be read, so {what}: {}",
+                        names.join(", ")
+                    ));
+                }
+            }
+        };
+
         // BUG-3 fix: Check index, working-tree changes, AND untracked files
         if staged.is_empty()
             && working_tree_changes.is_empty()
@@ -487,6 +515,7 @@ impl StashCmd {
             if !quiet(opts.quiet) {
                 println!("{} No changes to stash", style("ℹ").blue());
             }
+            warn_unreadable();
             if output::machine_mode() {
                 return output::emit_ok(&stash_report("save"));
             }
@@ -698,13 +727,19 @@ impl StashCmd {
                 checkout_mgr.materialize_file(path, oid, *mode).await?;
             }
         }
-        if !kept.is_empty() {
-            let names: Vec<String> = kept.iter().map(|p| key_of(p)).collect();
+        // An unreadable file is kept too, but has its own warning.
+        let names: Vec<String> = kept
+            .iter()
+            .filter(|p| !unreadable.contains(p) && !partly.contains(p))
+            .map(|p| key_of(p))
+            .collect();
+        if !names.is_empty() {
             output::warning(&format!(
                 "Left in place, changed while stashing: {}",
                 names.join(", ")
             ));
         }
+        warn_unreadable();
 
         if !quiet(opts.quiet) {
             println!(
@@ -773,12 +808,17 @@ impl StashCmd {
         // stashed content (so applying would change it) and from the version
         // the stash was taken on (so it changed since, committed or not).
         let (changed, removed, base) = Self::stash_changes(&repo_root, &odb, &stash_oid).await?;
-        let clobbered = Self::paths_at_risk(&repo_root, &changed, &removed, &base);
+        let (clobbered, unreadable) = Self::paths_at_risk(&repo_root, &changed, &removed, &base);
         if !clobbered.is_empty() && !opts.force {
-            anyhow::bail!(
+            let note = if unreadable.is_empty() {
+                String::new()
+            } else {
+                format!("\n\n{}", unreadable_note(&unreadable))
+            };
+            let msg = format!(
                 "Refusing to apply: {} path(s) changed since the stash was saved and \
                  would be overwritten or deleted:\n  {}\n\
-                 Re-run with --force to take the stash version.",
+                 Re-run with --force to take the stash version.{note}",
                 clobbered.len(),
                 clobbered
                     .iter()
@@ -786,6 +826,7 @@ impl StashCmd {
                     .collect::<Vec<_>>()
                     .join("\n  ")
             );
+            return Err(output::CodedError::new("would_overwrite", msg).into());
         }
 
         let checkout_mgr = CheckoutManager::new(&odb, &repo_root);
@@ -915,7 +956,8 @@ impl StashCmd {
         changed: &Files,
         removed: &[PathBuf],
         base: &Files,
-    ) -> Vec<PathBuf> {
+    ) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut unreadable = Vec::new();
         let mut at_risk: Vec<PathBuf> = changed
             .iter()
             .map(|(path, (oid, _))| (path, Some(*oid)))
@@ -923,19 +965,27 @@ impl StashCmd {
             .filter(|(path, stashed)| {
                 // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- read-only probe of local worktree
                 // Absent: there is nothing to lose.
-                hash_worktree_file(&repo_root.join(path)).is_some_and(|working| {
-                    Some(working) != *stashed
-                        && base.get(*path).map(|(o, _)| *o) != Some(working)
-                        // The same file under its old capitals.
-                        && !base
-                            .iter()
-                            .any(|(b, (o, _))| *o == working && fold(b) == fold(path))
-                })
+                match hash_file(&repo_root.join(path)) {
+                    Working::Missing => false,
+                    Working::Unreadable => {
+                        unreadable.push((*path).clone());
+                        true
+                    }
+                    Working::Is(working, _) => {
+                        Some(working) != *stashed
+                            && base.get(*path).map(|(o, _)| *o) != Some(working)
+                            // The same file under its old capitals.
+                            && !base
+                                .iter()
+                                .any(|(b, (o, _))| *o == working && fold(b) == fold(path))
+                    }
+                }
             })
             .map(|(path, _)| path.clone())
             .collect();
         at_risk.sort();
-        at_risk
+        unreadable.sort();
+        (at_risk, unreadable)
     }
 
     async fn list(&self, opts: &ListOpts) -> Result<()> {
