@@ -2671,7 +2671,8 @@ impl ObjectDatabase {
         // place (via `finalize_atomic_write`) once every chunk has been
         // verified and written. A crash or error mid-stream leaves at
         // worst a stale `.mgtmp`, never a truncated file at `path`.
-        let tmp_path = atomic_tmp_path(path)?;
+        // Unique: a fixed `<file>.mgtmp` could be the user's own file.
+        let tmp_path = crate::atomic_write::tmp_path_for(path)?;
         // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- destination validated by caller (checkout worktree_path, A1)
         let mut file = tokio::fs::File::create(&tmp_path).await?;
 
@@ -4222,21 +4223,6 @@ impl ObjectDatabase {
     }
 }
 
-/// Compute the sibling `.mgtmp` temp path used by `read_to_file` for an
-/// atomic write. Appends to the *full* file name rather than using
-/// `Path::with_extension`, which replaces the extension and would collide
-/// differently-named files sharing a stem (e.g. `a.psd` and `a.txt` would
-/// both become `a.mgtmp`). Same directory as `path`, so the eventual
-/// rename is a same-filesystem, atomic operation.
-fn atomic_tmp_path(path: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-    let file_name = path.file_name().ok_or_else(|| {
-        anyhow::anyhow!("read_to_file: path has no file name: {}", path.display())
-    })?;
-    let mut tmp_name = file_name.to_os_string();
-    tmp_name.push(".mgtmp");
-    Ok(path.with_file_name(tmp_name))
-}
-
 /// Rename `tmp_path` into place at `path`. Tolerates a transient
 /// Windows rename failure (e.g. destination locked by an AV scan or a
 /// concurrent reader) with one remove-destination-and-retry, mirroring the
@@ -4254,9 +4240,10 @@ async fn finalize_atomic_write(
             // Keep the OS error in the chain (not just its text), so the CLI
             // can say "in use" or "denied" in plain words (R-12).
             return Err(anyhow::Error::new(retry_err).context(format!(
-                "Failed to rename {} to {} (first attempt: {first_err}; retried)",
-                tmp_path.display(),
+                // The target comes first: the CLI names the first path it finds.
+                "Failed to rename to {}: temporary file {} (first attempt: {first_err}; retried)",
                 path.display(),
+                tmp_path.display(),
             )));
         }
     }
