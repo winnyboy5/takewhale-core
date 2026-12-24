@@ -34,7 +34,7 @@ use std::sync::Arc;
 use takewhale_compression::SmartCompressor;
 use takewhale_security::auth::AuthUser;
 use takewhale_security::encryption::EncryptionKey;
-use takewhale_versioning::RefDatabase;
+use takewhale_versioning::{ObjectDatabase, Oid, RefDatabase};
 
 use crate::encryption;
 use crate::handlers::{check_permission, get_or_init_storage};
@@ -164,10 +164,49 @@ pub async fn put_encryption_key(
 const OTHER_KEY: &str =
     "this project already holds data sealed with another key; the original key is needed";
 
+const PLAIN_DATA: &str =
+    "this project already holds unencrypted data; only an empty project can take a key";
+
+/// What one stored object says about an offered key.
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    Plain,
+    Opens,
+    Shut,
+    Nothing,
+}
+
+/// `stored` is the object's loose copy, if one was read. A packed object has
+/// none, and `odb` still reads it.
+async fn told(
+    stored: Option<Vec<u8>>,
+    oid: &Oid,
+    odb: &ObjectDatabase,
+    compressor: &SmartCompressor,
+) -> Told {
+    match stored {
+        Some(data) if takewhale_compression::is_sealed(&data) => {
+            if compressor.open_bytes(&data).is_ok() {
+                Told::Opens
+            } else {
+                Told::Shut
+            }
+        }
+        // Plain only if it reads back under its own id: damage says nothing.
+        _ if odb.read(oid).await.is_ok() => Told::Plain,
+        _ => Told::Nothing,
+    }
+}
+
 /// Why `key_bytes` must not become the project's key, or `None` if it may.
 ///
 /// Only a help against a mistake, since nothing is ever deleted for not
-/// opening: refused when a sealed branch or tag tip was read and none opens.
+/// opening. The branch and tag tips are asked, and up to 8 loose objects if no
+/// tip says anything. A sealed one that opens accepts the key, whatever else is
+/// plain. With none, plain data refuses it, and so does sealed data.
+// ponytail: a plain project holding only chunks (first push interrupted), or
+// only packs and no readable ref, is not noticed. Sample chunks and packs too
+// if that ever happens.
 async fn key_refusal(
     state: &AppState,
     repo_path: &std::path::Path,
@@ -178,33 +217,65 @@ async fn key_refusal(
         return Ok(None);
     };
     let compressor = SmartCompressor::new().with_key(key);
+    let failed = |status: StatusCode| anyhow::anyhow!("cannot open the storage: {status}");
     let storage = get_or_init_storage(state, repo_path)
         .await
-        .map_err(|status| anyhow::anyhow!("cannot open the storage: {status}"))?;
+        .map_err(failed)?;
+    // There is no key file, so this reads plain objects only. Not the cached
+    // database: it may still hold the key that was lost.
+    let odb = ObjectDatabase::with_smart_compression(Arc::clone(&storage), 100);
     let refdb = RefDatabase::new(repo_path.join(".takewhale"));
     let mut names = refdb.list("heads").await?;
     names.extend(refdb.list("tags").await?);
 
     let mut tips = futures::stream::iter(names)
         .map(|name| {
-            let (refdb, storage) = (&refdb, &storage);
+            let (refdb, storage, odb, compressor) = (&refdb, &storage, &odb, &compressor);
             async move {
                 let oid = refdb.read_if_exists(&name).await.ok()??.oid?;
-                storage.get(&oid.to_hex()).await.ok()
+                let stored = storage.get(&oid.to_hex()).await.ok();
+                Some(told(stored, &oid, odb, compressor).await)
             }
         })
         .buffer_unordered(16);
-    let mut shut = false;
-    while let Some(data) = tips.next().await {
-        let Some(data) = data.filter(|d| takewhale_compression::is_sealed(d)) else {
-            continue;
-        };
-        if compressor.open_bytes(&data).is_ok() {
-            return Ok(None);
+    let (mut opens, mut plain, mut shut) = (false, false, false);
+    while let Some(tip) = tips.next().await {
+        match tip {
+            Some(Told::Plain) => plain = true,
+            Some(Told::Opens) => opens = true,
+            Some(Told::Shut) => shut = true,
+            Some(Told::Nothing) | None => {}
         }
-        shut = true;
     }
-    Ok(shut.then(|| OTHER_KEY.to_string()))
+
+    if !opens && !plain && !shut {
+        // Failing to list or read is an error, never "empty".
+        let keys = storage.list_objects("").await?;
+        let loose = keys
+            .iter()
+            .filter_map(|k| Oid::from_hex(k).ok().map(|oid| (k, oid)));
+        // Several, so one damaged object does not turn the right key away.
+        for (name, oid) in loose.take(8) {
+            let stored = storage.get(name).await?;
+            match told(Some(stored), &oid, &odb, &compressor).await {
+                Told::Plain => plain = true,
+                Told::Opens => {
+                    opens = true;
+                    break;
+                }
+                Told::Shut => shut = true,
+                Told::Nothing => {}
+            }
+        }
+    }
+    let why = if opens {
+        None
+    } else if plain {
+        Some(PLAIN_DATA)
+    } else {
+        shut.then_some(OTHER_KEY)
+    };
+    Ok(why.map(str::to_string))
 }
 
 /// `GET /:repo/encryption-key` — fetch this repository's escrowed key.

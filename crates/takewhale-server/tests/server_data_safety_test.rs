@@ -512,13 +512,28 @@ fn key_file_lost() -> Fixture {
 }
 
 #[tokio::test]
-async fn a_project_without_sealed_data_accepts_any_key() {
+async fn a_plain_object_without_a_branch_refuses_a_key() {
     let f = key_file_lost();
     open_project(&f.state, None).await;
     let (_, db) = odb(&f.takewhale).await;
     db.write(ObjectType::Blob, b"plain").await.unwrap();
 
-    assert_eq!(offer_key(&f.state, 9).await, StatusCode::NO_CONTENT);
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::CONFLICT);
+    assert!(!f.takewhale.join("key.json").exists(), "nothing changes");
+}
+
+#[tokio::test]
+async fn without_a_branch_a_loose_sealed_object_decides() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    let (storage, _) = odb(&f.takewhale).await;
+    storage
+        .put(&Oid::hash(b"one").to_hex(), &sealed(b"one"))
+        .await
+        .unwrap();
+
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::CONFLICT);
+    assert_eq!(offer_key(&f.state, 7).await, StatusCode::NO_CONTENT);
 }
 
 async fn point_branch(takewhale: &std::path::Path, oid: Oid) {
@@ -543,9 +558,87 @@ async fn a_lost_key_file_accepts_only_the_key_that_opens_the_tips() {
     assert_eq!(offer_key(&f.state, 7).await, StatusCode::NO_CONTENT);
 }
 
-/// Only the tips are looked at, which the sealed object beside them shows.
 #[tokio::test]
-async fn a_project_with_plain_tips_is_not_scanned() {
+async fn a_damaged_loose_object_does_not_refuse_the_right_key() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    let (storage, _) = odb(&f.takewhale).await;
+    let mut ids = [Oid::hash(b"one").to_hex(), Oid::hash(b"two").to_hex()];
+    ids.sort();
+    // The damaged one is listed first.
+    let mut damaged = sealed(b"one");
+    *damaged.last_mut().unwrap() ^= 1;
+    storage.put(&ids[0], &damaged).await.unwrap();
+    storage.put(&ids[1], &sealed(b"two")).await.unwrap();
+
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::CONFLICT);
+    assert_eq!(offer_key(&f.state, 7).await, StatusCode::NO_CONTENT);
+}
+
+/// The project's database was opened with its key, which is then lost.
+#[tokio::test]
+async fn a_lost_key_is_taken_back_without_a_restart() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    assert_eq!(offer_key(&f.state, 7).await, StatusCode::NO_CONTENT);
+    let (storage, _) = odb(&f.takewhale).await;
+    let oid = Oid::hash(b"one").to_hex();
+    storage.put(&oid, &sealed(b"one")).await.unwrap();
+    // Opens the project's database with the key.
+    assert_eq!(verify(&f.state, &[&oid], false).await.0, StatusCode::OK);
+    std::fs::remove_file(f.takewhale.join("key.json")).unwrap();
+
+    assert_eq!(offer_key(&f.state, 7).await, StatusCode::NO_CONTENT);
+}
+
+/// A project that was given its key over plain data: an old plain tag beside a
+/// newer sealed branch.
+#[tokio::test]
+async fn a_sealed_tip_beside_a_plain_one_takes_its_key_back() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    let (storage, db) = odb(&f.takewhale).await;
+    let old = db.write(ObjectType::Blob, b"old plain").await.unwrap();
+    takewhale_versioning::RefDatabase::new(&f.takewhale)
+        .write(&takewhale_versioning::Ref::new_direct(
+            "refs/tags/v1".to_string(),
+            old,
+        ))
+        .await
+        .unwrap();
+    let new = Oid::hash(b"new");
+    storage.put(&new.to_hex(), &sealed(b"new")).await.unwrap();
+    point_branch(&f.takewhale, new).await;
+
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::CONFLICT);
+    assert_eq!(offer_key(&f.state, 7).await, StatusCode::NO_CONTENT);
+}
+
+/// The same among loose objects, when no tip says anything.
+#[tokio::test]
+async fn a_sealed_loose_object_beside_a_plain_one_takes_its_key_back() {
+    let f = key_file_lost();
+    open_project(&f.state, None).await;
+    let (storage, db) = odb(&f.takewhale).await;
+    let plain = db.write(ObjectType::Blob, b"old plain").await.unwrap();
+    // An id listed after the plain one, so the plain one is asked first.
+    let (later, content) = (0u32..)
+        .map(|i| i.to_be_bytes())
+        .map(|c| (Oid::hash(&c), c))
+        .find(|(id, _)| id.to_hex() > plain.to_hex())
+        .unwrap();
+    storage
+        .put(&later.to_hex(), &sealed(&content))
+        .await
+        .unwrap();
+
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::CONFLICT);
+    assert_eq!(offer_key(&f.state, 7).await, StatusCode::NO_CONTENT);
+}
+
+/// The tips decide, which the sealed object beside them shows.
+#[tokio::test]
+async fn a_plain_tip_refuses_a_key() {
     let f = key_file_lost();
     open_project(&f.state, None).await;
     let (storage, db) = odb(&f.takewhale).await;
@@ -556,7 +649,7 @@ async fn a_project_with_plain_tips_is_not_scanned() {
         .await
         .unwrap();
 
-    assert_eq!(offer_key(&f.state, 9).await, StatusCode::NO_CONTENT);
+    assert_eq!(offer_key(&f.state, 9).await, StatusCode::CONFLICT);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -587,12 +680,13 @@ async fn of_two_first_keys_only_one_is_stored() {
 async fn the_first_key_takes_effect_without_a_restart() {
     let f = key_file_lost();
     open_project(&f.state, None).await;
-    let (_, db) = odb(&f.takewhale).await;
-    let oid = db.write(ObjectType::Blob, b"plain").await.unwrap().to_hex();
+    let oid = Oid::hash(b"one").to_hex();
+    // Opens the project's database while there is no key.
     assert_eq!(verify(&f.state, &[&oid], false).await.0, StatusCode::OK);
 
-    assert_eq!(offer_key(&f.state, 9).await, StatusCode::NO_CONTENT);
-    assert_eq!(verify(&f.state, &[&oid], false).await.0, StatusCode::OK);
+    assert_eq!(offer_key(&f.state, 7).await, StatusCode::NO_CONTENT);
+    let (status, answer) = verify(&f.state, &[&oid], false).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
 /// The delta's base does not open: neither it nor the object's own loose copy
