@@ -901,10 +901,14 @@ async fn a_server_outside_the_app_holding_the_lock_blocks_remove() {
     assert_eq!(code(m.remove(&st.id, false, "").await), "running");
     assert_eq!(code(m.remove(&st.id, true, "Locked").await), "running");
     assert_eq!(m.list().await.len(), 1);
+    // A test running beside this one may have forked a child that still holds
+    // a copy of the descriptor, so closing it alone may not release the lock.
+    held.unlock().unwrap();
     drop(held);
     // The auth store's lock counts too.
     let held = hold_lock(&Path::new(&st.data_dir).join("auth"));
     assert_eq!(code(m.remove(&st.id, true, "Locked").await), "running");
+    held.unlock().unwrap();
     drop(held);
     assert!(m.remove(&st.id, true, "Locked").await.unwrap().deleted);
 }

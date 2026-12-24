@@ -1198,10 +1198,21 @@ impl Locks {
     }
 
     /// Release the locks, then delete their files (a delete is emptying the folder anyway).
-    fn release_and_unlink(self) {
-        for (path, file) in self.0 {
+    fn release_and_unlink(mut self) {
+        for (path, file) in self.0.drain(..) {
+            let _ = file.unlock();
             drop(file);
             let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Unlock rather than only close: a child another thread is spawning holds a
+/// copy of the descriptor until it execs, which would keep the lock held.
+impl Drop for Locks {
+    fn drop(&mut self) {
+        for (_, file) in &self.0 {
+            let _ = file.unlock();
         }
     }
 }
