@@ -63,8 +63,9 @@ test.afterAll(async () => {
 
 test('a. set up the local server: first admin, running, signed in', async () => {
   await go()
-  await page.getByRole('button', { name: 'Set up local server…' }).click()
-  const dlg = page.getByRole('dialog', { name: 'Set up local server' })
+  await page.getByRole('button', { name: 'Add server…' }).click()
+  await page.getByRole('menuitem', { name: /^New local server/ }).click()
+  const dlg = page.getByRole('dialog', { name: 'New local server' })
   await dlg.getByLabel('Admin username').fill(ADMIN)
   await dlg.getByLabel('Admin email').fill('e2e-admin@example.test')
   await dlg.getByLabel('Password', { exact: true }).fill(ADMIN_PASSWORD)
