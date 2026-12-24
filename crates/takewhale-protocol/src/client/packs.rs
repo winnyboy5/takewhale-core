@@ -118,8 +118,11 @@ impl ProtocolClient {
         use crate::pack_builder::{PackBuilder, upload_and_register};
         use futures::stream::{FuturesUnordered, StreamExt};
 
-        // Each in-flight pack is read fully into RAM (~TAKEWHALE_PACK_BYTES) for upload,
-        // so keep this modest; =1 restores sequential uploads. Default 8 ≈ 512 MiB ceiling.
+        // Each pack being uploaded can be read fully into RAM
+        // (~TAKEWHALE_PACK_BYTES), so keep this modest; =1 restores sequential
+        // uploads. It caps the packs queued per file and, through
+        // `PACK_UPLOADS`, the uploads of all files together (N9).
+        // Default 8 ≈ 512 MiB ceiling.
         //
         // ST-4: bounded above as well as below. Peak RAM here is
         // TAKEWHALE_PACK_BYTES × this value, so leaving the multiplier
@@ -133,6 +136,12 @@ impl ProtocolClient {
             .filter(|&n| n > 0)
             .map(|n: usize| n.min(MAX_PACK_UPLOAD_CONCURRENCY))
             .unwrap_or(8);
+
+        // N9: one limit for every file of this process, sized on first use.
+        static PACK_UPLOADS: std::sync::OnceLock<tokio::sync::Semaphore> =
+            std::sync::OnceLock::new();
+        let uploads =
+            PACK_UPLOADS.get_or_init(|| tokio::sync::Semaphore::new(pack_upload_concurrency));
 
         let temp_dir = tempfile::TempDir::new().context("create pack temp dir")?;
         let mut builder = PackBuilder::new(temp_dir.path());
@@ -243,6 +252,8 @@ impl ProtocolClient {
                     let pack_chunks = hashes.len() as u64;
                     let direct = direct_client.clone(); // cheap: reqwest::Client is Arc-internal
                     inflight.push(Box::pin(async move {
+                        // Taken before the pack is read; never closed.
+                        let _permit = uploads.acquire().await;
                         let t = std::time::Instant::now();
                         let r = upload_and_register(
                             result,
@@ -296,6 +307,7 @@ impl ProtocolClient {
                 let pack_chunks = hashes.len() as u64;
                 let direct = direct_client.clone();
                 inflight.push(Box::pin(async move {
+                    let _permit = uploads.acquire().await;
                     let t = std::time::Instant::now();
                     let r =
                         upload_and_register(result, &self.base_url, &self.client, &direct, &hashes)
