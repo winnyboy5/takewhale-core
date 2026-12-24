@@ -817,9 +817,11 @@ async fn unknown_files_survive_a_delete_and_are_named() {
 #[tokio::test]
 async fn remove_refuses_a_folder_without_a_server_config() {
     let tmp = tempfile::tempdir().unwrap();
-    let app = tmp.path().join("app");
+    // The app refuses a short or linked spelling (CI's TEMP) as "a link".
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let app = root.join("app");
     std::fs::create_dir_all(&app).unwrap();
-    let precious = tmp.path().join("precious");
+    let precious = root.join("precious");
     std::fs::create_dir(&precious).unwrap();
     std::fs::write(precious.join("photo.psd"), b"x").unwrap();
     // A list edited by hand.
@@ -839,7 +841,9 @@ async fn remove_refuses_a_folder_without_a_server_config() {
 #[tokio::test]
 async fn remove_refuses_the_app_data_folder_and_drive_roots() {
     let tmp = tempfile::tempdir().unwrap();
-    let app = tmp.path().join("app");
+    // The app refuses a short or linked spelling (CI's TEMP) as "a link".
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let app = root.join("app");
     cli_made_folder(&app, 4998);
     std::fs::write(
         app.join("servers.json"),
@@ -858,11 +862,13 @@ async fn remove_refuses_the_app_data_folder_and_drive_roots() {
 #[tokio::test]
 async fn remove_refuses_a_junction_folder() {
     let tmp = tempfile::tempdir().unwrap();
-    let app = tmp.path().join("app");
+    // The app refuses a short or linked spelling (CI's TEMP) as "a link".
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let app = root.join("app");
     std::fs::create_dir_all(&app).unwrap();
-    let real = tmp.path().join("real");
+    let real = root.join("real");
     cli_made_folder(&real, 4997);
-    let link = tmp.path().join("link");
+    let link = root.join("link");
     let made = Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(&link)
@@ -1090,8 +1096,10 @@ async fn folders_that_contain_one_another_are_not_listed_together() {
 #[tokio::test]
 async fn delete_refuses_when_another_listed_server_lives_inside() {
     let tmp = tempfile::tempdir().unwrap();
-    let app = tmp.path().join("app");
-    let a = tmp.path().join("a");
+    // The app refuses a short or linked spelling (CI's TEMP) as "a link".
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let app = root.join("app");
+    let a = root.join("a");
     cli_made_folder(&a, 4990);
     let b = a.join("sub");
     cli_made_folder(&b, 4991);
@@ -1101,8 +1109,8 @@ async fn delete_refuses_when_another_listed_server_lives_inside() {
     assert!(b.join("takewhale-server.toml").is_file());
 
     // Inside a data dir that lives outside the folder.
-    let shared = tmp.path().join("shared");
-    let c = tmp.path().join("c");
+    let shared = root.join("shared");
+    let c = root.join("c");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::create_dir_all(&c).unwrap();
     std::fs::write(
@@ -1123,11 +1131,13 @@ async fn delete_refuses_when_another_listed_server_lives_inside() {
 #[tokio::test]
 async fn delete_refuses_when_another_server_keeps_its_data_in_this_one() {
     let tmp = tempfile::tempdir().unwrap();
-    let app = tmp.path().join("app");
-    let a = tmp.path().join("a");
+    // The app refuses a short or linked spelling (CI's TEMP) as "a link".
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let app = root.join("app");
+    let a = root.join("a");
     cli_made_folder(&a, 4994);
     std::fs::create_dir_all(a.join("repos").join("photos")).unwrap();
-    let b = tmp.path().join("b");
+    let b = root.join("b");
     std::fs::create_dir_all(&b).unwrap();
     std::fs::write(
         b.join("takewhale-server.toml"),
@@ -1138,6 +1148,41 @@ async fn delete_refuses_when_another_server_keeps_its_data_in_this_one() {
     let m = ServerManager::with_bin(app, fake_bin());
     assert_eq!(code(m.remove("aaaa1111", true, "A").await), "unsafe_folder");
     assert!(a.join("repos").join("photos").is_dir());
+}
+
+/// The other server sits inside this one's folder but is listed through a link.
+/// Its data dirs are elsewhere, so only its folder can show the overlap.
+#[tokio::test]
+async fn delete_refuses_when_a_server_listed_through_a_link_lives_inside() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let app = root.join("app");
+    let a = root.join("a");
+    cli_made_folder(&a, 4996);
+    std::fs::create_dir_all(a.join("auth")).unwrap();
+    // Inside A's data, so deleting A would take B with it.
+    let b = a.join("repos").join("b");
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(b.join("photo.psd"), b"precious").unwrap();
+    std::fs::write(
+        b.join("takewhale-server.toml"),
+        format!(
+            "port = 4997\nrepos_dir = '{}'\n",
+            root.join("elsewhere").join("repos").display()
+        ),
+    )
+    .unwrap();
+    let link = root.join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    #[cfg(windows)]
+    junction(&link, &b);
+    write_list(&app, &[("aaaa1111", "A", &a), ("bbbb2222", "B", &link)]);
+    let m = ServerManager::with_bin(app, fake_bin());
+    let removed = m.remove("aaaa1111", true, "A").await;
+    assert!(b.join("photo.psd").is_file(), "B's data was deleted");
+    assert_eq!(code(removed), "unsafe_folder");
+    assert!(a.join("takewhale-server.toml").is_file());
 }
 
 #[tokio::test]
@@ -1236,11 +1281,13 @@ async fn a_drive_root_is_never_deleted() {
 #[tokio::test]
 async fn a_hand_edited_path_with_dot_dot_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
-    let app = tmp.path().join("app");
-    std::fs::create_dir_all(tmp.path().join("x")).unwrap();
-    let srv = tmp.path().join("srv");
+    // The app refuses a short or linked spelling (CI's TEMP) as "a link".
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let app = root.join("app");
+    std::fs::create_dir_all(root.join("x")).unwrap();
+    let srv = root.join("srv");
     cli_made_folder(&srv, 4994);
-    let sneaky = tmp.path().join("x").join("..").join("srv");
+    let sneaky = root.join("x").join("..").join("srv");
     write_list(&app, &[("ssss1111", "Sneaky", &sneaky)]);
     let m = ServerManager::with_bin(app, fake_bin());
     assert_eq!(

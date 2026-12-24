@@ -1100,7 +1100,9 @@ fn read_cfg(folder: &Path) -> Result<Cfg, EngineError> {
     })
 }
 
-/// Canonical when the path exists, else cleaned of `.` and `..` without touching the disk.
+/// Canonical when the path exists. Else cleaned of `.` and `..`, with the
+/// deepest ancestor that exists made canonical, so a link or short name there
+/// does not hide an overlap. The part that does not exist stays as written.
 fn canon(p: &Path) -> PathBuf {
     dunce::canonicalize(p).unwrap_or_else(|_| {
         let mut out = PathBuf::new();
@@ -1113,7 +1115,12 @@ fn canon(p: &Path) -> PathBuf {
                 c => out.push(c),
             }
         }
-        out
+        out.ancestors()
+            .find_map(|a| {
+                let real = dunce::canonicalize(a).ok()?;
+                Some(real.join(out.strip_prefix(a).ok()?))
+            })
+            .unwrap_or(out)
     })
 }
 
@@ -1124,7 +1131,8 @@ fn nested(a: &Path, b: &Path) -> bool {
 
 /// A server's folder plus the data dirs its config names (when readable).
 fn owned_paths(folder: &Path) -> Vec<PathBuf> {
-    let mut v = vec![folder.to_path_buf()];
+    // Canonical, like the data dirs: a hand-edited list may go through a link.
+    let mut v = vec![canon(folder)];
     if let Ok(c) = read_cfg(folder) {
         v.extend(c.data_dirs());
     }
@@ -1645,7 +1653,7 @@ mod set_lan_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod delete_check_tests {
-    use super::{check_delete_folder, home_from};
+    use super::{canon, check_delete_folder, home_from};
 
     /// #157: a relative or empty home must never feed the "too broad" guard.
     #[test]
@@ -1702,6 +1710,30 @@ mod delete_check_tests {
         server_folder(&tmp.path().join("other"));
         let ok = dunce::canonicalize(tmp.path().join("other")).unwrap();
         assert!(check_delete_folder(&ok, &app, Some(&home)).is_ok());
+    }
+
+    /// A data dir that is not made yet must still compare equal to itself
+    /// when one spelling goes through a link.
+    #[test]
+    fn a_missing_folder_below_a_link_is_named_like_the_real_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = tmp.path().join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&real)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let missing = |base: &std::path::Path| canon(&base.join("new").join("repos"));
+        assert_eq!(missing(&link), missing(&real));
     }
 
     #[test]
