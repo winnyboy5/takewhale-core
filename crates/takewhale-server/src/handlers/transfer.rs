@@ -449,28 +449,33 @@ pub async fn complete_chunk_uploads(
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
     Json(req): Json<CompleteUploadRequest>,
-) -> Result<Json<CompleteUploadResponse>, StatusCode> {
+) -> Result<Json<CompleteUploadResponse>, Response> {
     check_permission(
         auth_user.as_deref(),
         "repo:write",
         state.is_auth_enabled(),
         &state.grants,
         &repo,
-    )?;
+    )
+    .map_err(IntoResponse::into_response)?;
 
     if !req.chunk_ids.iter().all(|id| is_valid_hex_id(id)) {
         tracing::warn!(repo = %repo, "Rejecting complete_chunk_uploads: a chunk_id is not a 64-char hex id");
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into_response());
     }
 
     let repo_path = state.repos_dir.join(&repo);
     if !repo_path.exists() {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into_response());
     }
-    let storage = get_or_init_storage(&state, &repo_path).await?;
+    let storage = get_or_init_storage(&state, &repo_path)
+        .await
+        .map_err(IntoResponse::into_response)?;
 
     // Lazy-load pack index from JSONL if not yet warm (mirrors locate_chunks).
-    ensure_pack_index(&state, &repo, &repo_path).await?;
+    ensure_pack_index(&state, &repo, &repo_path)
+        .await
+        .map_err(IntoResponse::into_response)?;
 
     let in_pack_set: std::collections::HashSet<String> = {
         let idx = state.pack_index.read().await;
@@ -487,11 +492,15 @@ pub async fn complete_chunk_uploads(
     // decompress, and compare BLAKE3 to its claimed id via the same
     // `read_and_verify_chunk` helper `verify_chunk_integrity` uses.
     let verify_enabled = state.verify_chunks_on_complete;
-    let compressor = Arc::new(crate::handlers::repo_compressor(&state, &repo_path)?);
+    let compressor = Arc::new(
+        crate::handlers::repo_compressor(&state, &repo_path)
+            .map_err(IntoResponse::into_response)?,
+    );
     let verify_start = std::time::Instant::now();
     let chunk_count = req.chunk_ids.len();
     let verified_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
 
+    let mut stored = req.chunk_ids.clone();
     let missing: Vec<String> = futures::stream::iter(req.chunk_ids)
         .map(|chunk_id_hex| {
             let storage = Arc::clone(&storage);
@@ -543,6 +552,9 @@ pub async fn complete_chunk_uploads(
             "Chunk upload completion verified (existence-only; content verification disabled)"
         );
     }
+    let absent: std::collections::HashSet<&String> = missing.iter().collect();
+    stored.retain(|id| !absent.contains(id));
+    super::chunks::drop_broken_notes(&state, &repo, &repo_path, &storage, &stored).await?;
     Ok(Json(CompleteUploadResponse { missing }))
 }
 

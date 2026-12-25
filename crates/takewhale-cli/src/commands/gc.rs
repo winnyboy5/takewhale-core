@@ -1554,7 +1554,10 @@ impl GarbageCollector {
     ) -> Result<Vec<(String, String, u64)>> {
         let mut orphans: Vec<(String, String, u64)> = Vec::new();
         for (oid, delta_key, meta_key) in self.list_all_blob_deltas().await? {
-            if !reachable.contains(&oid) {
+            // A payload with no `.meta` can never be read, reachable or not.
+            if !reachable.contains(&oid)
+                || matches!(self.storage.exists(&meta_key).await, Ok(false))
+            {
                 let size = self.size_of(&delta_key).await + self.size_of(&meta_key).await;
                 orphans.push((delta_key, meta_key, size));
             }
@@ -1628,14 +1631,17 @@ impl GarbageCollector {
                 deleted += 1;
                 bytes_reclaimed += size;
             } else if self.still_old(delta_key).await {
-                // Delete delta data
+                // `.meta` first: alone it would pass for a stored difference,
+                // while a payload alone is never read and the next gc takes it.
+                if let Err(e) = self.storage.delete(meta_key).await
+                    // Not every delta has one.
+                    && !matches!(self.storage.exists(meta_key).await, Ok(false))
+                {
+                    warn!("Failed to delete delta meta {}: {}", meta_key, e);
+                    continue;
+                }
                 if let Err(e) = self.storage.delete(delta_key).await {
                     warn!("Failed to delete delta {}: {}", delta_key, e);
-                }
-                // Delete delta metadata
-                if let Err(e) = self.storage.delete(meta_key).await {
-                    // Meta file may not exist for all deltas; don't warn
-                    debug!("Delta meta {} not found or delete failed: {}", meta_key, e);
                 }
                 if verbose {
                     println!("Deleted delta: {} ({} bytes)", delta_key, size);

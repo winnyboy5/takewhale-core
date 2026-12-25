@@ -226,6 +226,8 @@ pub async fn upload_chunk(
     }
 
     drop_bad_pack_entry(&state, &repo, &repo_path, &storage, &compressor, &chunk_id).await?;
+    let odb = get_or_init_odb(&state, &repo_path).await?;
+    drop_broken_note(&state, &repo, &storage, &odb, &chunk_id).await?;
 
     tracing::info!(
         chunk = %chunk_id,
@@ -234,6 +236,73 @@ pub async fn upload_chunk(
         "Chunk stored"
     );
     Ok(StatusCode::OK)
+}
+
+/// Call only after a full copy of the chunk is stored: a `.meta` that cannot
+/// rebuild it is still read ahead of that copy, so it goes. Only on a certain
+/// "cannot": a good difference may rest on a cloud pack.
+async fn drop_broken_note(
+    state: &AppState,
+    repo: &str,
+    storage: &Arc<dyn StorageBackend>,
+    odb: &ObjectDatabase,
+    chunk_id: &str,
+) -> Result<(), StatusCode> {
+    let Ok(oid) = Oid::from_hex(chunk_id) else {
+        return Ok(());
+    };
+    let meta_key = format!("chunk-deltas/{}.meta", oid.to_hex());
+    let failed = |e: anyhow::Error| {
+        tracing::error!(chunk = %chunk_id, error = %format!("{e:#}"), "Cannot drop a broken chunk-delta note");
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    if storage.exists(&meta_key).await.map_err(failed)?
+        && matches!(base_readable(state, repo, odb, &oid).await, Ok(false))
+    {
+        storage.delete(&meta_key).await.map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// [`drop_broken_note`] for a batch: only the chunks sent are asked about. A
+/// check that fails is 503: completing the same batch again is harmless.
+pub(crate) async fn drop_broken_notes(
+    state: &AppState,
+    repo: &str,
+    repo_path: &std::path::Path,
+    storage: &Arc<dyn StorageBackend>,
+    chunk_ids: &[String],
+) -> Result<(), Response> {
+    use futures::TryStreamExt as _;
+    // Owned values: a borrowed id makes the handler's future not `Send`.
+    let noted: Vec<Option<String>> = futures::stream::iter(chunk_ids.to_vec())
+        .map(|id| {
+            let storage = Arc::clone(storage);
+            async move {
+                let key = format!("chunk-deltas/{id}.meta");
+                storage.exists(&key).await.map(|there| there.then_some(id))
+            }
+        })
+        .buffer_unordered(32)
+        .try_collect()
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %format!("{e:#}"), "Cannot check for chunk-delta notes");
+            unavailable_retry_later("storage cannot be read")
+        })?;
+    let mut noted = noted.into_iter().flatten().peekable();
+    if noted.peek().is_none() {
+        return Ok(());
+    }
+    let odb = get_or_init_odb(state, repo_path)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    for id in noted {
+        drop_broken_note(state, repo, storage, &odb, &id)
+            .await
+            .map_err(IntoResponse::into_response)?;
+    }
+    Ok(())
 }
 
 /// A pack entry is read before the loose copy, so a bad one would still be
@@ -1146,8 +1215,11 @@ pub async fn check_chunk_deltas_exist(
                     return None;
                 }
                 let meta_key = format!("chunk-deltas/{}.meta", chunk_id_hex);
+                let payload = format!("chunk-deltas/{}", chunk_id_hex);
                 if let Ok(meta_bytes) = storage.get(&meta_key).await
                     && let Some(base_hex) = parse_chunk_delta_meta(&meta_bytes)
+                    // A `.meta` alone is no difference.
+                    && !matches!(storage.exists(&payload).await, Ok(false))
                 {
                     return Some((chunk_id_hex, base_hex));
                 }
@@ -1234,18 +1306,102 @@ async fn packed_chunks(state: &AppState, repo: &str) -> std::collections::HashSe
         .unwrap_or_default()
 }
 
-/// Whether `get_chunk` failed on reading storage rather than on what it read.
-/// Matched on its wording for those cases.
-fn storage_read_failed(e: &anyhow::Error) -> bool {
-    let text = format!("{e:#}");
-    [
-        "Failed to load chunk delta",
-        "present but unreadable",
-        "source could not read it",
-        "not found loose or in packs",
-    ]
-    .iter()
-    .any(|words| text.contains(words))
+/// Whether `base` can be rebuilt from its difference, counting the chunks
+/// under it that cloud packs hold; its own pack entry does not count.
+/// The chain's members are noted, then looked up together, so that no lock is
+/// held over a storage request.
+async fn base_readable(
+    state: &AppState,
+    repo: &str,
+    odb: &ObjectDatabase,
+    base: &Oid,
+) -> anyhow::Result<bool> {
+    let chain = std::sync::Mutex::new(Vec::new());
+    let readable = odb
+        .chunk_readable_with(base, |id| {
+            chain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(*id);
+            false
+        })
+        .await;
+    if matches!(readable, Ok(true)) {
+        return readable;
+    }
+    let idx = state.pack_index.read().await;
+    let chain = chain
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if idx.get(repo).is_some_and(|m| {
+        let under = chain.iter().filter(|id| *id != base);
+        under.into_iter().any(|id| m.contains_key(&id.to_hex()))
+    }) {
+        return Ok(true);
+    }
+    readable
+}
+
+/// Reads the stored bytes under `base`, one object at a time, without looking
+/// into them. `None` when all read; else the answer for the push: 424 when the
+/// pack the index names is certainly gone, 503 when a read failed.
+async fn chain_read_failure(
+    state: &AppState,
+    repo: &str,
+    storage: &Arc<dyn StorageBackend>,
+    base: &Oid,
+) -> Option<StatusCode> {
+    let later = Some(StatusCode::SERVICE_UNAVAILABLE);
+    let read = |ok: bool| if ok { None } else { later };
+    let mut id = *base;
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(id) {
+        let hex = id.to_hex();
+        let packed = state
+            .pack_index
+            .read()
+            .await
+            .get(repo)
+            .and_then(|m| m.get(&hex))
+            .cloned();
+        if let Some(loc) = packed {
+            let pack = format!("packs/{}", loc.pack_oid);
+            let bytes = storage.get_range(&pack, loc.offset, loc.length as u64);
+            if bytes.await.is_ok() {
+                return None;
+            }
+            return match storage.exists(&pack).await {
+                Ok(false) => Some(StatusCode::FAILED_DEPENDENCY),
+                _ => later,
+            };
+        }
+        let payload = format!("chunk-deltas/{hex}");
+        let meta_key = format!("{payload}.meta");
+        match storage.exists(&meta_key).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let full = format!("chunks/{hex}");
+                return match storage.exists(&full).await {
+                    Ok(true) => read(storage.get(&full).await.is_ok()),
+                    // In a local pack.
+                    Ok(false) => None,
+                    Err(_) => later,
+                };
+            }
+            Err(_) => return later,
+        }
+        let Ok(meta) = storage.get(&meta_key).await else {
+            return later;
+        };
+        if storage.get(&payload).await.is_err() {
+            return later;
+        }
+        match parse_chunk_delta_meta(&meta).and_then(|hex| Oid::from_hex(&hex).ok()) {
+            Some(next) => id = next,
+            None => return None,
+        }
+    }
+    None
 }
 
 /// After a failed `get`: 404 only when storage says the object is not there.
@@ -1364,31 +1520,7 @@ pub async fn upload_chunk_delta(
     // A base with a difference and a packed copy is read from the pack.
     let from_odb = !in_pack && odb.chunk_exists(&base_oid).await.unwrap_or(false);
     if from_odb && is_delta {
-        // The chain's members are noted, then looked up together, so that no
-        // lock is held over a storage request.
-        let chain = std::sync::Mutex::new(Vec::new());
-        let mut readable = odb
-            .chunk_readable_with(&base_oid, |id| {
-                chain
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(*id);
-                false
-            })
-            .await;
-        if !matches!(readable, Ok(true)) {
-            let idx = state.pack_index.read().await;
-            let chain = chain
-                .into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if idx
-                .get(&repo)
-                .is_some_and(|m| chain.iter().any(|id| m.contains_key(&id.to_hex())))
-            {
-                readable = Ok(true);
-            }
-        }
-        match readable {
+        match base_readable(&state, &repo, &odb, &base_oid).await {
             Ok(true) => {}
             Ok(false) => {
                 // Sent again in full since: the dead difference is what would
@@ -1521,10 +1653,25 @@ pub async fn upload_chunk_delta(
                     odb.write_chunk_delta_over_base(&chunk_oid, &base_oid, &body, base)
                         .await
                 }
-                // A storage read that failed may pass: retry, not refuse.
-                Err(e) if source.corrupt_entries().is_empty() && storage_read_failed(&e) => {
-                    tracing::warn!(repo = %repo, base = %base_hex, error = %format!("{e:#}"), "Cannot read delta base");
-                    return Ok(unavailable_retry_later("storage cannot be read"));
+                // 424 if the chain certainly cannot be read now. Bytes that
+                // all read and still do not rebuild are damaged, and refused;
+                // a read that fails may pass, and the client retries.
+                Err(e) if source.corrupt_entries().is_empty() => {
+                    let answer = match base_readable(&state, &repo, &odb, &base_oid).await {
+                        Ok(false) => Some(StatusCode::FAILED_DEPENDENCY),
+                        Ok(true) => chain_read_failure(&state, &repo, &storage, &base_oid).await,
+                        Err(_) => Some(StatusCode::SERVICE_UNAVAILABLE),
+                    };
+                    match answer {
+                        None => Err(e),
+                        Some(StatusCode::FAILED_DEPENDENCY) => {
+                            return Err(StatusCode::FAILED_DEPENDENCY);
+                        }
+                        Some(_) => {
+                            tracing::warn!(repo = %repo, base = %base_hex, error = %format!("{e:#}"), "Cannot read delta base");
+                            return Ok(unavailable_retry_later("storage cannot be read"));
+                        }
+                    }
                 }
                 Err(e) => Err(e),
             }

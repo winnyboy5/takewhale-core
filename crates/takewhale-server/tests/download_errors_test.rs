@@ -119,6 +119,10 @@ async fn a_chunk_stored_in_full_is_not_offered_as_a_difference() {
             .put(&format!("chunk-deltas/{id}.meta"), meta.as_bytes())
             .await
             .unwrap();
+        storage
+            .put(&format!("chunk-deltas/{id}"), b"payload")
+            .await
+            .unwrap();
     }
     storage
         .put(&format!("chunks/{full}"), b"the whole chunk")

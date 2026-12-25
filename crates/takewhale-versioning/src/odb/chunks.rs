@@ -4132,6 +4132,14 @@ impl ObjectDatabase {
                 let guard = self.pack_membership.read().await;
                 return Ok(guard.as_ref().is_some_and(|set| set.contains(&current)));
             }
+            // A delete stopped half way can leave the `.meta` alone.
+            if !self
+                .storage
+                .exists(&format!("chunk-deltas/{}", current.to_hex()))
+                .await?
+            {
+                return Ok(false);
+            }
             let meta = self.storage.get(&meta_key).await?;
             let base = std::str::from_utf8(&meta)
                 .ok()
@@ -6181,6 +6189,10 @@ mod chunk_readable_tests {
     async fn a_held_base_ends_the_chain() {
         let storage = Arc::new(MockBackend::new());
         let (id, base) = (Oid::hash(b"child"), Oid::hash(b"base elsewhere"));
+        storage
+            .put(&format!("chunk-deltas/{}", id.to_hex()), b"payload")
+            .await
+            .unwrap();
         storage
             .put(
                 &format!("chunk-deltas/{}.meta", id.to_hex()),

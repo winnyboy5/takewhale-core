@@ -431,8 +431,9 @@ impl ObjectDatabase {
             Err(e) => Err(e),
         };
         if let Err(e) = verified {
-            let _ = self.storage.delete(&meta_key).await;
-            let _ = self.storage.delete(&delta_key).await;
+            if self.storage.delete(&meta_key).await.is_ok() {
+                let _ = self.storage.delete(&delta_key).await;
+            }
             return Err(e.context(format!("ZP read-back of {oid} failed; kept as it was")));
         }
         self.storage

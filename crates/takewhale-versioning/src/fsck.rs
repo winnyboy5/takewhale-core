@@ -2305,8 +2305,10 @@ impl FsckRepair {
 
         let meta_key = format!("chunk-deltas/{}.meta", chunk_id.to_hex());
         let delta_key = format!("chunk-deltas/{}", chunk_id.to_hex());
-        let _ = self.storage.delete(&meta_key).await;
-        let _ = self.storage.delete(&delta_key).await;
+        // `.meta` first, and the payload only once it is gone.
+        if self.storage.delete(&meta_key).await.is_ok() {
+            let _ = self.storage.delete(&delta_key).await;
+        }
 
         info!(
             "Flattened over-deep chunk-delta chain at {} ({} bytes re-stored in full)",

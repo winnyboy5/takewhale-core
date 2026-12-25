@@ -2734,8 +2734,22 @@ pub async fn complete_pack_route(
         .iter()
         .find(|e| e.length > crate::handlers::MAX_PACK_ENTRY_BYTES)
         .map(|e| (e.chunk_oid.clone(), e.length));
+    let (repo, app) = (path.0.clone(), Arc::clone(&state.0));
+    let packed: Vec<String> = req.manifest.iter().map(|e| e.chunk_oid.clone()).collect();
     match complete_pack(path, state, auth_user, req).await {
-        Ok(status) => status.into_response(),
+        // Here and not inside: only the route can say "try again".
+        Ok(status) => {
+            let repo_path = app.repos_dir.join(&repo);
+            let storage = match get_or_init_storage(&app, &repo_path).await {
+                Ok(storage) => storage,
+                Err(status) => return status.into_response(),
+            };
+            match super::chunks::drop_broken_notes(&app, &repo, &repo_path, &storage, &packed).await
+            {
+                Ok(()) => status.into_response(),
+                Err(response) => response,
+            }
+        }
         Err(StatusCode::PAYLOAD_TOO_LARGE) => {
             let (oid, len) = over.unwrap_or_default();
             (
