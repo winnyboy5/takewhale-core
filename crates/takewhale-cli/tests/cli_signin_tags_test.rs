@@ -240,6 +240,8 @@ async fn prune_keeps_the_tracking_ref_of_a_refused_name() {
     let tracking = repo.path().join(".takewhale/refs/remotes/origin");
     fs::create_dir_all(&tracking).unwrap();
     let main = repo.path().join(".takewhale/refs/heads/main");
+    // Already fetched: this server lists branches but has no objects to send.
+    fs::copy(&main, tracking.join("main")).unwrap();
     fs::copy(&main, tracking.join("old.")).unwrap();
     fs::copy(&main, tracking.join("gone")).unwrap();
 
