@@ -59,7 +59,7 @@ describe('default server', () => {
     api.serverLocalAdopt.mockResolvedValue(status())
     await s.adopt('/f', 'Studio', true)
     expect(s.defaultServer).toBe('local:a1')
-    expect(JSON.parse(localStorage.getItem('mg.defaultServer')!)).toBe('local:a1')
+    expect(JSON.parse(localStorage.getItem('tw.defaultServer')!)).toBe('local:a1')
     expect(s.addServer('https://b.example', false)).toBe(true)
     expect(s.defaultServer).toBe('local:a1')
     s.setDefault('https://b.example')
@@ -83,9 +83,9 @@ describe('default server', () => {
     await s.select('local:a1')
     await s.remove(false, '')
     expect(s.defaultServer).toBeNull()
-    expect(localStorage.getItem('mg.defaultServer')).toBe('null')
+    expect(localStorage.getItem('tw.defaultServer')).toBe('null')
     expect(s.removedServers).toEqual([{ name: 'Studio', origin: URL_ }])
-    expect(JSON.parse(localStorage.getItem('mg.removedServers')!)).toEqual([{ name: 'Studio', origin: URL_ }])
+    expect(JSON.parse(localStorage.getItem('tw.removedServers')!)).toEqual([{ name: 'Studio', origin: URL_ }])
   })
 
   it('forgetting an address default clears it', () => {
@@ -188,7 +188,7 @@ describe('before Send / Get latest', () => {
     up(status())
     expect(await p).toEqual({ ok: true })
     expect(s.gating).toBe(false)
-    expect(localStorage.getItem('mg.autoStartLocal')).toBeNull()
+    expect(localStorage.getItem('tw.autoStartLocal')).toBeNull()
   })
 
   it('Cancel runs nothing; the checkbox is kept only with Start', async () => {
@@ -204,7 +204,7 @@ describe('before Send / Get latest', () => {
   })
 
   it('"Start local servers without asking" starts silently', async () => {
-    localStorage.setItem('mg.autoStartLocal', 'true')
+    localStorage.setItem('tw.autoStartLocal', 'true')
     setActivePinia(createPinia())
     api.serverLocalList.mockResolvedValue([status({ state: 'stopped', url: null })])
     api.serverLocalStart.mockResolvedValue(status())
@@ -216,7 +216,7 @@ describe('before Send / Get latest', () => {
   })
 
   it('a start that fails on a busy port stops the sync with the port problem', async () => {
-    localStorage.setItem('mg.autoStartLocal', 'true')
+    localStorage.setItem('tw.autoStartLocal', 'true')
     setActivePinia(createPinia())
     api.serverLocalList.mockResolvedValue([status({ state: 'stopped', url: null })])
     api.serverLocalStart.mockRejectedValue({ code: 'port_in_use', message: 'raw' })
@@ -256,8 +256,8 @@ describe('port change', () => {
     await s.init()
     const r = await s.changePort('a1', 4200)
     expect(api.serverLocalSetPort).toHaveBeenCalledWith('a1', 4200)
-    expect(r).toEqual({ ok: true, repos: ['/repos/hero'], from: URL_, to: 'http://127.0.0.1:4200' })
-    expect(await s.retarget(['/repos/hero'], r.ok ? r.from : '', r.ok ? r.to : '')).toBe(1)
+    expect(r).toEqual({ ok: true, repos: ['/repos/hero'], unread: [], from: URL_, to: 'http://127.0.0.1:4200' })
+    expect(await s.retarget(['/repos/hero'], r.ok ? r.from : '', r.ok ? r.to : '')).toEqual({ changed: 1, failed: [] })
     expect(api.remoteSetUrl).toHaveBeenCalledTimes(1)
     expect(api.remoteSetUrl).toHaveBeenCalledWith('/repos/hero', 'origin', 'http://127.0.0.1:4200/team/hero', false)
   })
@@ -300,6 +300,81 @@ describe('review fixes', () => {
     expect(api.remoteSetUrl).toHaveBeenCalledWith('/r', 'origin', 'http://127.0.0.1:4200/t/h', true)
   })
 
+  it('retarget: one failed address does not skip the rest, and the repository is named', async () => {
+    api.remoteList.mockImplementation(async (p: string) => {
+      if (p === '/gone') throw { code: 'error', message: 'no such folder' }
+      return { remotes: [{ name: 'origin', url: 'http://localhost:4100/a' }, { name: 'b', url: 'http://localhost:4100/b' }] }
+    })
+    api.remoteSetUrl.mockRejectedValueOnce({ code: 'error', message: 'locked' })
+    const s = useServerStore()
+    expect(await s.retarget(['/r', '/gone', '/s'], URL_, 'http://127.0.0.1:4200')).toEqual({ changed: 3, failed: ['/r', '/gone'] })
+    expect(api.remoteSetUrl).toHaveBeenCalledTimes(4)
+  })
+
+  it('the Update button runs one retarget on a double click, and warns about the repositories that failed', async () => {
+    const { mount, flushPromises } = await import('@vue/test-utils')
+    const ChangePortDialog = (await import('@/shell/ChangePortDialog.vue')).default
+    const toast = (await import('@/components/useToast')).useToast()
+    const s = useServerStore()
+    vi.spyOn(s, 'changePort').mockResolvedValue({ ok: true, repos: ['/repos/hero'], unread: [], from: URL_,to: 'http://127.0.0.1:4200' })
+    let done!: (r: { changed: number; failed: string[] }) => void
+    const retarget = vi.spyOn(s, 'retarget').mockReturnValue(new Promise((r) => (done = r)) as never)
+    const w = mount(ChangePortDialog, { attachTo: document.body })
+    s.askPort('a1')
+    await flushPromises()
+    const input = document.querySelector('input')!
+    input.value = '4200'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    const update = [...document.querySelectorAll('button')].find((b) => /Update 1/.test(b.textContent!))!
+    update.click()
+    update.click()
+    await flushPromises()
+    expect(retarget).toHaveBeenCalledTimes(1)
+    done({ changed: 0, failed: ['/repos/hero'] })
+    await flushPromises()
+    expect(toast.items.value.at(-1)).toMatchObject({ kind: 'warning', title: 'Updated 0 addresses', description: 'Could not change: hero. Change the address on its Sync page.' })
+    w.unmount()
+  })
+
+  it('a repository whose remotes cannot be read is named after a port change', async () => {
+    const { mount, flushPromises } = await import('@vue/test-utils')
+    const ChangePortDialog = (await import('@/shell/ChangePortDialog.vue')).default
+    const toast = (await import('@/components/useToast')).useToast()
+    const repo = (await import('@/stores/repo')).useRepoStore()
+    repo.path = '/repos/gone'
+    api.serverLocalList.mockResolvedValue([status({ state: 'stopped', url: null })])
+    api.serverLocalSetPort.mockResolvedValue(status({ state: 'stopped', url: null, port: 4200 }))
+    api.remoteList.mockRejectedValue({ code: 'error', message: 'no such folder' })
+    const s = useServerStore()
+    await s.init()
+    const w = mount(ChangePortDialog, { attachTo: document.body })
+    s.askPort('a1')
+    await flushPromises()
+    const input = document.querySelector('input')!
+    input.value = '4200'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(toast.items.value.at(-1)).toMatchObject({ kind: 'warning', title: 'Some repositories could not be checked', description: 'Could not read: gone. If one uses the old address, change it on its Sync page.' })
+    w.unmount()
+  })
+
+  it('an edit of the remotes marks them read and drops an earlier read error', async () => {
+    const { useRepoStore } = await import('@/stores/repo')
+    const { useSyncStore } = await import('@/stores/sync')
+    useRepoStore().path = '/r'
+    api.remoteList.mockResolvedValue({ remotes: [{ name: 'origin', url: 'https://up.example/h', push_url: null }] })
+    const sy = useSyncStore()
+    sy.error = { code: 'error', message: 'boom' } as never
+    expect(await sy.setRemoteUrl('origin', 'https://up.example/h2', false)).toBe(true)
+    expect(sy.loaded).toBe(true)
+    expect(sy.error).toBeNull()
+  })
+
   it('preflight loads the server list first when it has not loaded', async () => {
     api.serverLocalList.mockResolvedValue([status({ state: 'stopped', url: null })])
     const s = useServerStore()
@@ -330,7 +405,7 @@ describe('review fixes', () => {
   it('a busy port names the port, from the message or the failing server', async () => {
     const { toApiError } = await import('@/api')
     expect(toApiError({ code: 'port_in_use', message: 'port 4100 is used by another program' }).message).toBe('Port 4100 is used by another program. Use Change port to pick another one.')
-    localStorage.setItem('mg.autoStartLocal', 'true')
+    localStorage.setItem('tw.autoStartLocal', 'true')
     setActivePinia(createPinia())
     api.serverLocalList.mockResolvedValue([status({ state: 'stopped', url: null, port: 4377 })])
     api.serverLocalStart.mockRejectedValue({ code: 'port_in_use', message: 'raw' })

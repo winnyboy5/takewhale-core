@@ -152,7 +152,7 @@ test('F-08 Preview of every media type', async () => {
   rec.check(sel.length > 0, 'arrow keys move the selection and the preview follows')
   rec.check((await visibleErrors(page)).filter((e) => /fail|error|could not/i.test(e)).length === 0, 'no error panels during the tour', JSON.stringify(await visibleErrors(page)).slice(0, 300))
 
-  await rec.cli(repo, ['reset', '--hard', 'HEAD'], { quietFrame: true })
+  await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'], { quietFrame: true })
   await intCheck(rec, repo, want)
   await rec.finish()
   await closeTerm()

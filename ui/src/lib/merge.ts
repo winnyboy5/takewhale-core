@@ -1,3 +1,4 @@
+import { toApiError } from '@/api'
 import type { MergeConflictReport, MergeReport } from '@/api'
 
 export type Side = 'ours' | 'theirs'
@@ -60,4 +61,10 @@ export function mergeSummary(r: MergeReport): string {
     return `Stopped: ${n} ${n === 1 ? 'file needs' : 'files need'} a decision`
   }
   return SUMMARY[r.status] ?? r.status
+}
+
+/** After a restart the clash kind is not known, so a deleted side is offered too: say what its error means. */
+export const sideError = (path: string, name: string) => (e: unknown): never => {
+  if (!/not found in revision/.test(toApiError(e).message)) throw e
+  throw { code: 'error', message: `${name} has no file ${path}. The other choice works.` }
 }

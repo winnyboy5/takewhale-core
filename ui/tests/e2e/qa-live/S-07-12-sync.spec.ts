@@ -15,7 +15,7 @@ interface Commit { oid: string; parents: string[]; summary: string }
 const banner = (n: number) => `creative-pairs/ai/banner_v${n}.ai`
 const P1 = 'freepik__talk__71826.jpeg'
 const P2 = 'freepik__talk__72772.jpeg'
-const NOKEY = { MEDIAGIT_NO_KEYRING: '1' }
+const NOKEY = { TAKEWHALE_NO_KEYRING: '1' }
 let srv: LocalServer | null = null
 async function server(...repos: string[]): Promise<LocalServer> {
   if (!srv) srv = await startServer(join(WORK, 'S-07-srv'))
@@ -30,7 +30,7 @@ function kit(rec: Recorder, repo: string) {
   const save = async (message: string) => { await cli('add', '--all'); const r = await cli('commit', '-m', message); if (r.code !== 0) rec.note(`setup commit failed: ${message}: ${flat(r.stdout + r.stderr).slice(-200)}`); return (await log())[0]!.oid }
   const read = (f: string) => (existsSync(join(repo, f)) ? readFileSync(join(repo, f), 'utf8') : '(missing)')
   const hash = (f: string) => sha256(join(repo, f))
-  const state = () => ['MERGE_HEAD', 'MERGE_MSG', 'rebase-apply'].filter((n) => existsSync(join(repo, '.mediagit', n)))
+  const state = () => ['MERGE_HEAD', 'MERGE_MSG', 'rebase-apply'].filter((n) => existsSync(join(repo, '.takewhale', n)))
   const init = async () => { rmSync(repo, { recursive: true, force: true }); mkdirSync(repo, { recursive: true }); await cli('init') }
   return { repo, cli, loud, put, log, save, read, hash, state, init }
 }
@@ -60,7 +60,7 @@ async function options(page: Page, verb: 'Fetch' | 'Get latest' | 'Send') {
   await page.waitForTimeout(400)
   return more
 }
-const keychain = () => { try { return execFileSync('cmdkey', ['/list'], { encoding: 'utf8' }).split(/\r?\n/).filter((l) => /target/i.test(l) && /mediagit/i.test(l)).map((l) => l.trim()) } catch { return ['(cmdkey failed)'] } }
+const keychain = () => { try { return execFileSync('cmdkey', ['/list'], { encoding: 'utf8' }).split(/\r?\n/).filter((l) => /target/i.test(l) && /takewhale/i.test(l)).map((l) => l.trim()) } catch { return ['(cmdkey failed)'] } }
 
 test('S-07 Remotes: add with a token, rename, change address, remove', async () => {
   const rec = await Recorder.start('S-07', 'remotes', { gui: true })
@@ -70,14 +70,14 @@ test('S-07 Remotes: add with a token, rename, change address, remove', async () 
   await k.init(); k.put('art/banner.ai', { from: banner(1) }); await k.save('first')
   const TOKEN = 'qa-live-fake-token-0123456789abcdef'
   const before = keychain()
-  rec.note(`keychain entries for mediagit before: ${JSON.stringify(before)}`)
+  rec.note(`keychain entries for takewhale before: ${JSON.stringify(before)}`)
   const dlg = page.getByRole('dialog')
   await rec.step('Open Branches > Sync (no remote yet)', () => open(page, k.repo, 'branches/sync'))
   rec.check(/No remote yet/.test(await page.locator('#app').innerText()), 'the empty state says "No remote yet"')
   rec.note(`header buttons with no remote: Get latest disabled=${await header(page, 'Get latest').isDisabled().catch(() => 'absent')}, Send disabled=${await header(page, 'Send').isDisabled().catch(() => 'absent')}`)
   await rec.step('Add remote: bad name and bad address', async () => {
     await page.getByRole('button', { name: 'Add remote' }).first().click(); await page.waitForTimeout(500)
-    for (const [n, u] of [['has space', s.url('show')], ['origin', 'not a url'], ['origin', 'ftp://x/y'], ['origin', 'http://'], ['-x', s.url('show')]] as const) { await dlg.getByLabel('Name', { exact: true }).fill(n); await (await addressField(page, dlg)).fill(u); await page.waitForTimeout(350); rec.note(`name "${n}" address "${u.slice(0, 30)}": ${flat(await dlg.innerText()).replace(/More options.*/, '').slice(60, 300)} | add disabled=${await dlg.getByRole('button', { name: 'Add remote' }).isDisabled()}`) }
+    for (const [n, u] of [['has space', s.url('show')], ['origin', 'not a url'], ['origin', 'ftp://x/y'], ['origin', 'http://'], ['-x', s.url('show')]] as const) { await dlg.getByLabel('Name', { exact: true }).fill(n); await (await addressField(page, dlg)).fill(u); await page.waitForTimeout(700); rec.note(`name "${n}" address "${u.slice(0, 30)}": ${flat(await dlg.innerText()).replace(/More options.*/, '').slice(60, 300)} | add disabled=${await dlg.getByRole('button', { name: 'Add remote' }).isDisabled()}`) }
   })
   await rec.step('Add origin with an access token', async () => {
     await dlg.getByLabel('Name', { exact: true }).fill('origin'); await (await addressField(page, dlg)).fill(s.url('show'))
@@ -91,11 +91,11 @@ test('S-07 Remotes: add with a token, rename, change address, remove', async () 
   })
   const rl = await k.loud('remote', 'list', '--verbose')
   rec.check(rl.stdout.includes('origin') && rl.stdout.includes(s.url('show')), 'origin is in `remote list` with its address', flat(rl.stdout).slice(0, 200))
-  const cfg = readFileSync(join(k.repo, '.mediagit', 'config.toml'), 'utf8')
+  const cfg = readFileSync(join(k.repo, '.takewhale', 'config.toml'), 'utf8')
   rec.note(`config.toml remote section: ${flat(cfg.slice(cfg.indexOf('[remotes'))).slice(0, 300).replace(TOKEN, '<TOKEN IN CLEAR TEXT>')}`)
-  rec.check(!cfg.includes(TOKEN), 'the token is NOT in .mediagit\\config.toml')
-  const inRepo = walk(join(k.repo, '.mediagit'), () => false).filter((f) => statSync(f).size < 5e6 && readFileSync(f).includes(TOKEN))
-  rec.check(inRepo.length === 0, 'the token is in no file under .mediagit', inRepo.join(', '))
+  rec.check(!cfg.includes(TOKEN), 'the token is NOT in .takewhale\\config.toml')
+  const inRepo = walk(join(k.repo, '.takewhale'), () => false).filter((f) => statSync(f).size < 5e6 && readFileSync(f).includes(TOKEN))
+  rec.check(inRepo.length === 0, 'the token is in no file under .takewhale', inRepo.join(', '))
   const after = keychain()
   const added = after.filter((e) => !before.includes(e))
   rec.note(`keychain entries added: ${JSON.stringify(added)}`)
@@ -104,7 +104,7 @@ test('S-07 Remotes: add with a token, rename, change address, remove', async () 
   rec.check(!(await page.locator('#app').innerText()).includes(TOKEN), 'the token is not shown anywhere on the page')
   await rec.step('Fetch with the stored (fake) token against a no-sign-in server', async () => { await page.getByRole('button', { name: 'Fetch' }).first().click(); await page.waitForTimeout(1500); await idle(page); await page.waitForTimeout(1000) })
   rec.note(`fetch result: ${await alerts(page)}`)
-  await rec.step('Add origin again (duplicate name)', async () => { await page.getByRole('button', { name: 'Add remote' }).first().click(); await page.waitForTimeout(500); await dlg.getByLabel('Name', { exact: true }).fill('origin'); await (await addressField(page, dlg)).fill(s.url('other')); await page.waitForTimeout(400) })
+  await rec.step('Add origin again (duplicate name)', async () => { await page.getByRole('button', { name: 'Add remote' }).first().click(); await page.waitForTimeout(500); await dlg.getByLabel('Name', { exact: true }).fill('origin'); await (await addressField(page, dlg)).fill(s.url('other')); await page.waitForTimeout(700) })
   const dup = flat(await dlg.innerText())
   rec.check(/exists|taken|already/i.test(dup) && (await dlg.getByRole('button', { name: 'Add remote' }).isDisabled()), 'a duplicate remote name is refused in the form', dup.slice(0, 250))
   await dlg.getByRole('button', { name: 'Cancel' }).click(); await page.waitForTimeout(400)
@@ -185,12 +185,12 @@ test('S-09 Diverged history: refused, overwrite safely, lease protects, overwrit
   rec.note(`after overwrite safely: ${await alerts(page)}`)
   rec.check((await remoteTip())?.oid === a1, 'with the lease the remote tip is now Ana\'s version')
   // The remote moves again without Ana knowing: Ben fetches, resets to a1 and adds b2.
-  const rs = await b.loud('reset', '--hard', 'origin/main')
+  const rs = await b.loud('reset', '--hard', '--yes', 'origin/main')
   rec.note(`Ben: fetch, then \`reset --hard origin/main\`: exit ${rs.code} ${flat(rs.stdout + rs.stderr).slice(0, 160)}`)
   rmSync(b.repo, { recursive: true, force: true }); await rec.cli(WORK, ['clone', (await server()).url('lease'), b.repo], { quietFrame: true, env: NOKEY })
   b.put('notes.txt', 'ben again\n'); const b2 = await b.save('b2: ben again'); const pb = await b.loud('push', 'origin', 'main')
   rec.check(pb.code === 0 && (await remoteTip())?.oid === b2, 'setup: Ben (fresh clone) pushed b2', flat(pb.stdout + pb.stderr).slice(-200))
-  await a.cli('reset', '--hard', 'HEAD~1'); a.put('art/banner.ai', { from: banner(3) }); const a2 = await a.save('a2: ana rewrites her version')
+  await a.cli('reset', '--hard', '--yes', 'HEAD~1'); a.put('art/banner.ai', { from: banner(3) }); const a2 = await a.save('a2: ana rewrites her version')
   await rec.step('Ana rewrote her version and sends with "Overwrite safely"; she has NOT fetched Ben\'s b2', async () => { await refocus(page); await page.waitForTimeout(1500); await act(page, 'Send', 'Overwrite') })
   const lease = await alerts(page)
   rec.note(`lease with a moved remote: ${lease}`)
@@ -279,19 +279,21 @@ test('S-11 Locks', async () => {
   const page = rec.page!
   const { a, b } = await pair(rec, 'S-11', 'locks')
   a.put('art/photo.jpeg', { from: P1 }); await a.save('photo'); await a.cli('push', 'origin', 'main'); await b.cli('pull', 'origin', 'main')
-  const dlg = page.getByRole('dialog')
   const table = () => page.locator('tr[data-lock]').allInnerTexts().then((t) => t.map((r) => flat(r).replace(/\t+/g, ' | ')))
   const cliLocks = async () => { const r = await a.cli('lock', 'list', '--machine'); return flat(r.stdout + r.stderr).slice(0, 500) }
   await rec.step('Open Team > Locks', () => open(page, a.repo, 'team/locks'))
   rec.check(/Nothing is locked/.test(await page.locator('#app').innerText()), 'empty state: "Nothing is locked"', await alerts(page))
-  await rec.step('Lock a file: art/banner.ai', async () => { await page.getByRole('button', { name: 'Lock a file' }).first().click(); await page.waitForTimeout(500); rec.note(`lock dialog: ${await dialogText(page)}`); await dlg.getByLabel('File path').fill('art/banner.ai'); await page.waitForTimeout(300); await dlg.getByRole('button', { name: 'Lock file' }).click(); await page.waitForTimeout(2500) })
+  // #206: no typed-path form and no free-text "Lock as": the file is locked from its Details panel, as the saved author on a no-sign-in server
+  await a.cli('config', 'set', 'author.name', 'ana')
+  await rec.step('Lock art/banner.ai from Files > Details', async () => {
+    await go(page, 'files/all'); await page.waitForTimeout(1500)
+    await page.getByRole('searchbox', { name: 'Find a file' }).fill('banner.ai'); await page.waitForTimeout(600)
+    await page.getByRole('tree', { name: 'All files' }).getByRole('treeitem', { name: /banner\.ai/ }).first().click(); await page.waitForTimeout(800)
+    await page.getByTestId('inspector').getByTestId('lock-state').getByRole('button', { name: 'Lock this file' }).click(); await page.waitForTimeout(2500)
+    await go(page, 'team/locks'); await page.waitForTimeout(2000)
+  })
   let rows = await table()
   rec.note(`rows: ${JSON.stringify(rows)} | alerts ${await alerts(page)} | cli: ${await cliLocks()}`)
-  if (!rows.length) {
-    await rec.step('The server has no sign-in: set "Lock as" to ana', async () => { if (!(await dlg.isVisible().catch(() => false))) { await page.getByRole('button', { name: 'Lock a file' }).first().click(); await page.waitForTimeout(500); await dlg.getByLabel('File path').fill('art/banner.ai') } const more = page.getByTestId('lock-more'); await more.locator('summary, button').first().click(); await page.waitForTimeout(300); await more.getByLabel('Lock as').fill('ana'); await dlg.getByRole('button', { name: 'Lock file' }).click(); await page.waitForTimeout(2500) })
-    rows = await table()
-    rec.note(`rows after "Lock as": ${JSON.stringify(rows)} | alerts ${await alerts(page)}`)
-  }
   rec.check(rows.length === 1 && rows[0]!.includes('art/banner.ai'), 'the lock is listed', JSON.stringify(rows))
   rec.check(/You/.test(rows[0] ?? ''), 'my own lock carries the "You" chip', rows[0])
   const other = await b.loud('lock', 'create', 'art/photo.jpeg', '--owner', 'ben')
@@ -324,13 +326,7 @@ test('S-11 Locks', async () => {
   rec.check(!rows.some((r) => r.includes('photo.jpeg')), 'Ben\'s lock is gone after a confirmed force unlock (no-sign-in server: anyone may)')
   await rec.step('Unlock my own lock', async () => { await page.locator('tr[data-lock="art/banner.ai"]').getByRole('button', { name: 'Unlock' }).click(); await page.waitForTimeout(2500) })
   rec.check((await table()).length === 0, 'my lock is released')
-  await rec.step('Lock a path that does not exist, and a path outside the project', async () => {
-    for (const p of ['art/no-such-file.psd', '../outside.txt', 'C:\\Windows\\win.ini', '']) { await page.getByRole('button', { name: 'Lock a file' }).first().click().catch(() => {}); await page.waitForTimeout(400); await dlg.getByLabel('File path').fill(p); await page.waitForTimeout(350); const btn = dlg.getByRole('button', { name: 'Lock file' }); const off = await btn.isDisabled(); if (!off) { await btn.click(); await page.waitForTimeout(2000) } rec.note(`lock "${p}": submit ${off ? 'off' : 'pressed'} | ${(await dialogText(page)).slice(0, 200)} | ${await alerts(page)} | rows ${JSON.stringify(await table())}`); await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'Dismiss' }).click().catch(() => {}); await page.waitForTimeout(300) }
-  })
-  const bad = await table()
-  rec.check(!bad.some((r) => /outside|win\.ini/.test(r)), 'a path outside the project cannot be locked', JSON.stringify(bad))
-  rec.note(`a missing path ${bad.some((r) => r.includes('no-such-file')) ? 'CAN be locked (reserving a name before the file exists)' : 'cannot be locked'}`)
-  for (const r of bad) { const p = r.split(' | ')[0]!.trim(); await a.cli('lock', 'unlock', p, '--force') }
+  rec.check(!(await page.getByRole('button', { name: 'Lock a file' }).count()), 'Locks has no typed-path lock form (#206)')
   const p2 = await a.loud('push', 'origin', 'main')
   rec.check(p2.code === 0, 'with the lock gone the push goes through', flat(p2.stdout + p2.stderr).slice(-200))
   await intCheck(rec, a.repo)
@@ -383,7 +379,7 @@ test('S-12 Remote files: browse, preview, download a small and a large file', as
   rec.note(`CLI download twin: exit ${dl.code} ${flat(dl.stdout + dl.stderr).slice(0, 300)} | files now ${walk(out, () => false).concat(walk(k.repo).filter((f) => /photo\.jpeg$/.test(f))).map((f) => f.split(/[\\/]/).slice(-2).join('/')).join(', ')}`)
 
   const big = ensureBig((s) => rec.note(s))
-  const bigFiles = existsSync(join(big, '.mediagit')) ? walk(big).map((f) => ({ f, n: statSync(f).size })).filter((x) => x.n > 1e9).sort((x, y) => x.n - y.n) : []
+  const bigFiles = existsSync(join(big, '.takewhale')) ? walk(big).map((f) => ({ f, n: statSync(f).size })).filter((x) => x.n > 1e9).sort((x, y) => x.n - y.n) : []
   if (!bigFiles.length) rec.note('no repository with files over 1 GB under work/big: the large download is NOT tested')
   else {
     const pick = bigFiles[0]!

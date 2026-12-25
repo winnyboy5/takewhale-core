@@ -21,7 +21,7 @@ test('V-01 CLI regressions for the fixed bugs', async () => {
   const sh = (cwd: string, args: string[]) => rec.cli(cwd, args, { quietFrame: true })
 
   // IMP-002: server and desktop answer --version
-  for (const [name, exe] of [['mediagit-server', SERVER], ['mediagit-desktop', DESKTOP]] as const) {
+  for (const [name, exe] of [['takewhale-server', SERVER], ['takewhale-desktop', DESKTOP]] as const) {
     let v = ''
     try { v = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, ...CLI_ENV } }) } catch (e) { v = String(e).slice(0, 200) }
     rec.check(/\d+\.\d+\.\d+/.test(v), `IMP-002: ${name} --version prints a version`, v.trim())
@@ -32,7 +32,7 @@ test('V-01 CLI regressions for the fixed bugs', async () => {
   mkdirSync(plain)
   for (const args of [['fsck'], ['verify'], ['tag', 'list'], ['gc']]) {
     const r = await sh(plain, args)
-    rec.check(r.code !== 0 && !existsSync(join(plain, '.mediagit')), `BUG-003: \`${args.join(' ')}\` in a plain folder fails and creates no .mediagit`, `exit ${r.code} ${out(r).slice(-160)}`)
+    rec.check(r.code !== 0 && !existsSync(join(plain, '.takewhale')), `BUG-003: \`${args.join(' ')}\` in a plain folder fails and creates no .takewhale`, `exit ${r.code} ${out(r).slice(-160)}`)
   }
 
   // A repository with three versions for the history checks
@@ -86,7 +86,7 @@ test('V-01 CLI regressions for the fixed bugs', async () => {
   await sh(repo, ['add', 'staged.txt'])
   const sc = await sh(repo, ['merge', 'side'])
   rec.check(sc.code !== 0 && /staged_changes|staged|unsaved|save|commit/i.test(out(sc)), 'FIX-RULING: a merge refuses to start with a staged change (staged_changes), like git', `exit ${sc.code} ${out(sc).slice(-200)}`)
-  await sh(repo, ['reset', '--hard', 'HEAD'])
+  await sh(repo, ['reset', '--hard', '--yes', 'HEAD'])
 
   // BUG-006 and BUG-035 need a remote
   const srv = await startServer(join(root, 'srv'), ['show'])
@@ -103,7 +103,7 @@ test('V-01 CLI regressions for the fixed bugs', async () => {
     // BUG-035: reset --hard origin/main resolves like log and merge
     writeFileSync(join(cl, 'a.txt'), 'local edit\n')
     await sh(cl, ['add', '--all']); await sh(cl, ['commit', '-m', 'local only'])
-    const rs = await sh(cl, ['reset', '--hard', 'origin/main'])
+    const rs = await sh(cl, ['reset', '--hard', '--yes', 'origin/main'])
     const tipLines = lines((await sh(cl, ['log', '--oneline'])).stdout)
     rec.check(rs.code === 0 && !/Unknown revision/i.test(out(rs)) && !tipLines.some((l) => /local only/.test(l)), 'BUG-035: `reset --hard origin/main` works and drops the local-only version', `exit ${rs.code} ${out(rs).slice(-160)} | ${tipLines[0] ?? ''}`)
   } finally {

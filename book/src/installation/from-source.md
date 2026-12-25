@@ -1,226 +1,104 @@
-# Building from Source
+# Build from Source
 
-Build MediaGit from source when:
+This page shows how to build `takewhale` and `takewhale-server` from the source code. Do this when there is no ready-made build for your system, or when you want to work on Takewhale itself.
 
-- A pre-built binary is not available for your platform (e.g., Windows ARM64)
-- You want to build with custom feature flags
-- You are contributing to MediaGit development
-- You need to cross-compile for a different target
+## What you need
 
-## Prerequisites
+| Tool | Version | Why |
+|------|---------|-----|
+| Rust | 1.97.1 (pinned) | Builds the code |
+| Git | any recent | Gets the code |
+| A C compiler and linker | see below | Some libraries include C code |
 
-### All platforms
+The repository pins Rust 1.97.1 in `rust-toolchain.toml`. If you use [rustup](https://rustup.rs), it downloads that version by itself the first time you build. The oldest Rust that works is 1.97.
 
-- **Rust 1.97 or later** (the repo pins 1.97.1 in `rust-toolchain.toml`) — install via [rustup.rs](https://rustup.rs)
-  ```bash
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-  rustup update
-  ```
-- **Git** — to clone the repository
-
-### Linux
-
-A C linker is needed (usually already installed):
+Install rustup:
 
 ```bash
-# Debian/Ubuntu
-sudo apt install build-essential
-
-# Fedora/RHEL
-sudo dnf install gcc
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-### macOS
+Then add the C tools for your system:
 
-Install Xcode Command Line Tools:
+| System | Command |
+|--------|---------|
+| Debian or Ubuntu | `sudo apt install build-essential` |
+| Fedora or RHEL | `sudo dnf install gcc` |
+| macOS | `xcode-select --install` |
+| Windows | Visual Studio Build Tools with "Desktop development with C++" |
+
+## Build the two programs
 
 ```bash
-xcode-select --install
+git clone https://github.com/winnyboy5/takewhale-core.git
+cd takewhale-core
+cargo build --release --locked --bin takewhale --bin takewhale-server
 ```
 
-### Windows
+The programs land in `target/release/`:
 
-Install Visual Studio Build Tools with the "Desktop development with C++" workload:
+- `takewhale` and `takewhale-server` on Linux and macOS
+- `takewhale.exe` and `takewhale-server.exe` on Windows
+
+> **Note:** Plain `cargo build` at the top of the repository also builds the desktop app. The desktop app needs extra system libraries and a web front end. Name the two programs, as above, to skip it. See [Development Setup](../contributing/development.md) to build the desktop app.
+
+## Install them
+
+**Linux and macOS.** Install into `~/.cargo/bin`, which rustup already put on your PATH:
+
+```bash
+cargo install --path crates/takewhale-cli --locked
+cargo install --path crates/takewhale-server --locked
+```
+
+Or copy the built programs:
+
+```bash
+sudo install -m 755 target/release/takewhale target/release/takewhale-server /usr/local/bin/
+```
+
+**Windows.** Copy the programs to a folder and add it to your user PATH:
 
 ```powershell
-winget install Microsoft.VisualStudio.2022.BuildTools
-```
-
-Or install the full Visual Studio 2022.
-
----
-
-## Build
-
-```bash
-# Clone the repository
-git clone https://github.com/winnyboy5/mediagit-core.git
-cd mediagit-core
-
-# Build release binaries
-cargo build --release --bin mediagit --bin mediagit-server
-```
-
-Binaries are written to `target/release/`:
-
-- `target/release/mediagit` (Linux/macOS)
-- `target/release/mediagit.exe` (Windows)
-- `target/release/mediagit-server` / `mediagit-server.exe`
-
-Build time: 3–8 minutes on first build; incremental rebuilds are much faster.
-
----
-
-## Install
-
-### Linux / macOS
-
-```bash
-# Install to ~/.cargo/bin (already on PATH if you used rustup)
-cargo install --path crates/mediagit-cli --locked
-cargo install --path crates/mediagit-server --locked
-
-# Or copy manually
-sudo cp target/release/mediagit /usr/local/bin/
-sudo cp target/release/mediagit-server /usr/local/bin/
-```
-
-### Windows
-
-```powershell
-# Copy to a directory on your PATH
-$dest = "$env:USERPROFILE\bin"
+$dest = "$env:LOCALAPPDATA\Takewhale\bin"
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-Copy-Item "target\release\mediagit.exe" -Destination $dest
-Copy-Item "target\release\mediagit-server.exe" -Destination $dest
-
-# Add to PATH if not already present
+Copy-Item target\release\takewhale.exe $dest
+Copy-Item target\release\takewhale-server.exe $dest
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($userPath -notlike "*$dest*") {
-    [Environment]::SetEnvironmentVariable("Path", "$userPath;$dest", "User")
-    Write-Host "Added $dest to PATH. Restart your terminal."
-}
+[Environment]::SetEnvironmentVariable("Path", "$userPath;$dest", "User")
 ```
 
----
+Open a new terminal afterwards.
 
-## Verify
+## Check the build
 
 ```bash
-mediagit --version
-mediagit-server --version
+takewhale --version
+takewhale-server --version
 ```
 
----
+Both print `0.9.0-rc.1` for this release.
 
-## Cross-Compilation
+## Build for another system
 
-### Linux ARM64 (from Linux x64)
+| Target | How |
+|--------|-----|
+| Linux ARM64, from Linux x64 | Install [cross](https://github.com/cross-rs/cross), then `cross build --release --target aarch64-unknown-linux-gnu --bin takewhale --bin takewhale-server` |
+| macOS Apple Silicon, from an Intel Mac | `rustup target add aarch64-apple-darwin`, then `cargo build --release --target aarch64-apple-darwin --bin takewhale --bin takewhale-server` |
+| macOS Intel, from Apple Silicon | `rustup target add x86_64-apple-darwin`, then `cargo build --release --target x86_64-apple-darwin --bin takewhale --bin takewhale-server` |
+| Windows ARM64 | Build on a Windows ARM64 computer. See [Windows ARM64](./windows-arm64.md). |
 
-Install `cross`:
+`cross` cannot build for Windows. Build Windows programs on Windows.
 
-```bash
-cargo install cross --git https://github.com/cross-rs/cross
-```
+With `--target`, the programs land in `target/<target>/release/`.
 
-Build:
+## Building inside WSL2
 
-```bash
-cross build --release --target aarch64-unknown-linux-gnu \
-  --bin mediagit --bin mediagit-server
-```
+Keep the code on the Linux side, for example in `~/projects/takewhale-core`. On a Windows drive such as `/mnt/c`, Cargo can miss file changes.
 
-### macOS Apple Silicon (from macOS Intel)
+A build inside WSL2 makes Linux programs. To make `takewhale.exe`, build from a Windows terminal.
 
-```bash
-rustup target add aarch64-apple-darwin
-cargo build --release --target aarch64-apple-darwin \
-  --bin mediagit --bin mediagit-server
-```
+## Next steps
 
-### macOS Intel (from macOS Apple Silicon)
-
-```bash
-rustup target add x86_64-apple-darwin
-cargo build --release --target x86_64-apple-darwin \
-  --bin mediagit --bin mediagit-server
-```
-
-### Windows x64 (from Linux)
-
-> **Note**: `cross-rs` does not support Windows targets. To build for Windows, use a Windows machine or a Windows GitHub Actions runner.
-
-On Windows:
-
-```bash
-rustup target add x86_64-pc-windows-msvc
-cargo build --release --target x86_64-pc-windows-msvc \
-  --bin mediagit --bin mediagit-server
-```
-
-### Windows ARM64
-
-See [Windows ARM64 Installation](./windows-arm64.md).
-
----
-
-## Checking MSRV
-
-MediaGit's Minimum Supported Rust Version (MSRV) is **1.97**. Verify compatibility:
-
-```bash
-cargo +1.97 check --workspace --all-features
-```
-
----
-
-## Running Tests
-
-```bash
-# Unit and integration tests (no external services)
-cargo test --workspace
-
-# Skip slow tests
-cargo test --workspace -- --skip integration
-
-# With all features
-cargo test --workspace --all-features
-```
-
-Integration tests that require Docker (MinIO, Azurite, fake-gcs-server):
-
-```bash
-docker compose -f docker-compose.test.yml up -d
-
-AWS_ACCESS_KEY_ID=minioadmin \
-AWS_SECRET_ACCESS_KEY=minioadmin \
-AWS_ENDPOINT_URL=http://localhost:9000 \
-AWS_REGION=us-east-1 \
-AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://localhost:10000/devstoreaccount1;" \
-cargo test --ignored -p mediagit-storage -p mediagit-server
-
-docker compose -f docker-compose.test.yml down -v
-```
-
----
-
-## WSL2 Notes
-
-Building on a Windows NTFS filesystem (e.g., `/mnt/d/...`) from WSL2 can cause Cargo's incremental build fingerprinting to miss source changes. For reliable builds during development, use a WSL2-native path:
-
-```bash
-# Clone to WSL2 filesystem
-git clone ... ~/projects/mediagit-core
-cd ~/projects/mediagit-core
-cargo build --release
-```
-
-The resulting Linux ELF binary can then be tested in WSL2. To build the Windows PE binary, run `cargo build --release` from a Windows terminal (cmd, PowerShell, or Windows Terminal).
-
----
-
-## See Also
-
-- [Windows ARM64 Installation](./windows-arm64.md)
-- [Contributing — Development Setup](../contributing/development.md)
-- [Contributing — Release Process](../contributing/releases.md)
+- [Quickstart](../quickstart.md): your first session.
+- [Development Setup](../contributing/development.md): run the tests and work on the code.

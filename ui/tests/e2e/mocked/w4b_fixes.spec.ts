@@ -4,7 +4,7 @@ import { fixture, healthy, ipcCalls, mockIpc, RECENT, showHandler } from './ipc-
 
 // W4b design-review fixes: plain-words hints, danger grouping, live counts, dirty settings.
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
 const PUSHED = { remote: 'origin', result: 'pushed', ref_updates: [], skipped_up_to_date: 0, bytes_uploaded: 0, objects_sent: 0 }
 
 async function open(page: Page, route: string, heading: string, commands: Record<string, unknown> = {}) {
@@ -71,7 +71,7 @@ test.describe('Branches: delete dialog', () => {
 
 test.describe('Undo: revert dialog', () => {
   test('the button counts the versions that will be undone', async ({ page }) => {
-    await open(page, '/history', 'History')
+    await open(page, '/history', 'Versions')
     await expect(page.getByRole('option')).toHaveCount(11)
     await page.getByRole('option').nth(1).click()
     await page.getByTestId('commit-detail').getByRole('button', { name: 'Undo this version' }).click()
@@ -87,7 +87,7 @@ test.describe('Undo: revert dialog', () => {
 
 test.describe('Reflog: clean-up', () => {
   test('opens valid: 30 is filled in and no error shows until touched', async ({ page }) => {
-    await open(page, '/advanced', 'Advanced')
+    await open(page, '/advanced', 'Advanced tools')
     await page.getByRole('tab', { name: 'Reflog' }).click()
     await page.getByText('Clean up this log').click()
     await expect(page.getByLabel('Entries to keep')).toHaveValue('30')
@@ -109,12 +109,14 @@ test.describe('Settings: plain labels and unsaved changes', () => {
   test('friendly label, env var only on the key line, Not saved, and a leave warning', async ({ page }) => {
     await open(page, '/settings', 'General')
     const cfg = page.getByTestId('config')
-    await expect(cfg.getByLabel('Files sent at once')).toBeVisible()
+    await expect(cfg.getByLabel('Files sent at once', { exact: true })).toBeVisible()
     const row = cfg.locator('[data-key="performance.upload_concurrency"]')
-    await expect(row.locator('.note')).not.toContainText('MEDIAGIT_')
-    await expect(row.locator('.key')).toContainText('MEDIAGIT_UPLOAD_CONCURRENCY')
+    await expect(row.locator('.note')).not.toContainText('TAKEWHALE_')
+    await expect(row.locator('.key')).toHaveCount(0)
+    await cfg.getByLabel('Show config keys').check()
+    await expect(row.locator('.key')).toContainText('TAKEWHALE_UPLOAD_CONCURRENCY')
     await expect(row).not.toContainText('Not saved')
-    await row.getByLabel('Files sent at once').fill('3')
+    await row.getByLabel('Files sent at once', { exact: true }).fill('3')
     await expect(row).toContainText('Not saved')
     await page.getByRole('link', { name: /^Files/ }).first().click()
     const dlg = page.getByRole('alertdialog', { name: 'Leave without saving?' })

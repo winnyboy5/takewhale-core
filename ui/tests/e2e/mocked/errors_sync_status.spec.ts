@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { fixture, healthy, ipcCalls, ipcRelease, mockIpc, RECENT } from './ipc-mock'
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT, 'mg.changes.mode': JSON.stringify('flat') }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT, 'tw.changes.mode': JSON.stringify('flat') }
 
 const NO_UPSTREAM = () => {
   const s = fixture<{ branch: object }>('status_populated')
@@ -18,20 +18,20 @@ test.describe('GUI error messages with actions', () => {
   test('author_missing: the page banner offers the form; it saves name and email and retries the save', async ({ page }) => {
     // The first save fails, the retry succeeds.
     await mockIpc(page, {
-      commands: healthy({ remote_list: fixture('remotes'), config_list: fixture('config_empty'), config_set: fixture('config_list') }),
+      commands: healthy({ remote_list: fixture('remotes'), config_list: fixture('config_empty'), config_set_global: fixture('config_list') }),
       handlers: { repo_commit: `(a, calls) => { if (calls.filter((c) => c.cmd === 'repo_commit').length <= 1) throw { code: 'author_missing', message: 'Author identity is not configured.' }; return { oid: 'abc' } }` },
       storage: REPO,
     })
     await page.goto('/#/changes', { waitUntil: 'domcontentloaded' })
     await page.getByLabel('Message').fill('First')
     await page.getByRole('button', { name: 'Save version' }).click()
-    await expect(page.locator('.mg-toast')).toHaveCount(0) // the banner owns this message
+    await expect(page.locator('.tw-toast')).toHaveCount(0) // the banner owns this message
     await page.getByRole('alert').filter({ hasText: 'Add your name and email' }).getByRole('button', { name: 'Set name and email' }).click()
     const dlg = page.getByRole('dialog', { name: 'Set your name and email' })
     await dlg.getByLabel('Name').fill('Ada Lovelace')
     await dlg.getByLabel('Email').fill('ada@example.com')
     await dlg.getByRole('button', { name: 'Save and continue' }).click()
-    await expect.poll(async () => (await ipcCalls(page, 'config_set')).map((c) => `${c.args.key}=${c.args.value}`)).toEqual(['author.name=Ada Lovelace', 'author.email=ada@example.com'])
+    await expect.poll(async () => (await ipcCalls(page, 'config_set_global')).map((c) => `${c.args.key}=${c.args.value}`)).toEqual(['author.name=Ada Lovelace', 'author.email=ada@example.com'])
     await expect.poll(async () => (await ipcCalls(page, 'repo_commit')).length).toBe(2)
   })
 
@@ -62,12 +62,12 @@ test.describe('GUI error messages with actions', () => {
   test('no_upstream from the header Send: one toast with Publish branch, which pushes with set-upstream', async ({ page }) => {
     await boot(page, '/changes', {}, {
       repo_push: [
-        { reject: { code: 'no_upstream', message: "Branch 'main' is not on the server yet.\n\nRun: mediagit push -u origin main" } },
+        { reject: { code: 'no_upstream', message: "Branch 'main' is not on the server yet.\n\nRun: takewhale push -u origin main" } },
         { resolve: { remote: 'origin', result: 'pushed', objects_sent: 1, bytes_uploaded: 10 } },
       ],
     })
     await sendBtn(page, /^Send( \d+)?$/).click()
-    const toast = page.locator('.mg-toast').filter({ hasText: "Branch 'main' is not on the server yet." })
+    const toast = page.locator('.tw-toast').filter({ hasText: "Branch 'main' is not on the server yet." })
     await expect(toast).toHaveCount(1)
     const act = toast.getByRole('button', { name: 'Publish branch' })
     expect((await act.boundingBox())!.height).toBeGreaterThanOrEqual(24)
@@ -91,7 +91,7 @@ test.describe('GUI error messages with actions', () => {
     await sendBtn(page, /^Send( \d+)?$/).click()
     const banner = page.getByRole('alert').filter({ hasText: "Branch 'main' is not on the server yet." })
     await expect(banner).toBeVisible()
-    await expect(page.locator('.mg-toast')).toHaveCount(0)
+    await expect(page.locator('.tw-toast')).toHaveCount(0)
     await banner.getByRole('button', { name: 'Publish branch' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'repo_push')).length).toBe(2)
   })
@@ -148,6 +148,30 @@ test.describe('Top bar during a transfer', () => {
     })
   }
 
+  test('1024x768: a long step text is cut short inside the pill, and the active tab stays in view', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 })
+    // Not in bytes, so there is no time left and the step text shows.
+    const msg = 'Stopping after the file that is being sent now, so that nothing is left half written on the server'
+    await boot(page, '/sync', {}, { repo_push: [{ progress: { id: 1, msg, pos: 1, len: 4, unit: 'objects', done: false } }, { hold: true }] })
+    await page.getByRole('group', { name: 'Share work' }).getByRole('button').last().click()
+    const pill = page.locator('[data-activity-pill]')
+    await expect(pill).toContainText('Stopping after')
+    const geo = await pill.evaluate((p) => {
+      const tabs = document.querySelector('.hubhead .seg')!
+      const kids = [...p.children].filter((c) => getComputedStyle(c).display !== 'none')
+      return { pillRight: p.getBoundingClientRect().right, kids: kids.map((c) => c.getBoundingClientRect().right), tabs: tabs.getBoundingClientRect().width }
+    })
+    for (const right of geo.kids) expect(right).toBeLessThanOrEqual(geo.pillRight + 0.5)
+    // The row may scroll at this width (with the fade), but the long text must not take its room.
+    expect(geo.tabs).toBeGreaterThanOrEqual(180)
+    await expect(page.locator('.hubhead .seg')).toHaveClass(/fade/)
+    await expect.poll(() => page.evaluate(() => {
+      const row = document.querySelector('.hubhead .seg')!.getBoundingClientRect()
+      const on = document.querySelector('.hubhead .seg [data-state="on"]')!.getBoundingClientRect()
+      return on.left >= row.left && on.right <= row.right
+    }), { message: 'the active tab is fully visible' }).toBe(true)
+  })
+
   test('push shows bytes, rate and time left, and no file count', async ({ page }) => {
     const bar = (pos: number) => ({ progress: { id: 1, msg: 'Uploading media', pos, len: 4_000_000_000, unit: 'bytes', done: false } })
     await boot(page, '/sync', {}, { repo_push: [bar(0), { delay: 1100, ...bar(1_000_000_000) }, { delay: 1200, ...bar(2_000_000_000) }, { hold: true }, { resolve: { remote: 'origin', result: 'up_to_date', objects_sent: 0, bytes_uploaded: 0 } }] })
@@ -187,7 +211,7 @@ test.describe('Section tabs while a transfer shows', () => {
   })
 })
 
-test.describe('Branches: get branches from server', () => {
+test.describe('Branches: get branches from remote', () => {
   test('the button fetches, then a new server branch appears with its switch button', async ({ page }) => {
     const local = JSON.stringify(fixture<{ current: string; branches: { remote: boolean }[] }>('branches').branches.filter((b) => !b.remote))
     const handler = `(a, calls) => a.remote
@@ -197,7 +221,7 @@ test.describe('Branches: get branches from server', () => {
     await page.goto('/#/branches', { waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('heading', { name: 'Branches', level: 2 })).toBeAttached()
     await expect(page.locator('[data-remote="origin/review/new"]')).toHaveCount(0)
-    await page.getByRole('button', { name: 'Get branches from server' }).click()
+    await page.getByRole('button', { name: 'Get branches from remote' }).click()
     const row = page.locator('[data-remote="origin/review/new"]')
     await expect(row).toBeVisible()
     await expect(row.getByRole('button', { name: 'Start working on it' })).toBeEnabled()

@@ -123,6 +123,24 @@ export const inHub = (path: string, h: Hub) => path.startsWith(`/${h.id}/`)
 
 export const WORK_HUBS = HUBS.filter((h) => h.id !== 'settings')
 
+// #222: one source for the keyboard shortcuts. App.vue's key handler reads
+// hubForKey, and the Sidebar and Settings show hubShortcut / SHORTCUTS.
+/** The hub that Ctrl+<key> opens: Ctrl+1..4 the work hubs, Ctrl+, Settings. */
+export const hubForKey = (key: string): Hub | undefined =>
+  key === ',' ? HUBS.find((h) => h.id === 'settings') : /^[1-9]$/.test(key) ? WORK_HUBS[Number(key) - 1] : undefined
+
+/** The shortcut shown for a hub, e.g. "Ctrl+1" or "Ctrl+,". */
+export const hubShortcut = (h: Hub) => (h.id === 'settings' ? 'Ctrl+,' : `Ctrl+${WORK_HUBS.indexOf(h) + 1}`)
+
+/** Every shortcut, in the order Settings lists them. */
+export const SHORTCUTS: { keys: string; action: string }[] = [
+  ...HUBS.map((h) => ({ keys: hubShortcut(h), action: `Open ${h.label}` })),
+  { keys: 'Alt+1…9', action: 'Open a section of the current page' },
+  { keys: 'Ctrl+Enter', action: 'Save a version (in the Changes message box)' },
+  { keys: 'Ctrl+F', action: 'Find a file (on All files)' },
+  { keys: 'Ctrl+O', action: 'Open a repository (on the start screen)' },
+]
+
 export const hubById = (id: string | undefined) => HUBS.find((h) => h.id === id)
 
 /** The section a path lands on; the hub's first when the id is missing or unknown. */

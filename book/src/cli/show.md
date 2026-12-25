@@ -1,138 +1,92 @@
-# mediagit show
+# takewhale show
 
-Show commit details and contents.
+`show` prints the details of one version: who saved it, when, the message and which files changed. It can also print a file as it was in an old version.
 
-## Synopsis
+## When to use it
+
+- You want to see what one version changed.
+- You want the list of every file in a version.
+- You want to get a file out of an old version without changing your working files.
+
+## Usage
 
 ```bash
-mediagit show [OPTIONS] [<object>|<rev>:<path>]
+takewhale show [OPTIONS] [OBJECT]
+takewhale show [--output <FILE>] <REV>:<PATH>
 ```
 
-## Description
+- `OBJECT` is a version id (full or short), a branch, a tag, `HEAD`, `HEAD~N` or `HEAD^`. The default is `HEAD`.
+- `<REV>:<PATH>` means "this file, as it was in this version". For example `HEAD~2:art/hero.psd`.
 
-Shows a commit, tag, tree or blob (defaults to `HEAD`). Displays the commit's author, date,
-message, and a summary of file changes (added, modified, deleted). Use
-`-v`/`--verbose` to include the tree OID and parent OIDs.
+## Flags
 
-## Options
+| Flag | What it does | Default |
+|---|---|---|
+| `--tree` | With a version: list every file in it as `<size>` then a tab then `<path>`, sorted by path. Not with `<REV>:<PATH>`. | Off |
+| `--output <FILE>` | With `<REV>:<PATH>`: write the file to FILE instead of the screen. Required with `--machine`. | Screen |
+| `-v`, `--verbose` | Also print the tree id and the parent ids. | Off |
+| `-q`, `--quiet` | Print nothing. | Off |
 
-#### `<object>`
-Object to show (commit OID, abbreviated hash, branch name, tag, or `HEAD`). Defaults to `HEAD`.
+## What the output shows
 
-#### `--tree`
-With a commit: list every file in its tree as `<size>	<path>`, sorted by path. Not valid with `<rev>:<path>`.
+For a version, `show` prints:
 
-#### `--output <FILE>`
-With `<rev>:<path>`: write that file's content to FILE instead of stdout (required under `--machine`).
+1. `commit` and the full id.
+2. `Author:` with name and email.
+3. `Date:` and then the message.
+4. A line `---`, then one line per changed file: `new file`, `modified` or `deleted`.
+5. A summary: `<n> file(s) changed, <a> added, <m> modified, <d> deleted`.
 
-#### `-v`, `--verbose`
-Show additional details (tree OID, parent OIDs).
-
-#### `-q`, `--quiet`
-Suppress all output (useful in scripts).
+For an annotated tag it prints the tag, its message and its tagger first.
 
 ## Examples
 
-### Show HEAD commit
+### Show the latest version
 
 ```bash
-$ mediagit show
-commit a3c8f9d2e1b4f6a8c5d7e9f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1
-Author: Alice Developer <alice@example.com>
-Date:   2024-01-15 14:30:22
-
-    Add promotional video assets
-
----
- videos/promo_1080p.mp4 | new file
- videos/promo_4k.mp4    | new file
- metadata.json          | modified
- 3 file(s) changed, 2 added, 1 modified, 0 deleted
+takewhale show
 ```
 
-### Show specific commit
+### Show an older version
 
 ```bash
-$ mediagit show b4d7e1a
-commit b4d7e1a9f2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9
-Author: Bob Designer <bob@example.com>
-Date:   2024-01-14 09:15:47
-
-    Update brand identity assets
-
----
- assets/logo_old.png | deleted
- assets/logo_new.png | new file
- 2 file(s) changed, 1 added, 0 modified, 1 deleted
+takewhale show HEAD~1
 ```
 
-### Show with verbose detail (tree OID, parents)
+### Show the tip of a branch
 
 ```bash
-$ mediagit show -v HEAD
-commit a3c8f9d2e1b4f6a8c5d7e9f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1
-Author: Alice Developer <alice@example.com>
-Date:   2024-01-15 14:30:22
-
-    Add promotional video assets
-
-Tree: fb3a8bdd0ceddd019615af4d57a53f43d8cee2bfa1b2c3d4e5f6a7b8c9d0e1f2a3
-Parents:
-  b4d7e1a9f2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9
-
----
- videos/promo_1080p.mp4 | new file
- ...
+takewhale show feature/new-assets
 ```
 
-### Show parent commit
+### List every file in a version
 
 ```bash
-$ mediagit show HEAD~1
-$ mediagit show HEAD^
+takewhale show --tree HEAD
 ```
 
-### Show a branch tip
+### Save an old copy of a file
 
 ```bash
-$ mediagit show feature/new-assets
+takewhale show --output hero-old.psd HEAD~2:art/hero.psd
 ```
 
-## Revision Syntax
+Your working copy of `art/hero.psd` does not change.
 
-```bash
-mediagit show HEAD          # current commit
-mediagit show HEAD~1        # one commit back
-mediagit show HEAD^         # first parent
-mediagit show a3c8f9d       # abbreviated BLAKE3 OID
-mediagit show main          # branch tip
-```
+## About version ids
 
-## Exit Status
+Takewhale names every object by its BLAKE3 hash. A full id is 64 hex characters. A short form of 7 or more characters works wherever an id is expected.
 
-- **0**: Object shown successfully
-- **1**: Object not found or repository error
+## Common errors
 
-## Notes
-
-### Object Addressing
-
-MediaGit uses BLAKE3 for all objects. Full OIDs are 64 hexadecimal characters;
-abbreviated forms (first 7+ chars) are accepted wherever an OID is expected.
-
-
-## Common options
-
-Accepted by this command in addition to the options above.
-
-| Flag | Description |
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `Cannot resolve object: <name>` | Check the name with `takewhale log` or `takewhale tag list`. |
+| `--output requires <rev>:<path>` | Use the `<REV>:<PATH>` form with `--output`. |
+| `--tree takes a commit, not <rev>:<path>` | Give a version, not a file path. |
 
-- [mediagit log](./log.md) - Show commit history
-- [mediagit diff](./diff.md) - Show changes between commits
-- [mediagit verify](./verify.md) - Verify object integrity
+## See also
+
+- [takewhale log](./log.md): list versions
+- [takewhale diff](./diff.md): compare versions
+- [takewhale media](./media.md): details of a media file

@@ -71,9 +71,9 @@ export const useServerStore = defineStore('server', () => {
   const servers = ref<LocalServer[] | null>(null)
   const localError = ref<ApiError | null>(null)
   const log = ref('')
-  const saved = ref<string[]>(load<string[]>('mg.servers', []))
+  const saved = ref<string[]>(load<string[]>('tw.servers', []))
   const remotes = ref<string[]>([])
-  const selected = ref<string>(load<string>('mg.server.target', NEW))
+  const selected = ref<string>(load<string>('tw.server.target', NEW))
   /** Servers answering on this computer that are not listed; null until a search has run. */
   const found = ref<FoundServer[] | null>(null)
   const finding = ref(false)
@@ -106,16 +106,16 @@ export const useServerStore = defineStore('server', () => {
 
   // -- default server, removed servers, start preference ------------------------------
   /** `local:<id>` or an address: where new repos and clones start. */
-  const defaultServer = ref<string | null>(load<string | null>('mg.defaultServer', null))
-  const removedServers = ref<RemovedServer[]>(load<RemovedServer[]>('mg.removedServers', []))
-  const autoStart = ref<boolean>(load<boolean>('mg.autoStartLocal', false))
+  const defaultServer = ref<string | null>(load<string | null>('tw.defaultServer', null))
+  const removedServers = ref<RemovedServer[]>(load<RemovedServer[]>('tw.removedServers', []))
+  const autoStart = ref<boolean>(load<boolean>('tw.autoStartLocal', false))
   function setDefault(id: string | null) {
     defaultServer.value = id
-    save('mg.defaultServer', id)
+    save('tw.defaultServer', id)
   }
   function setAutoStart(on: boolean) {
     autoStart.value = on
-    save('mg.autoStartLocal', on)
+    save('tw.autoStartLocal', on)
   }
 
   const targets = computed<Target[]>(() => {
@@ -156,7 +156,10 @@ export const useServerStore = defineStore('server', () => {
   let token = 0
 
   async function run<T>(fn: () => Promise<T>, ok?: (r: T) => string | undefined): Promise<T | null> {
-    if (busy.value) return null
+    if (busy.value) {
+      toast.push({ kind: 'info', title: 'Still working on the last action' })
+      return null
+    }
     busy.value = true
     actionError.value = null
     try {
@@ -197,7 +200,7 @@ export const useServerStore = defineStore('server', () => {
     }
     if (!saved.value.includes(origin) && !remotes.value.includes(origin)) {
       saved.value = [...saved.value, origin]
-      save('mg.servers', saved.value)
+      save('tw.servers', saved.value)
     }
     if (asDefault) setDefault(origin)
     void select(origin)
@@ -206,14 +209,14 @@ export const useServerStore = defineStore('server', () => {
 
   function forgetServer(origin: string) {
     saved.value = saved.value.filter((s) => s !== origin)
-    save('mg.servers', saved.value)
+    save('tw.servers', saved.value)
     if (defaultServer.value === origin) setDefault(null)
     if (selected.value === origin) void select(fallback())
   }
 
   async function select(id: string) {
     selected.value = id
-    save('mg.server.target', id)
+    save('tw.server.target', id)
     token++
     me.value = null
     meError.value = null
@@ -318,7 +321,7 @@ export const useServerStore = defineStore('server', () => {
   }
 
   /** Known repositories (open now or recent) with a remote on this address. */
-  async function reposUsing(origin: string | null): Promise<string[]> {
+  async function reposUsing(origin: string | null, unread: string[] = []): Promise<string[]> {
     if (!origin) return []
     const paths = [...new Set([repo.path, ...useRecentStore().list.map((r) => r.path)].filter((p): p is string => !!p))]
     const hits = await Promise.all(
@@ -326,6 +329,7 @@ export const useServerStore = defineStore('server', () => {
         try {
           return (await api.remoteList(p)).remotes.some((x) => originOf(x.url) === origin) ? p : null
         } catch {
+          unread.push(p)
           return null
         }
       }),
@@ -344,7 +348,7 @@ export const useServerStore = defineStore('server', () => {
     // Repos that still point here can say which server it was; the default is not replaced on a guess.
     if (address) {
       removedServers.value = [...removedServers.value.filter((x) => x.origin !== address), { name: s.name, origin: address }]
-      save('mg.removedServers', removedServers.value)
+      save('tw.removedServers', removedServers.value)
     }
     if (defaultServer.value === localTarget(s.id)) setDefault(null)
     // The saved sign-in for a server that is gone is no use: drop it.
@@ -352,7 +356,7 @@ export const useServerStore = defineStore('server', () => {
       await api.authRun(null, 'logout', address).catch(() => null)
       // ...and the address must not come back as a remote entry.
       saved.value = saved.value.filter((x) => x !== address)
-      save('mg.servers', saved.value)
+      save('tw.servers', saved.value)
     }
     await select(fallback())
     return r
@@ -380,9 +384,13 @@ export const useServerStore = defineStore('server', () => {
     const s = local.value
     if (!s) return
     const st = await run(() => api.serverLocalStop(s.id), () => `${s.name} stopped`)
-    if (st) upsert(st)
-    else await refreshLocal()
-    me.value = null
+    if (st) {
+      upsert(st)
+      if (local.value?.id === s.id) {
+        me.value = null
+        token++ // a who-am-I still on its way must not bring the identity back
+      }
+    } else await refreshLocal()
     await refreshLog()
   }
 
@@ -391,6 +399,7 @@ export const useServerStore = defineStore('server', () => {
     if (!s) return
     const st = await run(() => api.serverLocalSetNetwork(s.id, enabled), () => (enabled ? 'Other computers can connect once it starts' : 'Only this computer can connect'))
     if (st) upsert(st)
+    else await refreshLocal()
   }
 
   // -- health of a server a repo uses -----------------------------------------------
@@ -423,7 +432,7 @@ export const useServerStore = defineStore('server', () => {
     const m = matchServer(address, servers.value, removedServers.value)
     switch (m.kind) {
       case 'none':
-        return { state: 'none', label: 'No server' }
+        return { state: 'none', label: 'No remote' }
       case 'folder':
         return { state: 'folder', label: 'Folder' }
       case 'removed':
@@ -506,34 +515,46 @@ export const useServerStore = defineStore('server', () => {
   const portFor = ref<string | null>(null)
   const askPort = (id: string | null) => (portFor.value = id)
   /** Give a stopped server another port. On success also lists the known repos that point at the old address. */
-  async function changePort(id: string, port: number): Promise<{ ok: true; repos: string[]; from: string; to: string } | { ok: false }> {
+  async function changePort(id: string, port: number): Promise<{ ok: true; repos: string[]; unread: string[]; from: string; to: string } | { ok: false }> {
     const before = servers.value?.find((s) => s.id === id)
     const from = before ? originOfLocal(before) : null
     const made = await run(() => api.serverLocalSetPort(id, port), () => `Port changed to ${port}`)
     if (!made) return { ok: false }
     upsert(made)
     const to = originOfLocal(made) ?? `http://127.0.0.1:${port}`
-    return { ok: true, repos: await reposUsing(from), from: from ?? '', to }
+    const unread: string[] = []
+    const repos = await reposUsing(from, unread)
+    return { ok: true, repos, unread, from: from ?? '', to }
   }
 
-  /** Point every remote on `from` at `to` in these repos (scheme and path stay). Returns how many remotes changed. */
-  async function retarget(paths: string[], from: string, to: string): Promise<number> {
-    let n = 0
+  /**
+   * Point every remote on `from` at `to` in these repos (scheme and path stay). Returns how many remotes
+   * changed, and the repos where something could not be changed.
+   */
+  async function retarget(paths: string[], from: string, to: string): Promise<{ changed: number; failed: string[] }> {
+    let changed = 0
+    const failed = new Set<string>()
     for (const p of paths) {
+      const set = async (name: string, url: string, push: boolean) => {
+        try {
+          await api.remoteSetUrl(p, name, swapOrigin(url, to), push)
+          return true
+        } catch {
+          failed.add(p)
+          return false
+        }
+      }
       try {
         for (const r of (await api.remoteList(p)).remotes) {
-          if (originOf(r.url) === from) {
-            await api.remoteSetUrl(p, r.name, swapOrigin(r.url, to), false)
-            n++
-          }
+          if (originOf(r.url) === from && (await set(r.name, r.url, false))) changed++
           // A separate send address is rewritten on its own.
-          if (r.push_url && originOf(r.push_url) === from) await api.remoteSetUrl(p, r.name, swapOrigin(r.push_url, to), true)
+          if (r.push_url && originOf(r.push_url) === from) await set(r.name, r.push_url, true)
         }
       } catch {
-        // A repo that cannot be changed keeps its old address; the chip tells the person.
+        failed.add(p)
       }
     }
-    return n
+    return { changed, failed: [...failed] }
   }
 
   // -- picker: repositories on any server -----------------------------------------------

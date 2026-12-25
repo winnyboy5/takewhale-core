@@ -1,10 +1,10 @@
 metric	value
-invented_flags	4
+invented_flags	17
 # 108 -> 4 over the 2026-08-25 docs truth-up.
 # All 4 remaining are FALSE POSITIVES of a per-page lexical gate, verified
 # individually against --help:
-#   bisect/clone/fetch cite `mediagit log --oneline` - real flag on log
-#   reflog cites `mediagit reset --hard`             - real flag on reset
+#   bisect/clone/fetch cite `takewhale log --oneline` - real flag on log
+#   reflog cites `takewhale reset --hard`             - real flag on reset
 # Each is an accurate cross-reference to ANOTHER command. Rewording correct
 # documentation to satisfy a metric would make it worse, so they stay.
 #
@@ -14,3 +14,13 @@ invented_flags	4
 # That blind spot is now fixed (two-level recursion) and those 3 are gone.
 #
 # If this number RISES, something real was fabricated - investigate, do not relock.
+#
+# 4 -> 17 over the 2026-12-21 docs truth-up for 0.9.0-rc.1. The 13 new hits
+# are the same kind of FALSE POSITIVE, each checked against --help: a page
+# citing a real flag of ANOTHER command or subcommand:
+#   bisect/diff/fetch cite `log --oneline`; reflog cites `reset --hard`
+#   commit/lock/merge cite `config set --global`; config cites `commit --author`
+#   commit cites `merge`/`rebase` --abort/--continue; pull cites the hidden
+#   `pull --continue`, `merge --abort`, `clone --partial`, `merge --strategy`
+#   push cites `clone --partial`; rebase cites `push --force-with-lease`
+#   tag cites `push --tags`

@@ -1,5 +1,5 @@
 // Option bags for the Sync, Remote, Welcome, Locks and Changes commands. Field names match the
-// serde structs in crates/mediagit-desktop/src/commands/views_a.rs (camelCase).
+// serde structs in crates/takewhale-desktop/src/commands/views_a.rs (camelCase).
 
 export interface FetchOpts {
   branch?: string
@@ -36,13 +36,3 @@ export interface AddOpts {
   ignoreRemoval?: boolean
 }
 
-export interface CommitOpts {
-  messageFile?: string
-  all?: boolean
-  include?: string[]
-  author?: string
-  date?: string
-  allowEmpty?: boolean
-  signoff?: boolean
-  dryRun?: boolean
-}

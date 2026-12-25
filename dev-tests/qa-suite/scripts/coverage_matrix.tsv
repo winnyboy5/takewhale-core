@@ -14,6 +14,8 @@ init	--initial-branch	yes	OK
 init	--template	yes	USAGE
 clone	-(bare invocation)	no	EXPECTED-ERR
 clone	-b,--branch	yes	EXPECTED-ERR
+clone	--partial	no	EXPECTED-ERR
+clone	--sparse	yes	EXPECTED-ERR
 add	-(bare invocation)	no	OK
 add	-A,--all	no	OK
 add	-p,--patch	no	USAGE
@@ -108,7 +110,7 @@ tag create	--tagger	yes	ERROR
 tag create	--email	yes	ERROR
 tag create	-f,--force	no	OK
 tag delete	-(bare invocation)	no	OK
-tag delete	-f,--force	no	OK
+tag delete	-y,--yes	no	OK
 tag show	-(bare invocation)	no	OK
 tag show	--full	no	OK
 tag verify	-(bare invocation)	no	OK
@@ -150,7 +152,7 @@ stash drop	-(bare invocation)	no	ERROR
 stash pop	-(bare invocation)	no	ERROR
 stash pop	--index	no	ERROR
 stash clear	-(bare invocation)	no	ERROR
-stash clear	-f,--force	no	OK
+stash clear	-y,--yes	no	OK
 bisect	-(bare invocation)	no	USAGE
 bisect start	-(bare invocation)	no	OK
 bisect start	--reset	no	OK
@@ -233,6 +235,7 @@ reflog expire	--keep	yes	USAGE
 reset	-(bare invocation)	no	OK
 reset	--soft	no	OK
 reset	--hard	no	OK
+reset	-y,--yes	no	OK
 revert	-(bare invocation)	no	OK
 revert	-n,--no-commit	no	OK
 revert	-m,--message	yes	OK

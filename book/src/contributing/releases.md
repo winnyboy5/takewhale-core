@@ -1,152 +1,166 @@
-# Release Process
+# Making a Release
 
-The MediaGit release process for maintainers. Releases are driven by GitHub Actions.
+This page is for maintainers. It explains how a new Takewhale version is published. Pushing a version tag starts an automatic GitHub Actions workflow that does most of the work.
 
-## Version Numbering
+The full checklist is in [RELEASING.md](https://github.com/winnyboy5/takewhale-core/blob/main/RELEASING.md) in the repository.
 
-Semantic versioning: `MAJOR.MINOR.PATCH[-prerelease]`
+## Version numbers
 
-- `v0.3.0-rc.5` — stable release
-- `v0.3.0-alpha.1` — pre-release (alpha/beta/rc in version → `is-prerelease: true`)
+Takewhale uses [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with an optional pre-release part.
 
-## Pre-Release Checklist
+- `0.9.0-rc.1` is a release candidate. So are `-alpha.N` and `-beta.N` versions.
+- A version with `alpha`, `beta` or `rc` in it is marked as a pre-release on GitHub.
+- The tag is the version with a `v` in front, for example `v0.9.0-rc.1`.
 
-Before creating a release tag:
+All crates share one version, set in the workspace `Cargo.toml`.
 
-```bash
-# 1. Ensure all CI jobs are green on main
-# 2. Update CHANGELOG.md with the new version entry
-# 3. Bump version in workspace Cargo.toml [workspace.package]
-#    (all crates inherit version.workspace = true)
-sed -i 's/^version = ".*"/version = "0.3.0-rc.5"/' Cargo.toml
+## Steps to release
 
-# 4. Update Cargo.lock
-cargo generate-lockfile
+1. Check that CI is green on `main`.
+2. Bump the version everywhere with the script. It updates `Cargo.toml` and the version strings in the docs and example settings:
 
-# 5. Verify the build
-cargo build --release --bin mediagit --bin mediagit-server
+   ```bash
+   ./scripts/bump-version.sh 0.9.0-rc.1
+   ```
 
-# 6. Run full test suite
-cargo test --workspace --all-features
+3. In `CHANGELOG.md`, rename the `[Unreleased]` section to the new version and date.
+4. Run the tests:
 
-# 7. Check MSRV still passes
-cargo +1.97.1 check --workspace --all-features
+   ```bash
+   cargo test --workspace --exclude takewhale-desktop --all-features
+   ```
 
-# 8. Commit and push
-git add Cargo.toml Cargo.lock CHANGELOG.md
-git commit -m "chore: release v0.3.0-rc.5"
-git push origin main
+5. Commit and push. The message must follow the [commit format](./README.md#commit-messages):
+
+   ```bash
+   git add -A
+   git commit -m "chore: prepare release 0.9.0-rc.1"
+   git push origin main
+   ```
+
+6. Create and push the tag:
+
+   ```bash
+   git tag -a v0.9.0-rc.1 -m "Release 0.9.0-rc.1"
+   git push origin v0.9.0-rc.1
+   ```
+
+7. Watch the Release workflow under the repository's Actions tab.
+
+## What the release workflow does
+
+The tag starts `.github/workflows/release.yml`. This picture shows its jobs in order.
+
+```mermaid
+flowchart LR
+    T["Push tag v*.*.*"] --> P["plan"]
+    P --> B["build<br/>(5 systems)"]
+    B --> I["installers"]
+    I --> R["release"]
+    R --> H["homebrew"]
+    B --> D["docker"]
 ```
 
-## Creating the Release Tag
+| Job | What it does |
+|-----|--------------|
+| plan | Reads the version from the tag and decides if it is a pre-release |
+| build | Builds `takewhale` and `takewhale-server` for five systems, with a `.sha256` file for each archive |
+| installers | Writes `install.sh` and `install.ps1` for this version |
+| release | Creates the GitHub Release and attaches the archives, checksums and scripts |
+| homebrew | Updates the `winnyboy5/homebrew-tap` formula. It skips with a notice when the `HOMEBREW_TAP_TOKEN` secret is missing |
+| docker | Builds the Linux x64 and ARM64 image and pushes it to `ghcr.io/winnyboy5/takewhale-core` |
+
+### The five builds
+
+| System | Target | Archive |
+|--------|--------|---------|
+| Linux x64 | `x86_64-unknown-linux-gnu` | `takewhale-<version>-x86_64-linux.tar.gz` |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` (built with `cross`) | `takewhale-<version>-aarch64-linux.tar.gz` |
+| macOS Intel | `x86_64-apple-darwin` | `takewhale-<version>-x86_64-macos.tar.gz` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `takewhale-<version>-aarch64-macos.tar.gz` |
+| Windows x64 | `x86_64-pc-windows-msvc` | `takewhale-<version>-x86_64-windows.zip` |
+
+There is no Windows ARM64 build yet, because `cross` cannot build Windows targets.
+
+### Docker image tags
+
+| Release kind | Tags |
+|--------------|------|
+| Pre-release, like `0.9.0-rc.1` | Only the exact version, `0.9.0-rc.1` |
+| Final release, like `0.9.0` | The full version, the shorter version tags (such as `0.9`) and `latest` |
+
+### Not published
+
+- **crates.io.** The `publish-crates` job is commented out. A tag publishes nothing to crates.io.
+- **APT, Chocolatey and winget.** `packaging/apt` and `packaging/chocolatey` hold recipes, but no workflow publishes them.
+- **Signed images.** Docker image signing and attestations are not set up yet.
+
+## Desktop app releases
+
+The desktop app has its own tags, which start with `desktop-v`. Pushing one runs `.github/workflows/desktop-release.yml`:
 
 ```bash
-# Stable release
-git tag -a v0.3.0-rc.5 -m "Release v0.3.0-rc.5"
-git push origin v0.3.0-rc.5
-
-# Pre-release (alpha/beta/rc)
-git tag -a v0.3.0-rc.5 -m "Pre-release v0.3.0-rc.5"
-git push origin v0.3.0-rc.5
+git tag -a desktop-v0.9.0-rc.1 -m "Takewhale Desktop 0.9.0-rc.1"
+git push origin desktop-v0.9.0-rc.1
 ```
 
-Pushing the tag automatically triggers the `release.yml` workflow.
+It builds the `takewhale` and `takewhale-server` programs and puts them inside the app. Then it makes:
 
-## Release Workflow Steps
-
-The `release.yml` workflow runs these jobs in sequence:
-
-### 1. plan
-Determines the version from the tag, sets `is-prerelease` flag.
-
-### 2. build (parallel, 5 targets)
-
-| Target | Platform | Tool |
-|--------|----------|------|
-| `x86_64-unknown-linux-gnu` | Linux x64 | `cargo` |
-| `aarch64-unknown-linux-gnu` | Linux ARM64 | `cross` |
-| `x86_64-apple-darwin` | macOS Intel | `cargo` |
-| `aarch64-apple-darwin` | macOS Apple Silicon | `cargo` |
-| `x86_64-pc-windows-msvc` | Windows x64 | `cargo` |
-
-Both `mediagit` and `mediagit-server` binaries are built and archived.
-
-> **Note**: Windows ARM64 (`aarch64-pc-windows-msvc`) is not released — `cross-rs` does not support Windows targets. Windows ARM64 users should build from source.
-
-### 3. installers
-Generates `install.sh` (Unix) and `install.ps1` (Windows) scripts.
-
-### 4. release
-Creates the GitHub Release with all archives, checksums, and installer scripts.
-Only runs on tag push (not `workflow_dispatch`).
-
-### 5. publish-crates — currently disabled
-
-**This job is commented out in `release.yml`** ("Crate publishing to
-crates.io is disabled for now. Uncomment the publish-crates job below when
-ready to publish."). Tagging a release today does **not** publish anything to
-crates.io. The job as written, for when it is re-enabled, would publish all
-11 crates to crates.io in dependency order, only for stable releases
-(`is-prerelease == false`):
-
-**Publish order** (respects internal dependency tiers):
-1. Tier 0: `mediagit-config`, `mediagit-security`, `mediagit-observability`, `mediagit-compression`, `mediagit-storage`, `mediagit-media`
-2. Tier 1: `mediagit-versioning`, `mediagit-metrics`
-3. Tier 2: `mediagit-protocol`
-4. Tier 3: `mediagit-server`, `mediagit-cli`
-
-The publish step uses retry logic (3 attempts, 60s between) and 30s delays between crates for crates.io index propagation.
-
-### 6. docker
-Builds and pushes multi-arch Docker images to GHCR (`ghcr.io/winnyboy5/mediagit-core`).
-Tags: `latest` (stable only), semver `X.Y.Z`, `X.Y`, `X`.
-
-## Required Secrets
-
-| Secret | Value |
+| System | Files |
 |--------|-------|
-| `CARGO_REGISTRY_TOKEN` | crates.io API token with publish scope |
-| `GITHUB_TOKEN` | Auto-provided by GitHub Actions |
+| Linux | `.deb` and AppImage |
+| macOS | `.dmg` |
+| Windows | NSIS `.exe` and MSI |
 
-## Dry Run
+The bundles are not code-signed yet. Say so in the release notes, because every system warns on the first run.
 
-Test the release workflow without publishing:
+The MSI only takes numeric versions. The workflow maps `-rc.N` to a fourth number N, and a final release to 1000. So `0.9.0-rc.1` becomes `0.9.0.1`, and `0.9.0` becomes `0.9.0.1000`. Other pre-release forms fail the Windows build.
 
-1. Go to **Actions → Release → Run workflow**
-2. Check **Dry run** checkbox
-3. Click **Run workflow**
+## Test the workflow without publishing
 
-The dry run builds all binaries and creates a pre-release with tag `dry-run`. No crates are published and no Docker images are pushed.
+1. Open the Actions tab, then the Release workflow.
+2. Choose **Run workflow** and tick **Dry run**.
 
-## Post-Release
+A dry run builds the archives and the install scripts as workflow artifacts. It creates no GitHub Release, updates no Homebrew tap and pushes no Docker image. Those jobs only run for a pushed tag.
 
-After a successful release:
+The desktop workflow works the same way: a manual run builds the bundles as artifacts only.
 
-1. Verify [GitHub Releases](https://github.com/winnyboy5/mediagit-core/releases) has all assets
-2. (Skip while `publish-crates` stays disabled — see above) Verify crates on [crates.io](https://crates.io/crates/mediagit-cli)
-3. Verify Docker image: `docker pull ghcr.io/winnyboy5/mediagit-core:latest`
-4. Update the [documentation site](https://winnyboy5.github.io/mediagit-core) if needed
-5. Announce on Discord/community channels
+## Secrets the workflows use
 
-## Hotfix Releases
+| Secret | Used for |
+|--------|----------|
+| `GITHUB_TOKEN` | Provided by GitHub. Creates the release and pushes the Docker image |
+| `HOMEBREW_TAP_TOKEN` | Optional. Write access to `winnyboy5/homebrew-tap` |
 
-For critical bug fixes on a stable release:
+## After the release
 
-```bash
-# Create the hotfix branch from the tag being patched. Name it for the version
-# it will PRODUCE, not the one it branches from — this example used to say
-# hotfix/v0.3.0 while tagging v0.3.1 off it.
-git checkout -b hotfix/v0.3.1 v0.3.0-rc.5
+1. Check that the GitHub Release has all five archives, their `.sha256` files and both install scripts.
+2. Test the install script:
 
-# Apply the fix, test, commit
-# ...
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 sh
+   takewhale --version
+   ```
 
-# Tag and push
-git tag -a v0.3.1 -m "Hotfix v0.3.1: fix critical bug"
-git push origin v0.3.1
+3. Test the Docker image:
 
-# Merge fix back to main
-git checkout main
-git merge hotfix/v0.3.1
-git push origin main
-```
+   ```bash
+   docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 --version
+   ```
+
+4. If the `homebrew` job ran, test `brew install winnyboy5/tap/takewhale`.
+
+## Fix a released version
+
+1. Create a branch from the tag you are fixing. Name it after the version it will produce:
+
+   ```bash
+   git checkout -b hotfix/v0.9.0-rc.2 v0.9.0-rc.1
+   ```
+
+2. Make the fix, test it and commit it.
+3. Bump the version with `./scripts/bump-version.sh 0.9.0-rc.2`, then commit.
+4. Tag `v0.9.0-rc.2` and push the tag.
+5. Bring the fix back into `main`.
+
+> **Warning:** Do not reuse a tag that was already released. Make a new version instead.

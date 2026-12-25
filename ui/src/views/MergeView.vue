@@ -75,7 +75,7 @@ const theirsMissing = computed(() => !merge.theirsCommit)
   <section class="merge" :aria-busy="merge.busy || undefined">
     <header class="head">
       <div class="ttl">
-        <h2 class="pt sr-only">Merge &amp; conflicts</h2>
+        <h2 class="pt sr-only">Merge</h2>
       </div>
       <div class="tools">
         <template v-if="merge.active">
@@ -100,7 +100,7 @@ const theirsMissing = computed(() => !merge.theirsCommit)
     <div v-else-if="merge.active" class="panel">
       <div class="summary" data-testid="merge-summary">
         <strong>Merging {{ merge.theirsName ?? 'another branch' }} into {{ branches.current ?? 'this branch' }}</strong>
-        <span class="muted">{{ merge.conflicts.length - merge.resolved }} of {{ merge.conflicts.length }} files need a decision · {{ merge.resolved }} resolved</span>
+        <span class="muted" role="status">{{ merge.conflicts.length - merge.resolved }} of {{ merge.conflicts.length }} files need a decision · {{ merge.resolved }} resolved</span>
         <ProgressBar label="Conflicts resolved" :value="merge.resolved" :max="merge.conflicts.length || 1" />
       </div>
       <p v-if="theirsMissing" class="note">This merge was started elsewhere, so only your version can be chosen here. Cancel the merge and start it again to pick theirs.</p>
@@ -109,7 +109,7 @@ const theirsMissing = computed(() => !merge.theirsCommit)
           <StatusBadge status="conflict" />
           <div class="nm">
             <span class="mono path">{{ c.path }}</span>
-            <span class="muted">{{ conflictReason(c.kind) }}</span>
+            <span v-if="!c.resolved" class="muted">{{ conflictReason(c.kind) }}</span>
             <span v-if="missingSide(c.kind)" class="muted">{{ REASONS[missingSide(c.kind)!] }}</span>
           </div>
           <span class="kept">
@@ -159,7 +159,7 @@ const theirsMissing = computed(() => !merge.theirsCommit)
         <Button variant="primary" :disabled="merge.busy || !others.length" @click="openStart">Start a merge</Button>
         <p v-if="!others.length" class="muted">There is no other branch to merge yet.</p>
       </EmptyState>
-      <!-- The status report does not say whether a merge is under way, so these stay behind a disclosure. -->
+      <!-- A stopped merge shows above; these are for one the status did not report. -->
       <MoreOptions class="resume" label="Merge started in another tool?">
         <div class="resume-acts">
           <Button size="sm" :disabled="merge.busy" @click="merge.continue()">Finish merge</Button>
@@ -195,6 +195,7 @@ const theirsMissing = computed(() => !merge.theirsCommit)
       title="Cancel this merge?"
       description="Your choices are discarded and your files go back to how they were before the merge started."
       confirm-label="Cancel merge"
+      cancel-label="Keep merging"
       destructive
       @confirm="merge.abort()"
     />

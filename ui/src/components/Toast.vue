@@ -1,54 +1,54 @@
 <script setup lang="ts">
 import { ToastAction, ToastClose, ToastDescription, ToastProvider, ToastRoot, ToastTitle, ToastViewport } from 'reka-ui'
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-vue-next'
-import { useToast } from './useToast'
+import { TOAST_MS, toastDuration, useToast } from './useToast'
 
 const { items, dismiss } = useToast()
 const ICON = { success: CircleCheck, warning: TriangleAlert, error: CircleAlert, info: Info }
 </script>
 
 <template>
-  <ToastProvider :duration="6000" label="Notifications">
+  <ToastProvider :duration="TOAST_MS" label="Notifications">
     <ToastRoot
       v-for="t in items"
       :key="t.id"
-      class="mg-toast"
-      :class="`mg-${t.kind}`"
+      class="tw-toast"
+      :class="`tw-${t.kind}`"
       type="background"
-      :duration="t.kind === 'error' ? 2 ** 31 - 1 : 5000"
+      :duration="toastDuration(t)"
       @update:open="(o: boolean) => !o && dismiss(t.id)"
     >
-      <component :is="ICON[t.kind]" class="mg-ico" :size="20" aria-hidden="true" />
-      <div class="mg-txt">
-        <ToastTitle class="mg-t">{{ t.title }}</ToastTitle>
-        <ToastDescription v-if="t.description" class="mg-d">{{ t.description }}</ToastDescription>
+      <component :is="ICON[t.kind]" class="tw-ico" :size="20" aria-hidden="true" />
+      <div class="tw-txt">
+        <ToastTitle class="tw-t">{{ t.title }}</ToastTitle>
+        <ToastDescription v-if="t.description" class="tw-d" :tabindex="t.description.length > 200 ? 0 : undefined">{{ t.description }}</ToastDescription>
         <ToastAction v-if="t.action" as-child :alt-text="t.action.label">
-          <button type="button" class="mg-act" @click="t.action.run(); dismiss(t.id)">{{ t.action.label }}</button>
+          <button type="button" class="tw-act" @click="t.action.run(); dismiss(t.id)">{{ t.action.label }}</button>
         </ToastAction>
       </div>
-      <ToastClose class="mg-x" aria-label="Dismiss"><X :size="16" /></ToastClose>
+      <ToastClose class="tw-x" aria-label="Dismiss"><X :size="16" /></ToastClose>
     </ToastRoot>
-    <ToastViewport class="mg-viewport" />
+    <ToastViewport class="tw-viewport" />
   </ToastProvider>
 </template>
 
 <style>
 /* Unscoped: reka renders the viewport list and toast roots outside this component's scope id. */
-.mg-viewport {
+.tw-viewport {
   position: fixed;
-  right: var(--space-6);
-  top: calc(var(--space-6) + 48px); /* under the hub header, clear of the Save dock at the bottom */
+  left: var(--space-3);
+  /* over the sidebar, above Settings and Activity: clear of page buttons and the Save dock */
+  bottom: calc(var(--row-h-hub) + var(--control-h) + var(--space-8));
   z-index: 80;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  width: 380px;
-  max-width: calc(100vw - var(--space-8));
+  width: calc(var(--sidebar-w) - 2 * var(--space-3));
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.mg-toast {
+.tw-toast {
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
@@ -59,35 +59,39 @@ const ICON = { success: CircleCheck, warning: TriangleAlert, error: CircleAlert,
   color: var(--text);
   box-shadow: var(--shadow-2);
 }
-.mg-ico {
+.tw-ico {
   flex: none;
   margin-top: 1px;
 }
-.mg-success .mg-ico {
+.tw-success .tw-ico {
   color: var(--success);
 }
-.mg-warning .mg-ico {
+.tw-warning .tw-ico {
   color: var(--modified);
 }
-.mg-error .mg-ico {
+.tw-error .tw-ico {
   color: var(--danger);
 }
-.mg-info .mg-ico {
+.tw-info .tw-ico {
   color: var(--accent);
 }
-.mg-txt {
+.tw-txt {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere; /* long paths in a narrow toast */
 }
-.mg-t {
+.tw-t {
   font-weight: 600;
 }
-.mg-d {
+.tw-d {
   margin-top: var(--space-1);
   color: var(--text-muted);
   font-size: var(--fs-sm);
+  /* a list of long paths scrolls instead of growing up the window */
+  max-height: 9em;
+  overflow-y: auto;
 }
-.mg-act {
+.tw-act {
   margin-top: var(--space-2);
   padding: 0 var(--space-3);
   height: var(--control-h-sm);
@@ -98,10 +102,10 @@ const ICON = { success: CircleCheck, warning: TriangleAlert, error: CircleAlert,
   font: inherit;
   cursor: pointer;
 }
-.mg-act:hover {
+.tw-act:hover {
   background: var(--surface-2);
 }
-.mg-x {
+.tw-x {
   display: grid;
   place-items: center;
   width: var(--control-h-sm);
@@ -113,12 +117,12 @@ const ICON = { success: CircleCheck, warning: TriangleAlert, error: CircleAlert,
   color: var(--text-muted);
   cursor: pointer;
 }
-.mg-x:hover {
+.tw-x:hover {
   background: var(--surface-2);
   color: var(--text);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .mg-toast[data-state='open'] {
+  .tw-toast[data-state='open'] {
     animation: slide var(--dur) var(--ease);
   }
 }

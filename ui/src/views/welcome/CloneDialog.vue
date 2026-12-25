@@ -6,6 +6,7 @@ import Dialog from '@/components/Dialog.vue'
 import ErrorState from '@/components/ErrorState.vue'
 import MoreOptions from '@/components/MoreOptions.vue'
 import { refNameError } from '@/lib/inspect'
+import { lateError, missingHint } from '@/lib/lateError'
 import ProgressBar from '@/components/ProgressBar.vue'
 import ServerPicker from '@/components/ServerPicker.vue'
 import TextField from '@/components/TextField.vue'
@@ -30,9 +31,24 @@ const running = computed(() => op.value?.status === 'running')
 // Finished bars are decided; only the ones still moving are shown.
 const bars = computed(() => (op.value ? [...op.value.bars.values()].filter((b) => !b.done) : []))
 const urlError = computed(() => (url.value && !/^https?:\/\/[^\s/]+/.test(url.value) && !/^([a-zA-Z]:)?[\\/]/.test(url.value) ? 'Use an http(s) address or a local folder path' : undefined))
+// #225: errors wait for a pause in typing; the disabled Clone says what is missing.
+const urlLate = lateError(urlError)
+const branchLate = lateError(branchError)
+const why = computed(() =>
+  missingHint([
+    [!!url.value, 'Enter the repository address or pick a server.'],
+    [!urlError.value, 'Fix the repository address.'],
+    [!!dest.value, 'Choose a folder to save into.'],
+    [!branchError.value, 'Fix the branch name under More options.'],
+  ]),
+)
 
 watch(open, (o) => {
-  if (o && !running.value) error.value = null
+  if (o && !running.value) {
+    error.value = null
+    urlLate.reset()
+    branchLate.reset()
+  }
 })
 
 async function browse() {
@@ -41,45 +57,56 @@ async function browse() {
 }
 
 async function submit() {
+  urlLate.now()
+  branchLate.now()
   if (running.value || !url.value || !dest.value || urlError.value || branchError.value) return
   error.value = null
   const target = dest.value
+  // Fixed now: a Retry clones what was asked, not what the form says by then.
+  const from = url.value
+  const first = branch.value.trim() || undefined
   let id = ''
-  try {
-    await ops.track(
-      { kind: 'clone', bannered: true, label: `Clone ${baseName(url.value)}`, cancel: () => api.cancelOp(id) },
+  const clone = (): Promise<unknown> =>
+    ops.track(
+      { kind: 'clone', bannered: true, label: `Clone ${baseName(from)}`, cancel: () => api.cancelOp(id), retry: () => { if (!running.value) void finish().catch(() => {}) } },
       (report, opIdent) => {
         id = opIdent
         opId.value = opIdent
-        return api.clone(url.value, target, opIdent, report, branch.value.trim() || undefined)
+        return api.clone(from, target, opIdent, report, first)
       },
       () => `Cloned into ${target}`,
     )
+  const finish = async () => {
+    await clone()
+    error.value = null
+    open.value = false
+    await openPath(target)
+  }
+  try {
+    await finish()
   } catch (e) {
     const err = toApiError(e)
     if (err.code !== 'cancelled') error.value = err
-    return
   }
-  open.value = false
-  await openPath(target)
 }
 </script>
 
 <template>
-  <Dialog v-model:open="open" title="Clone repository" description="Download a repository and all its history to this computer.">
+  <Dialog v-model:open="open" :dismissable="!running" title="Clone repository" description="Download a repository and all its history to this computer.">
     <form v-if="!running" class="form" @submit.prevent="submit">
-      <ServerPicker v-model="url" typed-label="Repository URL" :typed-error="urlError" />
+      <ServerPicker v-model="url" typed-label="Repository URL" :typed-error="urlLate.shown.value" />
       <div class="dest">
         <TextField v-model="dest" label="Save into" placeholder="D:\Projects\hero-film" mono />
         <Button @click="browse">Browse…</Button>
       </div>
       <MoreOptions data-testid="clone-more">
-        <TextField v-model="branch" label="Branch to check out" hint="Leave empty for main." flag="--branch" placeholder="main" :error="branchError" mono />
+        <TextField v-model="branch" label="Branch to check out" hint="Leave empty for main." flag="--branch" placeholder="main" :error="branchLate.shown.value" mono />
       </MoreOptions>
       <ErrorState v-if="error" :code="error.code" :message="error.message" :details="error.details" @retry="submit" />
       <div class="foot">
+        <p v-if="why" id="clone-why" class="why">{{ why }}</p>
         <Button @click="open = false">Cancel</Button>
-        <Button type="submit" variant="primary" :disabled="!url || !dest || !!urlError || !!branchError">Clone</Button>
+        <Button type="submit" variant="primary" :disabled="!!why" :aria-describedby="why ? 'clone-why' : undefined">Clone</Button>
       </div>
     </form>
 
@@ -94,7 +121,7 @@ async function submit() {
       </ul>
       <ProgressBar v-if="!bars.length" label="Clone" :value="null" />
       <div class="foot">
-        <Button variant="danger" @click="ops.cancel(op!.id)">Cancel clone</Button>
+        <Button variant="secondary" @click="ops.cancel(op!.id)">Cancel clone</Button>
       </div>
     </div>
   </Dialog>
@@ -114,6 +141,7 @@ async function submit() {
 }
 .foot {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--space-3);
 }
@@ -131,5 +159,10 @@ ul {
 li {
   display: grid;
   gap: var(--space-1);
+}
+.why {
+  margin: 0 auto 0 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
 }
 </style>

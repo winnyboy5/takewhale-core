@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectFocusRing, expectNoAxeViolations } from './helpers'
 import { fixture, healthy, ipcCalls, ipcRelease, mockIpc, RECENT } from './ipc-mock'
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
 const row = (page: Page, path: string) => page.locator(`[data-file="${path}"]`)
 
 async function boot(page: Page, commands: Record<string, unknown> = {}, scripts: Record<string, unknown[]> = {}) {
@@ -12,7 +12,7 @@ async function boot(page: Page, commands: Record<string, unknown> = {}, scripts:
     storage: REPO,
   })
   await page.goto('/#/merge', { waitUntil: 'domcontentloaded' })
-  await expect(page.getByRole('heading', { name: 'Merge & conflicts', level: 2 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Merge', level: 2 })).toBeVisible()
 }
 
 /** Open the dialog and start merging feature/grade (the first other branch). */
@@ -157,7 +157,7 @@ test.describe('Merge: conflicts', () => {
     await expect(dlg).toContainText('Cancel this merge?')
     await expect(dlg).toContainText('go back to how they were')
     await expectNoAxeViolations(page)
-    await dlg.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await dlg.getByRole('button', { name: 'Keep merging' }).click()
     expect(await ipcCalls(page, 'repo_merge_control')).toHaveLength(0)
     await page.getByRole('button', { name: 'Cancel merge' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel merge' }).click()

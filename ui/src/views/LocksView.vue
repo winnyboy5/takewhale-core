@@ -1,19 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Lock, LockOpen } from 'lucide-vue-next'
-import { errorAction } from '@/lib/errorActions'
+import { LockOpen } from 'lucide-vue-next'
+import { bannerAction } from '@/lib/errorActions'
 import { useFocusRefresh } from '@/lib/focusRefresh'
 import AlertDialog from '@/components/AlertDialog.vue'
 import Button from '@/components/Button.vue'
-import Dialog from '@/components/Dialog.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import ErrorState from '@/components/ErrorState.vue'
 import FileIcon from '@/components/FileIcon.vue'
-import MoreOptions from '@/components/MoreOptions.vue'
 import Select from '@/components/Select.vue'
 import SegmentedControl from '@/components/SegmentedControl.vue'
 import SkeletonRows from '@/components/SkeletonRows.vue'
-import TextField from '@/components/TextField.vue'
 import { timeAgo } from '@/lib/persist'
 import { useIdentityStore } from '@/stores/identity'
 import { useSyncStore } from '@/stores/sync'
@@ -38,14 +35,12 @@ const FILTERS = [
 ]
 const filter = ref<LockFilter>('all')
 const shown = computed(() => filterLocks(locks.locks, filter.value, locks.names))
-const errAction = computed(() => (locks.actionError ? errorAction(locks.actionError.code, () => locks.retry?.()) : undefined))
+const bannerAct = computed(() => (locks.actionError ? bannerAction(locks.actionError.code, locks.retry ? () => locks.retry?.() : undefined) : undefined))
 const firstLoad = computed(() => !locks.loaded && !locks.error)
 const isMine = (l: LockReport) => locks.isMine(l)
 
-// Lock a file -----------------------------------------------------------
-const lockOpen = ref(false)
-const lockPath = ref('')
-const lockOwner = ref('')
+// Locking happens from the file itself (Files, inspector): one click, with your saved
+// name on no-sign-in servers and your account on signed-in ones (#206).
 // Which remote the locks live on; only worth a picker when there is a choice.
 const remoteOptions = computed(() => sync.remotes.map((r) => ({ value: r.name, label: r.name })))
 const remotePick = computed({
@@ -55,26 +50,6 @@ const remotePick = computed({
     void locks.refresh()
   },
 })
-const lockError = computed(() => {
-  const p = lockPath.value.trim()
-  if (!p) return undefined
-  if (p.startsWith('/') || p.startsWith('-') || p.split('/').includes('..')) return 'Use a path inside the project, like art/hero.psd'
-  return locks.byPath.has(p) ? 'This file is already locked' : undefined
-})
-function openLock() {
-  locks.actionError = null
-  lockOpen.value = true
-}
-async function lockFile() {
-  const p = lockPath.value.trim().replace(/\\/g, '/')
-  if (!p || lockError.value || locks.busy) return
-  if (await locks.lock(p, lockOwner.value)) {
-    lockOpen.value = false
-    lockPath.value = ''
-    lockOwner.value = ''
-  }
-}
-
 // Force unlock ----------------------------------------------------------
 // `forcing` outlives the dialog: the confirm click closes it before our handler runs.
 const forcing = ref<LockReport | null>(null)
@@ -94,13 +69,12 @@ function askForce(l: LockReport) {
       <div class="tools">
         <Select v-if="sync.remotes.length > 1" v-model="remotePick" label="Remote" :options="remoteOptions" />
         <SegmentedControl v-model="filter" label="Whose locks" :options="FILTERS" />
-        <Button variant="secondary" :disabled="!!locks.busy" @click="openLock"><Lock :size="16" aria-hidden="true" /> Lock a file</Button>
       </div>
     </header>
 
     <div v-if="locks.actionError" class="banner" role="alert">
       <span>{{ locks.actionError.message }}</span>
-      <Button v-if="errAction" size="sm" variant="secondary" @click="errAction.run">{{ errAction.label }}</Button>
+      <Button v-if="bannerAct" size="sm" variant="secondary" @click="bannerAct.run">{{ bannerAct.label }}</Button>
       <Button size="sm" variant="ghost" @click="locks.actionError = null">Dismiss</Button>
     </div>
 
@@ -109,15 +83,14 @@ function askForce(l: LockReport) {
       <ErrorState :code="locks.error.code" :message="locks.error.message" :details="locks.error.details" @retry="locks.refresh()" />
     </div>
     <div v-else-if="!locks.locks.length" class="pad">
-      <EmptyState title="Nothing is locked" description="Lock a file before you edit it so nobody else changes it at the same time.">
+      <EmptyState title="Nothing is locked" description="Lock a file before you edit it so nobody else changes it at the same time: select it in Files and choose Lock this file.">
         <template #icon><LockOpen :size="24" /></template>
-        <Button variant="primary" @click="openLock">Lock a file</Button>
       </EmptyState>
     </div>
     <div v-else-if="!shown.length" class="pad">
       <EmptyState
         :title="filter === 'mine' ? 'You have no locks' : 'Nobody else has locks'"
-        :description="filter === 'mine' && !locks.names.length ? 'Sign in or set your name in Settings so MediaGit knows which locks are yours.' : 'Choose All to see every lock.'"
+        :description="filter === 'mine' && !locks.names.length ? 'Sign in or set your name in Settings so Takewhale knows which locks are yours.' : 'Choose All to see every lock.'"
       />
     </div>
 
@@ -148,24 +121,10 @@ function askForce(l: LockReport) {
       </table>
     </div>
 
-    <Dialog v-model:open="lockOpen" title="Lock a file" description="Others can still look at the file, but they cannot save changes to it until you unlock it.">
-      <form id="lock-file" class="form" @submit.prevent="lockFile">
-        <TextField v-model="lockPath" label="File path" placeholder="e.g. art/hero.psd" :error="lockError" hint="Relative to the project folder" mono />
-        <MoreOptions data-testid="lock-more">
-          <TextField v-model="lockOwner" label="Lock as" hint="A name for no-sign-in servers; signed-in servers use your account." flag="--owner" mono />
-        </MoreOptions>
-        <p v-if="locks.actionError && lockOpen" class="derr" role="alert">{{ locks.actionError.message }}</p>
-      </form>
-      <template #footer>
-        <Button @click="lockOpen = false">Cancel</Button>
-        <Button type="submit" form="lock-file" variant="primary" :disabled="!lockPath.trim() || !!lockError || !!locks.busy" :loading="!!locks.busy">Lock file</Button>
-      </template>
-    </Dialog>
-
     <AlertDialog
       v-model:open="forceOpen"
       :title="`Force unlock ${forcing?.path ?? ''}?`"
-      :description="`${forcing?.owner ?? 'Someone'} locked this file ${forcing ? timeAgo(forcing.created_at * 1000) : ''}. If you take the lock away, they may be editing it right now and can lose changes they have not saved, or overwrite yours. This needs permission to manage the project.`"
+      :description="`${forcing?.owner ?? 'Someone'} locked this file ${forcing ? timeAgo(forcing.created_at * 1000) : ''}. If you take the lock away, they may be editing it right now and can lose changes they have not saved, or overwrite yours. This needs permission to manage the repository.`"
       confirm-label="Force unlock"
       destructive
       @confirm="forcing && locks.unlock(forcing, true)"
@@ -278,14 +237,5 @@ tr:last-child td {
   color: var(--text);
   font-size: var(--fs-xs);
   font-weight: 600;
-}
-.form {
-  display: grid;
-  gap: var(--space-3);
-}
-.derr {
-  margin: 0;
-  color: var(--danger);
-  font-size: var(--fs-sm);
 }
 </style>

@@ -85,10 +85,11 @@ export function newRepoCheck(name: string, existing: string[]): { error: string 
 }
 
 // Create with "Share on a server": the branch is published after the first saved version, not before there is one.
-const PENDING = 'mg.pendingPublish'
+const PENDING = 'tw.pendingPublish'
 export function markPendingPublish(path: string) {
   save(PENDING, [...new Set([...load<string[]>(PENDING, []), path])])
 }
+export const isPendingPublish = (path: string) => load<string[]>(PENDING, []).includes(path)
 /** True once for a repository that was waiting for its first publish. */
 export function takePendingPublish(path: string): boolean {
   const all = load<string[]>(PENDING, [])

@@ -14,6 +14,7 @@ import SkeletonRows from '@/components/SkeletonRows.vue'
 import Select from '@/components/Select.vue'
 import TagPill from '@/components/TagPill.vue'
 import TextField from '@/components/TextField.vue'
+import { unreadableFiles } from '@/lib/staging'
 import { refNameError } from '@/lib/inspect'
 import { usePickStore } from '@/stores/advanced'
 import { useCompareStore } from '@/stores/compare'
@@ -82,7 +83,11 @@ function openTag() {
 async function doTag() {
   const c = commit.value
   if (!c || !tagName.value || tagError.value) return
-  if (await tags.createTag(tagName.value, { commit: c.oid, message: '', tagger: null, email: null, force: false, confirmed: false })) tagOpen.value = false
+  const name = tagName.value
+  // A Retry leaves the dialog open when it holds another name by now.
+  await tags.createTag(name, { commit: c.oid, message: '', tagger: null, email: null, force: false, confirmed: false }, () => {
+    if (tagName.value === name) tagOpen.value = false
+  })
 }
 
 // Copy this version to a branch ----------------------------------------------
@@ -127,7 +132,8 @@ async function switchAndCopy() {
   const c = commit.value
   const b = clashOn.value
   if (!c || !b) return
-  if (!(await branches.switchTo(b))) return
+  // No Retry: it would switch and leave out the copy, which was asked in a dialog.
+  if (!(await branches.switchTo(b, undefined, false))) return
   copyOpen.value = false
   await pickStore.start(c.oid)
   if (pickStore.active) void router.push('/settings/advanced')
@@ -145,6 +151,12 @@ function pick(f: { path: string; size: number | null; status: FileStatus }) {
 
 // `switching` outlives the dialog: the confirm click closes it before our handler runs.
 const switching = ref<string | null>(null)
+// The engine refuses to switch while it cannot read a file.
+const switchText = computed(() => {
+  const u = unreadableFiles(repo.status)
+  const refused = u ? ` ${u.said}, so the switch will be refused until ${u.them} can be read.` : ''
+  return `Your files change to match that branch. If you have unsaved changes the switch is refused and nothing is lost.${refused}`
+})
 const switchOpen = ref(false)
 function askSwitch(name: string) {
   switching.value = name
@@ -240,7 +252,7 @@ function askSwitch(name: string) {
     <AlertDialog
       v-model:open="switchOpen"
       :title="`Switch to ${switching ?? ''}?`"
-      description="Your files change to match that branch. If you have unsaved changes the switch is refused and nothing is lost."
+      :description="switchText"
       confirm-label="Switch branch"
       @confirm="switching && branches.switchTo(switching)"
     />

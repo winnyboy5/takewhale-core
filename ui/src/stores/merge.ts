@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, type MergeOpts, type MergeReport, type MergeStrategy } from '@/api'
-import { mergeSummary, toConflicts, type Conflict, type Side } from '@/lib/merge'
+import { followStatus, mergeUnresolved } from '@/lib/followStatus'
+import { mergeSummary, sideError, toConflicts, type Conflict, type Side } from '@/lib/merge'
 import { useAction } from './action'
 import { useBranchesStore } from './branches'
 import { useRepoStore } from './repo'
@@ -10,7 +11,7 @@ import { useRepoStore } from './repo'
 export const useMergeStore = defineStore('merge', () => {
   const repo = useRepoStore()
   const branches = useBranchesStore()
-  const { busy, error, running, run } = useAction(() => branches.refresh())
+  const { busy, error, running, retry, run } = useAction(() => branches.refresh())
 
   /** A merge stopped on conflicts and is waiting for decisions. */
   const active = ref(false)
@@ -19,6 +20,8 @@ export const useMergeStore = defineStore('merge', () => {
   /** Commit of the branch being merged in; needed to take "their" version of a file. */
   const theirsOid = ref<string | null>(null)
   const last = ref<MergeReport | null>(null)
+  /** The commit the state here belongs to, to notice another operation in its place. */
+  let from: string | null = null
   /** Their commit: remembered from the start, else the one the repo says is being merged. */
   const theirsCommit = computed(() => theirsOid.value ?? repo.status?.operation?.theirs ?? null)
 
@@ -33,6 +36,7 @@ export const useMergeStore = defineStore('merge', () => {
     if (r.status === 'conflict' || r.status === 'not_committed') {
       active.value = true
       conflicts.value = toConflicts(r.conflicts)
+      from = oid
       if (name) {
         theirsName.value = name
         theirsOid.value = oid
@@ -45,13 +49,9 @@ export const useMergeStore = defineStore('merge', () => {
     }
   }
 
-  const isStopped = (r: MergeReport) => r.status === 'conflict'
-
-  /** Repeats the failed start or finish, for the button that fixes the error (such as the missing author). */
-  const retry = ref<(() => void) | undefined>()
+  const isStopped = (r: MergeReport) => r.status === 'conflict' && 'decide'
 
   async function start(name: string, strategy: MergeStrategy, opts: MergeOpts = {}) {
-    retry.value = () => void start(name, strategy, opts)
     const oid = branches.list.find((b) => b.name === name)?.oid ?? null
     const r = await run(`Merge ${name}`, (root, report) => api.merge(root, name, strategy, opts, report), mergeSummary, isStopped)
     // A squash leaves no MERGE_HEAD, so there is nothing to Finish or Cancel: just show the report.
@@ -66,17 +66,20 @@ export const useMergeStore = defineStore('merge', () => {
     const ours = repo.status?.operation?.ours_commit ?? 'HEAD'
     const r = await run(
       `Keep ${label} of ${path}`,
-      (root) => api.mergeResolve(root, path, side, ours, oid ?? ''),
+      (root) => api.mergeResolve(root, path, side, ours, oid ?? '').catch(sideError(path, label)),
       () => `Kept ${label}`,
+      undefined,
+      false,
+      true, // no toast per file: it would cover Finish and Cancel
+      true,
     )
     if (r) conflicts.value = conflicts.value.map((c) => (c.path === path ? { ...c, resolved: side } : c))
     return !!r
   }
 
-  async function control(action: 'continue' | 'abort') {
+  async function control(action: 'continue' | 'abort'): Promise<boolean> {
     const label = action === 'continue' ? 'Finish merge' : 'Cancel merge'
-    retry.value = () => void control(action)
-    const r = await run(label, (root, report) => api.mergeControl(root, action, report), mergeSummary, isStopped)
+    const r = await run(label, (root, report) => api.mergeControl(root, action, report), mergeSummary, isStopped, action === 'continue' && (() => control(action)))
     if (r) apply(r.value, null, null)
     return !!r
   }
@@ -90,6 +93,32 @@ export const useMergeStore = defineStore('merge', () => {
       theirsOid.value = null
       last.value = null
       error.value = null
+    },
+  )
+  // A merge found stopped, for example after a restart: the status names the files still to decide.
+  followStatus(
+    'merge',
+    busy,
+    (s) => {
+      const theirs = s.operation!.theirs
+      if (!active.value || (from && theirs !== from)) {
+        active.value = true
+        conflicts.value = (s.unresolved ?? []).map((path) => ({ path, kind: '', resolved: null }))
+        theirsName.value = null
+        theirsOid.value = null
+        last.value = null
+      } else if (s.unresolved) {
+        conflicts.value = mergeUnresolved<Conflict>(conflicts.value, s.unresolved, (path) => ({ path, kind: '', resolved: null }))
+      }
+      from = theirs
+    },
+    () => {
+      // Still held as stopped, so it ended elsewhere: the old report says nothing about how.
+      if (active.value) last.value = null
+      active.value = false
+      conflicts.value = []
+      theirsName.value = null
+      theirsOid.value = null
     },
   )
 

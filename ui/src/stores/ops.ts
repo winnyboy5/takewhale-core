@@ -1,9 +1,10 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import type { ApiError, Progress } from '@/api'
 import { toApiError } from '@/api'
-import { useToast } from '@/components/useToast'
+import { useToast, type ToastItem } from '@/components/useToast'
 import { errorAction } from '@/lib/errorActions'
+import { useRepoStore } from './repo'
 
 export type OpKind = 'push' | 'pull' | 'fetch' | 'clone' | 'add' | 'commit' | 'init' | 'download' | 'other'
 export type OpStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
@@ -35,6 +36,9 @@ export interface Bar {
   samples: Sample[]
 }
 
+/** How a result that is not a clean success ended: `'decide'` = stopped, waiting for the person. */
+export type Warn = boolean | 'decide'
+
 export interface Op {
   id: string
   /** The view shows the result itself: record it in Activity but raise no toast. */
@@ -47,6 +51,10 @@ export interface Op {
   startedAt: number
   finishedAt?: number
   status: OpStatus
+  /** Ended with a warning; `'decide'` when it stopped and waits for the person. */
+  warn?: Warn
+  /** The project that was open when it began. */
+  root?: string | null
   error?: ApiError
   summary?: string
   /** Re-run a failed op; set by `track`. */
@@ -60,14 +68,17 @@ export interface OpSpec {
   label: string
   /** Backend cancel hook; only honoured for CANCELLABLE kinds. */
   cancel?: Op['cancel']
-  /** Store-level action Retry runs (keeps its busy guard and refresh); defaults to re-running `fn`. */
+  /**
+   * What Retry runs. Opt-in: without it a failed op has no Retry. Give it only to an action that is
+   * safe to repeat later without a question, and that keeps no secret.
+   */
   retry?: () => void
-  /** The call carries a secret: keep no closure that could re-run it (and so hold the secret). */
-  noRetry?: boolean
   /** The view shows the result itself: no toast on finish. */
   quiet?: boolean
   /** The view shows a failure in its own banner (with the same action button): no error toast. */
   bannered?: boolean
+  /** The success toast's button (Undo), asked for when the op succeeds. */
+  action?: () => ToastItem['action']
 }
 
 /** Bytes/s over the sample window, or null until two samples >= 2 s apart and 1% of the bytes exist. */
@@ -107,6 +118,15 @@ function applySample(bar: Bar, pos: number, now: number) {
 
 export const useOpsStore = defineStore('ops', () => {
   const ops = ref<Op[]>([])
+  const repo = useRepoStore()
+  // "Needs you" ends with the operation it was about, also when that was finished in a terminal.
+  watch(
+    () => repo.status,
+    (s) => {
+      if (s?.operation !== null) return
+      for (const o of ops.value) if (o.warn === 'decide' && o.root === repo.path) o.warn = false
+    },
+  )
   const toast = useToast()
   /** Reactive clock for anti-flicker; ticks only while something runs. */
   const now = ref(Date.now())
@@ -144,6 +164,7 @@ export const useOpsStore = defineStore('ops', () => {
       quiet: spec.quiet,
       bannered: spec.bannered,
       label: spec.label,
+      root: repo.path,
       phase: '',
       bars: new Map(),
       startedAt: at,
@@ -203,13 +224,14 @@ export const useOpsStore = defineStore('ops', () => {
     syncTaskbar()
   }
 
-  function finish(id: string, summary?: string, at = Date.now(), warn = false) {
+  function finish(id: string, summary?: string, at = Date.now(), warn: Warn = false, action?: ToastItem['action']) {
     const op = get(id)
     if (!op || op.status !== 'running') return
     for (const b of op.bars.values()) b.done = true
     op.summary = summary
+    op.warn = warn
     end(op, 'done', at)
-    if (!op.quiet) toast.push({ kind: warn ? 'warning' : 'success', title: op.label, description: summary })
+    if (!op.quiet) toast.push({ kind: warn ? 'warning' : 'success', title: op.label, description: summary, action })
   }
 
   function fail(id: string, error: ApiError, at = Date.now()) {
@@ -229,28 +251,22 @@ export const useOpsStore = defineStore('ops', () => {
     await op.cancel()
   }
 
-  /** Run `fn` as a tracked op: progress in, summary or error out; failed ops get `retry`. */
+  /** Run `fn` as a tracked op: progress in, summary or error out; failed ops get the spec's `retry`. */
   async function track<T>(
     spec: OpSpec,
     fn: (report: (p: Progress) => void, id: string) => Promise<T>,
     summarize?: (result: T) => string | undefined,
-    warn?: (result: T) => boolean,
+    warn?: (result: T) => Warn,
   ): Promise<T> {
     const id = begin(spec)
     try {
       const result = await fn((p) => progress(id, p), id)
-      finish(id, summarize?.(result), Date.now(), warn?.(result))
+      finish(id, summarize?.(result), Date.now(), warn?.(result), spec.action?.())
       return result
     } catch (e) {
       fail(id, toApiError(e))
       const op = get(id)
-      if (op && op.status === 'failed' && !spec.noRetry) {
-        op.retry =
-          spec.retry ??
-          (() => {
-            track(spec, fn, summarize, warn).catch(() => {})
-          })
-      }
+      if (op && op.status === 'failed') op.retry = spec.retry
       throw e
     }
   }

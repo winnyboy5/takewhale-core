@@ -17,8 +17,15 @@ const STATUS: Record<LsFilesEntry['status'], FileStatus | null> = {
 }
 
 /** ls-files entries as tree entries: only changed files carry a status. */
-export function toEntries(files: LsFilesEntry[]): FileEntry[] {
-  return files.map((f) => ({ path: f.path, status: STATUS[f.status], size: f.size, included: f.staged, ignored: f.status === 'ignored' }))
+export function toEntries(files: LsFilesEntry[], undecided: ReadonlySet<string> = new Set()): FileEntry[] {
+  const missing = new Set(undecided)
+  const out: FileEntry[] = files.map((f) => {
+    // An undecided file is not included, whatever the index says, and can be ticked to decide it.
+    const clash = missing.delete(f.path)
+    return { path: f.path, status: clash ? 'conflict' : STATUS[f.status], size: f.size, included: !clash && f.staged, ignored: f.status === 'ignored' }
+  })
+  // One the listing does not name (gone on this side) still needs its row to be decided.
+  return [...out, ...[...missing].map((path) => ({ path, status: 'conflict' as const, included: false }))]
 }
 
 /** Entries whose path contains every word of the query (case-insensitive); all of them for a blank query. */
@@ -42,14 +49,14 @@ export const useFilesStore = defineStore('files', () => {
   const loaded = ref(false)
   const error = ref<ApiError | null>(null)
   const query = ref('')
-  const showIgnored = ref<boolean>(load('mg.files.ignored', false))
+  const showIgnored = ref<boolean>(load('tw.files.ignored', false))
   const collapsed = ref<ReadonlySet<string>>(new Set())
   /** Rows picked with the mouse or keyboard, as `files:path`. */
   const selected = shallowRef<ReadonlySet<string>>(new Set())
   let seq = 0
 
   watch(showIgnored, (v) => {
-    save('mg.files.ignored', v)
+    save('tw.files.ignored', v)
     void refresh()
   })
 
@@ -61,7 +68,7 @@ export const useFilesStore = defineStore('files', () => {
     try {
       const r = await api.lsFiles(root, showIgnored.value)
       if (mine !== seq) return
-      entries.value = toEntries(r.files)
+      entries.value = toEntries(r.files, new Set(repo.status?.unresolved))
       error.value = null
       loaded.value = true
     } catch (e) {

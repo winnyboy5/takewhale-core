@@ -157,10 +157,10 @@ describe('changes options', () => {
     expect(api.add).toHaveBeenCalledWith('/repos/hero', ['.'], expect.objectContaining({ force: true, dryRun: false }), expect.any(Function), expect.any(String))
     c.addOpts.dryRun = true
     await c.stageAll()
-    expect(c.preview).toContain('3 files would be staged')
+    expect(c.preview).toContain('3 files would be included')
   })
 
-  it('save options reach commit; a message file replaces the message; preview keeps the message', async () => {
+  it('#204: a save sends only the message; it needs a message and an included change', async () => {
     await open()
     const c = useChangesStore()
     expect(c.canSave).toBe(true)
@@ -169,37 +169,17 @@ describe('changes options', () => {
     expect(c.canSave).toBe(false)
     useRepoStore().status = { ...useRepoStore().status, operation: undefined } as never
     expect(c.canSave).toBe(true)
+    expect('commitForm' in c).toBe(false)
+    expect('needsMessage' in c).toBe(false)
+    c.message = '   '
+    await c.commit()
+    expect(api.commit).not.toHaveBeenCalled()
     c.message = 'hello'
-    c.commitForm.signoff = true
-    c.commitForm.include = 'a.psd\r\n\nb.psd'
-    c.commitForm.dryRun = true
     api.commit.mockResolvedValue({ would_commit: true, staged: 1, deleted: 0, staged_paths: [], summary: 'hello' })
     await c.commit()
-    expect(api.commit).toHaveBeenCalledWith('/repos/hero', 'hello', { include: ['a.psd', 'b.psd'], signoff: true, dryRun: true })
-    expect(c.message).toBe('hello')
-    expect(c.preview).toContain('would save 1 file, 0 deletions')
-    c.message = ''
-    expect(c.needsMessage).toBe(true)
-    c.commitForm.messageFile = 'C:\\m.txt'
-    expect(c.needsMessage).toBe(false)
-  })
-
-  it('BUG-013: one-time save options reset after a real save, and stay after a preview', async () => {
-    await open()
-    const c = useChangesStore()
-    c.message = 'one'
-    Object.assign(c.commitForm, { author: 'Ana <a@x.io>', date: '2026-01-15T10:30:00Z', signoff: true, allowEmpty: true, all: true, include: 'a.psd', messageFile: 'C:\m.txt' })
-    c.commitForm.dryRun = true
-    api.commit.mockResolvedValue({ would_commit: true, staged: 1, deleted: 0, staged_paths: [], summary: 'one' })
-    await c.commit()
-    expect(c.commitForm.author).toBe('Ana <a@x.io>')
-    c.commitForm.dryRun = false
-    await c.commit()
-    expect(c.commitForm).toEqual({ messageFile: '', all: false, include: '', author: '', date: '', allowEmpty: false, signoff: false, dryRun: false })
-    c.message = 'two'
-    api.commit.mockClear()
-    await c.commit()
-    expect(api.commit).toHaveBeenCalledWith('/repos/hero', 'two', {})
+    expect(api.commit).toHaveBeenCalledTimes(1)
+    expect(api.commit.mock.calls[0]).toEqual(['/repos/hero', 'hello'])
+    expect(c.message).toBe('')
   })
 
   it('BUG-038: staging can be cancelled; a cancel is not an error and the files stay as they were', async () => {
@@ -241,12 +221,12 @@ describe('changes options', () => {
     expect(c.preview).toBe('Stopped. 200 of 250 files were included. You can include the rest later.')
   })
 
-  it('unstage sends paths; Unstage all sends a dot', async () => {
+  it('unstage sends paths; Unstage all sends the included rows', async () => {
     await open()
     const c = useChangesStore()
     api.unstage.mockResolvedValue({})
     await c.unstageAll()
-    expect(api.unstage).toHaveBeenCalledWith('/repos/hero', ['.'])
+    expect(api.unstage).toHaveBeenCalledWith('/repos/hero', ['a.psd'])
     c.select('a.psd')
     await c.excludeSelected()
     expect(api.unstage).toHaveBeenLastCalledWith('/repos/hero', ['a.psd'])

@@ -5,16 +5,17 @@ import { SETTING_COPY } from '@/lib/settingCopy'
 
 enableAutoUnmount(afterEach)
 
-const spec = { key: 'performance.upload_concurrency', type: 'int', default: '32', doc: 'Unset: MEDIAGIT_UPLOAD_CONCURRENCY', enum_values: [], secret: false, min: null, max: null }
+const spec = { key: 'performance.upload_concurrency', type: 'int', default: '32', doc: 'Unset: TAKEWHALE_UPLOAD_CONCURRENCY', enum_values: [], secret: false, min: null, max: null }
 
 describe('setting row', () => {
   const props = { spec, fullKey: spec.key, label: 'Files sent at once', value: null, busy: false, description: SETTING_COPY[spec.key]!.description, env: SETTING_COPY[spec.key]!.env }
 
   it('shows the plain description and keeps the env var on the muted key line', () => {
-    const w = mount(SettingRow, { props })
+    // #227: the key line shows when Settings' "Show config keys" is on.
+    const w = mount(SettingRow, { props: { ...props, showKey: true } })
     expect(w.text()).toContain('How many pieces are sent in parallel')
-    expect(w.get('.note, .field .note').text()).not.toContain('MEDIAGIT_')
-    expect(w.get('.key').text()).toContain('MEDIAGIT_UPLOAD_CONCURRENCY')
+    expect(w.get('.note, .field .note').text()).not.toContain('TAKEWHALE_')
+    expect(w.get('.key').text()).toContain('TAKEWHALE_UPLOAD_CONCURRENCY')
   })
 
   it('a changed row says Not saved and reports it dirty; saved again it clears', async () => {

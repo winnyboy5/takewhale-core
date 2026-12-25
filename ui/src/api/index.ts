@@ -59,7 +59,7 @@ import type {
   StorageTestResult,
 } from './types'
 
-import type { AddOpts, CommitOpts, FetchOpts, PullOpts, PushOpts } from './options'
+import type { AddOpts, FetchOpts, PullOpts, PushOpts } from './options'
 import type { AddReport } from './generated/AddReport'
 import type { LsFilesReport } from './generated/LsFilesReport'
 import type { CommitDryRunReport } from './generated/CommitDryRunReport'
@@ -253,6 +253,12 @@ export interface MergeOpts {
   message?: string
 }
 
+export interface CleanupFailed {
+  repo: string
+  code: string
+  message: string
+}
+
 /** `recursive` asks per file; `ours`/`theirs` settle every conflict the same way. */
 export type MergeStrategy = 'recursive' | 'ours' | 'theirs'
 
@@ -266,9 +272,9 @@ export const api = {
   lsFiles: (repo: string, ignored = false, paths?: string[]) =>
     invoke<LsFilesReport>('repo_ls_files', { repo, paths: paths ?? null, ignored }),
   /** Take paths out of the staging area (`reset`); the files are not touched. */
-  unstage: (repo: string, paths: string[]) => invoke<unknown>('repo_unstage', { repo, paths }),
-  commit: (repo: string, message: string, opts?: CommitOpts) =>
-    invoke<{ oid?: string } & Partial<CommitDryRunReport>>('repo_commit', { repo, message, opts: opts ?? null }),
+  unstage: (repo: string, paths: string[]) => invoke<ResetReport>('repo_unstage', { repo, paths }),
+  /** Save the included changes as a version. The app sends a message only; author, date, sign-off and the rest are `takewhale commit` options (#204). */
+  commit: (repo: string, message: string) => invoke<{ oid?: string }>('repo_commit', { repo, message }),
   init: (path: string, initialBranch?: string) => invoke<unknown>('repo_init', { path, initialBranch: initialBranch ?? null }),
   clone: (url: string, dest: string, opId: string, onProgress: Report, branch?: string) =>
     invoke<unknown>('repo_clone', { url, dest, branch: branch ?? null, opId, onProgress: channel(onProgress) }),
@@ -276,6 +282,8 @@ export const api = {
   cancelOp: (opId: string) => invoke<boolean>('cancel_op', { opId }),
   /** Subscribe to working-copy changes; returns the unsubscribe function. */
   onRepoChanged: (cb: () => void) => listen('repo-changed', cb),
+  /** The background clean-up of a repository stopped (sent once per repository). */
+  onCleanupFailed: (cb: (f: CleanupFailed) => void) => listen<CleanupFailed>('cleanup-failed', (e) => cb(e.payload)),
 
   /** Let the webview load files under this repository (previews). */
   allowRepo: (repo: string) => invoke<void>('repo_allow', { repo }),
@@ -420,7 +428,7 @@ export const api = {
     password: string,
     storage?: StorageOpts,
   ) => rawInvoke<LocalServer>('server_local_setup', { name, folder, username, email, password, storage }),
-  /** List a folder that holds `mediagit-server.toml`. */
+  /** List a folder that holds `takewhale-server.toml`. */
   serverLocalAdopt: (folder: string, name: string) => rawInvoke<LocalServer>('server_local_adopt', { folder, name }),
   serverStorageTest: (storage: StorageOpts) => rawInvoke<StorageTestResult>('server_storage_test', { storage }),
   serverLocalStart: (id: string) => rawInvoke<LocalServer>('server_local_start', { id }),
@@ -430,7 +438,7 @@ export const api = {
     rawInvoke<LocalServer>('server_local_set_network', { id, enabled }),
   /** Stopped servers only. Refused: `running`, `port_in_use`, `port_taken` (another listed server), `not_found`. */
   serverLocalSetPort: (id: string, port: number) => rawInvoke<LocalServer>('server_local_set_port', { id, port }),
-  /** Does the server at this address answer (3 s)? Runs `mediagit remote ping`. */
+  /** Does the server at this address answer (3 s)? Runs `takewhale remote ping`. */
   remotePing: (url: string) => rawInvoke<RemotePing>('remote_ping', { url }),
   /** What the remove dialog shows. */
   serverLocalInfo: (id: string) => rawInvoke<LocalServerInfo>('server_local_info', { id }),
@@ -483,9 +491,9 @@ export const api = {
   configSetGlobal: (key: 'author.name' | 'author.email', value: string) => rawInvoke<ConfigReport>('config_set_global', { key, value }),
   /** The user-wide author name and email (`config list --global`); needs no repository. */
   configListGlobal: () => rawInvoke<ConfigReport>('config_list_global'),
-  /** Where "add mediagit to PATH" stands (macOS dmg and Linux AppImage; `kind: 'none'` elsewhere). */
+  /** Where "add takewhale to PATH" stands (macOS dmg and Linux AppImage; `kind: 'none'` elsewhere). */
   pathStatus: () => rawInvoke<PathStatus>('path_status'),
-  /** Make or refresh the `mediagit` command; macOS asks for the administrator password. */
+  /** Make or refresh the `takewhale` command; macOS asks for the administrator password. */
   pathInstall: () => rawInvoke<PathStatus>('path_install'),
   /** Every setting the CLI knows (type, default, documentation, secret or not). Needs no repository. */
   configSchema: () => rawInvoke<ConfigSchemaReport>('config_schema'),

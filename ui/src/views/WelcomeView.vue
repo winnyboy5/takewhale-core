@@ -60,7 +60,7 @@ onMounted(async () => {
   window.addEventListener('keydown', onKey)
   try {
     const info = await api.engineInfo()
-    version.value = `mediagit ${info.version} · engine contract v${info.contract}`
+    version.value = `takewhale ${info.version} · engine contract v${info.contract}`
   } catch {
     // The startup gate already reports engine problems.
   }
@@ -79,7 +79,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <div class="actions">
       <Button variant="primary" :loading="opening" @click="openFolder"><FolderOpen :size="18" aria-hidden="true" />Open folder…</Button>
       <Button @click="cloneOpen = true"><GitFork :size="18" aria-hidden="true" />Clone…</Button>
-      <Button :loading="initBusy" @click="create?.start()"><FolderPlus :size="18" aria-hidden="true" />New repository (init)</Button>
+      <Button :loading="initBusy" @click="create?.start()"><FolderPlus :size="18" aria-hidden="true" />New repository</Button>
       <Button variant="ghost" @click="router.push('/team/server')"><Server :size="18" aria-hidden="true" />Host a server…</Button>
     </div>
 

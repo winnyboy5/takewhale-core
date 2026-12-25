@@ -7,7 +7,7 @@ import { openSection } from './nav'
 // Output: ui/.impeccable/review/w3-<view>-<state>-<w>-<theme>.png. Every state is its own test (fresh page).
 test.skip(!process.env.SHOTS, 'screenshots only on demand')
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
 const SIZES = [
   { w: 1440, h: 900 },
   { w: 1024, h: 700 },
@@ -213,65 +213,65 @@ for (const { w, h } of SIZES) {
 
     // V14 Advanced
     T('V14 rebase clash', async (page, t) => {
-      await open(page, '/advanced', 'Advanced', { commands: { rebase_start: fixture('rebase_conflict') } })
+      await open(page, '/advanced', 'Advanced tools', { commands: { rebase_start: fixture('rebase_conflict') } })
       await page.getByRole('button', { name: 'Start rebase…' }).click()
       await page.getByRole('alertdialog').getByRole('button', { name: 'Start rebase' }).click()
       await expect(page.getByTestId('rebase-summary')).toBeVisible()
       await shot(page, 'V14-advanced-rebase', t, w)
     })
     T('V14 rebase idle', async (page, t) => {
-      await open(page, '/advanced', 'Advanced')
+      await open(page, '/advanced', 'Advanced tools')
       await expect(page.getByLabel('Rebase onto')).toBeVisible()
       await shot(page, 'V14-advanced-idle', t, w)
     })
     T('V14 rebase busy', async (page, t) => {
-      await open(page, '/advanced', 'Advanced', { scripts: { rebase_start: fixture('seq_progress') } })
+      await open(page, '/advanced', 'Advanced tools', { scripts: { rebase_start: fixture('seq_progress') } })
       await page.getByRole('button', { name: 'Start rebase…' }).click()
       await page.getByRole('alertdialog').getByRole('button', { name: 'Start rebase' }).click()
       await expect(page.getByTestId('rebase-progress')).toBeVisible()
       await shot(page, 'V14-advanced-busy', t, w)
     })
     T('V14 cherry-pick', async (page, t) => {
-      await open(page, '/advanced', 'Advanced')
+      await open(page, '/advanced', 'Advanced tools')
       await page.getByRole('tab', { name: 'Cherry-pick' }).click()
       await expect(page.getByLabel('Copy this version')).toBeVisible()
       await shot(page, 'V14-advanced-pick', t, w)
     })
     T('V14 bisect idle', async (page, t) => {
-      await open(page, '/advanced', 'Advanced')
+      await open(page, '/advanced', 'Advanced tools')
       await page.getByRole('tab', { name: 'Bisect' }).click()
       await expect(page.getByRole('button', { name: 'Start bisect' })).toBeVisible()
       await shot(page, 'V14-advanced-bisect-idle', t, w)
     })
     T('V14 bisect testing', async (page, t) => {
-      await open(page, '/advanced', 'Advanced', { commands: { bisect_start: fixture('bisect_testing') } })
+      await open(page, '/advanced', 'Advanced tools', { commands: { bisect_start: fixture('bisect_testing') } })
       await page.getByRole('tab', { name: 'Bisect' }).click()
       await page.getByRole('button', { name: 'Start bisect' }).click()
       await expect(page.getByTestId('bisect-state')).toBeVisible()
       await shot(page, 'V14-advanced-bisect-testing', t, w)
     })
     T('V14 bisect found', async (page, t) => {
-      await open(page, '/advanced', 'Advanced', { commands: { bisect_start: fixture('bisect_complete') } })
+      await open(page, '/advanced', 'Advanced tools', { commands: { bisect_start: fixture('bisect_complete') } })
       await page.getByRole('tab', { name: 'Bisect' }).click()
       await page.getByRole('button', { name: 'Start bisect' }).click()
       await expect(page.getByText('The first bad version is')).toBeVisible()
       await shot(page, 'V14-advanced-bisect-found', t, w)
     })
     T('V14 reflog', async (page, t) => {
-      await open(page, '/advanced', 'Advanced')
+      await open(page, '/advanced', 'Advanced tools')
       await page.getByRole('tab', { name: 'Reflog' }).click()
       await expect(page.getByRole('button', { name: 'Restore to @1' })).toBeVisible()
       await shot(page, 'V14-advanced-reflog', t, w)
     })
     T('V14 reflog restore', async (page, t) => {
-      await open(page, '/advanced', 'Advanced')
+      await open(page, '/advanced', 'Advanced tools')
       await page.getByRole('tab', { name: 'Reflog' }).click()
       await page.getByRole('button', { name: 'Restore to @1' }).click()
       await expect(page.getByRole('alertdialog')).toBeVisible()
       await shot(page, 'V14-advanced-restore', t, w)
     })
     T('V14 reflog empty', async (page, t) => {
-      await open(page, '/advanced', 'Advanced', { commands: { reflog_list: fixture('reflog_empty') } })
+      await open(page, '/advanced', 'Advanced tools', { commands: { reflog_list: fixture('reflog_empty') } })
       await page.getByRole('tab', { name: 'Reflog' }).click()
       await expect(page.getByText('No history for this ref')).toBeVisible()
       await shot(page, 'V14-advanced-reflog-empty', t, w)
@@ -280,7 +280,7 @@ for (const { w, h } of SIZES) {
     // V15 Settings
     T('V15 populated', async (page, t) => {
       await open(page, '/settings', 'General')
-      await expect(page.getByTestId('config').getByLabel('Files sent at once')).toHaveValue('8')
+      await expect(page.getByTestId('config').getByLabel('Files sent at once', { exact: true })).toHaveValue('8')
       await shot(page, 'V15-settings-populated', t, w)
     })
     T('V15 loading', async (page, t) => {
@@ -290,7 +290,7 @@ for (const { w, h } of SIZES) {
     })
     T('V15 empty', async (page, t) => {
       await open(page, '/settings', 'General', { commands: { config_list: fixture('config_empty'), sparse_list: fixture('sparse_off') } })
-      await expect(page.getByTestId('config').getByLabel('Files sent at once')).toHaveValue('')
+      await expect(page.getByTestId('config').getByLabel('Files sent at once', { exact: true })).toHaveValue('')
       await shot(page, 'V15-settings-empty', t, w)
     })
     T('V15 error', async (page, t) => {

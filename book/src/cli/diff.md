@@ -1,105 +1,124 @@
-# mediagit diff
+# takewhale diff
 
-Show changes between commits, working tree, and staging area.
+`diff` shows which files changed between two states of your project.
+For text files it can also show the changed lines.
 
-## Synopsis
+## When to use it
+
+- You want to see what you changed before you save.
+- You want to see what is staged.
+- You want to compare two saved versions.
+
+## Usage
 
 ```bash
-mediagit diff [OPTIONS] [<revision1>] [<revision2>] [--] [<path>...]
+takewhale diff [OPTIONS] [REVISION1] [REVISION2] [-- <PATHS>...]
 ```
 
-## Description
+A revision is a branch, a tag, a version id (short ids work) or `HEAD~N`.
 
-Shows differences between various states in MediaGit:
+## What each form compares
 
-- Working tree vs staging area (default, no arguments)
-- Staging area vs last commit (`--cached`)
-- Working tree vs a specific commit (`mediagit diff <revision>`)
-- Between two commits (`mediagit diff <revision1> <revision2>`)
+This picture shows what each form of `diff` compares.
 
-For media/binary files, the diff reports content-level change (changed
-chunks and sizes) rather than attempting a textual diff.
+```mermaid
+flowchart LR
+    W["Working folder"] -- "diff" --> H["Last version (HEAD)"]
+    S["Staging area"] -- "diff --cached" --> H
+    A["Version A"] -- "diff A B" --> B["Version B"]
+```
 
-## Options
+| You type | It compares |
+|---|---|
+| `takewhale diff` | Your working folder with the last version (`HEAD`). |
+| `takewhale diff --cached` | The staging area with `HEAD`. |
+| `takewhale diff A B` | Version `A` with version `B`. |
+| `takewhale diff A` | Version `A` with `HEAD`. |
 
-| Option | Description |
-|--------|-------------|
-| `--cached` | Compare the staging area with the last commit instead of the working tree |
-| `--stat` | Show a diffstat summary (files changed, insertions/deletions/sizes) |
-| `--summary` | Show a condensed summary of changes |
-| `-p`, `--patch` | Also show line-by-line changes for text files. Only files that are not chunked, at most 8 MiB on each side, contain no NUL byte and are valid UTF-8 qualify; binary and large files are listed as such, with no lines. Without `-p` nothing is read beyond the usual check. With `--machine`, each file gets `text.kind` (`text`, `binary`, `too_large`) and `text.hunks` |
-| `-q`, `--quiet` | Suppress output. Exit status is 0 whether or not there are differences |
-| `-- <path>...` | Limit the diff to the given paths |
+> **Warning:** `diff HEAD` compares `HEAD` with itself, so it shows no changes. To see unsaved work, run plain `takewhale diff`.
+
+## Flags
+
+| Flag | What it does | Default |
+|---|---|---|
+| `--cached` | Compare the staging area with `HEAD`. | off |
+| `--stat` | Add a summary count of added, modified and deleted files. | off |
+| `--summary` | Same summary count as `--stat`, when you compare two versions. | off |
+| `-p`, `--patch` | Also show changed lines of text files. Binary and large files show sizes only. | off |
+| `-q`, `--quiet` | Print nothing. Exit status is 0 with or without changes. | off |
+| `-v`, `--verbose` | Print more. | off |
+| `-- <PATHS>...` | Only show these files or folders. | all |
+
+The [global options](./README.md#options-every-command-takes) work too.
+
+`-p` shows lines only for a file that is not stored in chunks, is at most 8 MiB on each side, has no NUL byte and is valid UTF-8. Every other file is listed with its sizes.
 
 ## Examples
 
-### Working tree vs staging area
+See unsaved changes:
 
 ```bash
-$ mediagit diff
+takewhale diff
 ```
 
-### Staged changes
+```text
+📊 Diff: working tree vs HEAD (0ca0dbe)
+
+  modified: notes.txt
+```
+
+See staged changes:
 
 ```bash
-$ mediagit diff --cached
+takewhale diff --cached
 ```
 
-### Working tree vs a commit
+Compare the last two versions, with changed lines:
 
 ```bash
-$ mediagit diff HEAD
-$ mediagit diff HEAD~2
+takewhale diff -p HEAD~1 HEAD
 ```
 
-### Compare two commits
+```text
+📊 Comparing commits:
+  From: 0ca0dbe (Add hero)
+  To:   a1ee632 (Edit notes)
+
+  modified: notes.txt
+
+--- a/notes.txt
++++ b/notes.txt
+@@ -1,1 +1,2 @@
+ hello
++world
+```
+
+Add a summary count:
 
 ```bash
-$ mediagit diff HEAD~1 HEAD
-$ mediagit diff main feature/optimize
+takewhale diff --stat HEAD~1 HEAD
 ```
 
-### Stat summary
+```text
+Summary: 1 file(s) changed: 0 added, 1 modified, 0 deleted
+```
+
+Only look at one folder:
 
 ```bash
-$ mediagit diff --stat
+takewhale diff HEAD~1 HEAD -- assets/
 ```
 
-### Limit to specific paths
+## Common errors
 
-```bash
-$ mediagit diff -- video.mp4
-$ mediagit diff HEAD -- assets/
-```
-
-## Comparing Specific States
-
-| Command | Compares |
-|---------|----------|
-| `mediagit diff` | Working tree vs staging area |
-| `mediagit diff --cached` | Staging area vs HEAD |
-| `mediagit diff HEAD` | Working tree + staging vs HEAD |
-| `mediagit diff <rev1> <rev2>` | Two committed states |
-
-## Exit Status
-
-- `0` — no differences (or diff printed successfully)
-- non-zero — error resolving revisions or reading objects
-
-
-## Common options
-
-Accepted by this command in addition to the options above.
-
-| Flag | Description |
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-v`, `--verbose` | Enable verbose output |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `Cannot resolve from revision: <rev>` | Check the branch, tag or id. `takewhale log --oneline` lists ids. |
+| `No commits yet` | Save a first version before comparing versions. |
+| `No changes between commits` | The two versions hold the same files. For unsaved work, run plain `diff`. |
 
-- [mediagit status](./status.md)
-- [mediagit log](./log.md)
-- [mediagit show](./show.md)
+## See also
+
+- [status](./status.md): a quick list of changed files.
+- [log](./log.md): find version ids.
+- [show](./show.md): see one version.

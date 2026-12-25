@@ -102,7 +102,7 @@ async function remove() {
   <AlertDialog
     v-model:open="removeOpen"
     :title="`Remove ${user}'s access to ${repoName}?`"
-    description="They can no longer open this repository. Their copies on their own computers stay, and you can give access back any time."
+    description="They can no longer open this repository. Their copies on their own computers stay, and you can give access back any time. If no one is left, only admins can open it."
     confirm-label="Remove access"
     destructive
     @confirm="remove"
@@ -116,6 +116,11 @@ async function remove() {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-3);
   width: 100%;
+}
+@media (max-width: 1100px) {
+  .selects {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .card.form {
   justify-items: stretch;

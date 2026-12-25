@@ -86,6 +86,22 @@ watch(current, showActive)
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
+/* At the smallest window the section tabs need the room more than the gaps do. */
+@media (max-width: 1100px) {
+  .hubhead {
+    gap: var(--space-3);
+    padding: 0 var(--space-4);
+  }
+  /* No room for the server chip beside a transfer pill: it would be squeezed to an empty box under the
+     buttons. The Sync page names the server. A chip with a problem keeps its word and stays. */
+  .hubhead:has([data-activity-pill]) :deep(.chipwrap:has(button.chip:not(.wordonly))) {
+    display: none;
+  }
+  /* A problem word and Publish… are never squeezed under the buttons: the tabs scroll instead. */
+  .hubhead :deep(.chipwrap:has(.wordonly, .plain)) {
+    flex-shrink: 0;
+  }
+}
 h1 {
   flex: none;
   margin: 0;
@@ -99,7 +115,6 @@ h1 {
 .seg {
   flex: 0 1 auto;
   min-width: 96px;
-  padding-inline-end: 0;
   overflow-x: auto;
   scroll-padding-inline: 24px;
   scrollbar-width: none;
@@ -141,7 +156,11 @@ h1 {
 }
 .it[aria-current='page'] {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
   font-weight: 600;
+}
+.it[aria-current='page']:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .listed > :not(.list) {
   flex: 1;

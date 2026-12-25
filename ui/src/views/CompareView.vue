@@ -38,7 +38,7 @@ const pickOptions = computed(() =>
 );
 const toOptions = computed(() => [
   { value: WORKING, label: "Working folder" },
-  { value: STAGED, label: "Ready to save (staged)" },
+  { value: STAGED, label: "Ready to save (included)" },
   ...pickOptions.value,
 ]);
 // Against the working folder the left side is always the latest version, whatever `from` holds.
@@ -200,7 +200,7 @@ const size = (f: { old_size: number | null; new_size: number | null }) =>
         title="No differences"
         :description="
           compare.staged
-            ? 'Nothing is ready to save: no files are staged.'
+            ? 'Nothing is ready to save: no files are included.'
             : compare.working
               ? 'Your working folder matches the latest saved version.'
               : 'These two versions hold the same files.'
@@ -509,6 +509,10 @@ h3 {
 }
 .file.sel {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.file.sel:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .fn {
   display: grid;

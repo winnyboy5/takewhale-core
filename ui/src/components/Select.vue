@@ -32,7 +32,7 @@ const id = useId()
         <ChevronDown :size="16" aria-hidden="true" />
       </SelectTrigger>
       <SelectPortal>
-        <SelectContent class="mg-select-content" position="popper" :side-offset="4">
+        <SelectContent class="tw-select-content" position="popper" :side-offset="4">
           <SelectViewport class="viewport">
             <SelectItem v-for="o in options" :key="o.value" :value="o.value" class="item">
               <SelectItemText>{{ o.label }}</SelectItemText>
@@ -68,6 +68,14 @@ label {
   font: inherit;
   cursor: pointer;
 }
+.trigger :deep(span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trigger svg {
+  flex: none;
+}
 .trigger[data-placeholder] {
   color: var(--text-muted);
 }
@@ -75,18 +83,24 @@ label {
   opacity: 0.55;
   cursor: not-allowed;
 }
-:global(.mg-select-content) {
+:global(.tw-select-content) {
   /* Global: reka renders this element without this component's scope id, so a scoped
      rule never matched and the list was unstyled. Positioned so the popper wrapper copies
      the z-index, which keeps it above an open dialog's scrim. */
   position: relative;
   z-index: 60;
   min-width: var(--reka-select-trigger-width);
+  /* A long list (the version history) scrolls inside the window instead of running past it. */
+  max-height: var(--reka-select-content-available-height);
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-2);
+}
+/* reka hides the scrollbar; without it a mouse user cannot tell that there is more. */
+:global(.tw-select-content [data-reka-select-viewport]) {
+  scrollbar-width: thin;
 }
 .viewport {
   padding: var(--space-1);
@@ -100,10 +114,13 @@ label {
   padding: 0 var(--space-3);
   border-radius: var(--radius-control);
   cursor: pointer;
-  outline: none;
 }
+/* #224: keyboard and pointer highlight: a 2px ring (3:1+ in both themes)
+   on a stronger fill, so the current option is visible without colour. */
 .item[data-highlighted] {
-  background: var(--accent-soft);
+  background: var(--surface-3);
+  outline: 2px solid var(--border-strong);
+  outline-offset: -2px;
 }
 .ind {
   color: var(--accent);

@@ -74,7 +74,7 @@ const n = (x: number) => x.toLocaleString('en-US')
         </section>
 
         <section class="card" aria-labelledby="proj-h">
-          <h2 id="proj-h">The project</h2>
+          <h2 id="proj-h">The repository</h2>
           <dl class="kv">
             <dt>Versions</dt><dd class="mono">{{ n(s.commits) }}</dd>
             <dt>Files</dt><dd class="mono">{{ n(s.files) }}</dd>

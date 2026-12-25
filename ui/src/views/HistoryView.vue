@@ -112,7 +112,7 @@ const busy = computed(() => history.loading || history.loadingMore)
   <section class="history" :aria-busy="busy || undefined">
     <header class="head">
       <div class="ttl">
-        <h2 class="pt sr-only">History</h2>
+        <h2 class="pt sr-only">Versions</h2>
       </div>
       <div class="tools">
         <div class="search">
@@ -370,6 +370,10 @@ const busy = computed(() => history.loading || history.loadingMore)
 }
 .item.sel {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.item.sel:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .list:focus-visible .item.sel {
   outline: var(--focus-ring);

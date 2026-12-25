@@ -18,7 +18,7 @@ let st: E2EState
 let browser: Browser
 let page: Page
 
-const env = () => ({ ...process.env, ...st.env, MEDIAGIT_CDC_SEED: '20260716' })
+const env = () => ({ ...process.env, ...st.env, TAKEWHALE_CDC_SEED: '20260716' })
 const cli = (cwd: string, ...args: string[]) => execFileSync(st.cli, args, { cwd, env: env(), encoding: 'utf8' })
 const cliJson = (cwd: string, ...args: string[]) => (JSON.parse(cli(cwd, '--machine', ...args)) as { ok: boolean; data: Record<string, any> }).data // eslint-disable-line @typescript-eslint/no-explicit-any
 const cliPass = (cwd: string, ...args: string[]) => {
@@ -26,7 +26,7 @@ const cliPass = (cwd: string, ...args: string[]) => {
     return execFileSync(st.cli, ['--machine', '--secret-stdin', ...args], { cwd, env: env(), encoding: 'utf8', input: `${st.passphrase}\n` })
   } catch (e) {
     const x = e as { stdout?: string; stderr?: string }
-    throw new Error(`mediagit ${args.join(' ')} failed\nstdout: ${x.stdout}\nstderr: ${x.stderr}`.replaceAll(st.passphrase, '<passphrase>'))
+    throw new Error(`takewhale ${args.join(' ')} failed\nstdout: ${x.stdout}\nstderr: ${x.stderr}`.replaceAll(st.passphrase, '<passphrase>'))
   }
 }
 const shot = (name: string) => page.screenshot({ path: join(shots, `${name}.png`) })
@@ -61,7 +61,7 @@ test.afterAll(async () => {
   await browser?.close().catch(() => {})
 })
 
-test('p. Storage: the numbers match mediagit stats', async () => {
+test('p. Storage: the numbers match takewhale stats', async () => {
   const s = cliJson(st.repo, 'stats')
   await go('storage', 'Storage')
   const summary = page.getByRole('list', { name: 'Storage summary' })
@@ -136,7 +136,7 @@ test('s. Advanced rebase: a conflict-free branch is replayed on main', async () 
   cli(st.repo, 'branch', 'switch', 'topic/rb')
   await refresh()
 
-  await goFresh('advanced', 'Advanced')
+  await goFresh('advanced', 'Advanced tools')
   await page.getByLabel('Rebase onto').click()
   await page.getByRole('option', { name: 'main', exact: true }).click()
   await page.getByRole('button', { name: 'Start rebase…' }).click()
@@ -155,14 +155,14 @@ test('s. Advanced rebase: a conflict-free branch is replayed on main', async () 
 
 test('t. Advanced cherry-pick: copy a version from another branch', async () => {
   test.info().annotations.push({ type: 'APP-FINDING', description: 'Advanced > Cherry-pick lists only the current branch versions (api.log all=false), so a version from another branch cannot be picked in the UI.' })
-  test.info().annotations.push({ type: 'APP-FINDING', description: 'mediagit cherry-pick of a version this branch already contains (e.g. an added file later deleted, or a change later put back) creates an EMPTY commit (show: files []) and reports success; the change is silently not re-applied.' })
+  test.info().annotations.push({ type: 'APP-FINDING', description: 'takewhale cherry-pick of a version this branch already contains (e.g. an added file later deleted, or a change later put back) creates an EMPTY commit (show: files []) and reports success; the change is silently not re-applied.' })
   // The picker only offers versions of the branch that is open when the page loads, so load
   // it while on topic/cp, then move to main behind its back and copy that version over.
   cli(st.repo, 'branch', 'create', 'topic/cp')
   cli(st.repo, 'branch', 'switch', 'topic/cp')
   commit('cp.txt', 'cherry\n', 'Cherry me')
   await refresh()
-  await goFresh('advanced', 'Advanced')
+  await goFresh('advanced', 'Advanced tools')
   await page.getByRole('tab', { name: 'Cherry-pick' }).click()
   await page.getByLabel('Copy this version').click()
   await expect(page.getByRole('option', { name: /Cherry me/ })).toBeVisible()
@@ -187,7 +187,7 @@ test('u. Advanced bisect: mark good/bad down to the known first bad version, the
   body.forEach((b, i) => commit('bisect.txt', `${b} ${i + 1}\n`, `bis-${i + 1}`))
   await refresh()
 
-  await goFresh('advanced', 'Advanced')
+  await goFresh('advanced', 'Advanced tools')
   await page.getByRole('tab', { name: 'Bisect' }).click()
   await page.getByLabel('A version that was working').click()
   await page.getByRole('option', { name: /bis-1$/ }).click()
@@ -220,7 +220,7 @@ test('u. Advanced bisect: mark good/bad down to the known first bad version, the
 
 test('v. Advanced reflog lists the same entries as the CLI', async () => {
   const log = cliJson(st.repo, 'reflog', '-n', '100')
-  await goFresh('advanced', 'Advanced')
+  await goFresh('advanced', 'Advanced tools')
   await page.getByRole('tab', { name: 'Reflog' }).click()
   const rows = page.getByRole('list', { name: 'Reflog, newest first' }).getByRole('listitem')
   await expect(rows).toHaveCount(log.entries.length)
@@ -234,8 +234,8 @@ test('w. Security: unlock prompt, wrong then right passphrase, Lock, push with t
   await setLastRepo(page, null)
   await page.evaluate(
     ([recent]) => {
-      localStorage.removeItem('mg.repo')
-      localStorage.setItem('mg.recent', recent!)
+      localStorage.removeItem('tw.repo')
+      localStorage.setItem('tw.recent', recent!)
     },
     [JSON.stringify([{ path: st.locked, name: 'locked-film', openedAt: Date.now(), branch: 'main' }])],
   )
@@ -257,14 +257,14 @@ test('w. Security: unlock prompt, wrong then right passphrase, Lock, push with t
   await dlg.getByRole('button', { name: 'Unlock' }).click()
   await expect(dlg).toBeHidden()
   await expect(page.getByTestId('repo-switcher')).toContainText('locked-film')
-  await go('history', 'History')
+  await go('history', 'Versions')
   const rows =page.getByRole('listbox', { name: 'Versions, newest first' }).getByRole('option')
   await expect(rows.first()).toContainText('Encrypted initial')
   await expect(page.getByTestId('unlocked-chip')).toBeVisible()
   await shot('24-unlocked-history')
 
   // The passphrase is never visible anywhere the page can show or keep it.
-  await page.getByRole('button', { name: 'Activity', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Activity/ }).click()
   await expect(page.getByTestId('activity-drawer')).toBeVisible()
   const dump = await page.evaluate(() => ({
     text: document.body.innerText,
@@ -281,9 +281,9 @@ test('w. Security: unlock prompt, wrong then right passphrase, Lock, push with t
   await page.getByTestId('activity-drawer').getByRole('button', { name: 'Close' }).click()
 
   // Lock forgets it: the next action asks again.
-  await page.getByRole('button', { name: 'Lock this repository' }).click()
+  await page.getByRole('button', { name: "Lock this repository's encryption" }).click()
   await expect(page.getByTestId('unlocked-chip')).toHaveCount(0)
-  await goFresh('history', 'History')
+  await goFresh('history', 'Versions')
   await expect(dlg).toBeVisible()
   await shot('24-locked-again')
   await dlg.getByRole('button', { name: 'Cancel' }).click()

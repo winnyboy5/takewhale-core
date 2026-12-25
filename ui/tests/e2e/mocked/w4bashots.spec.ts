@@ -11,8 +11,8 @@ const SIZES = [
   { w: 1024, h: 700 },
 ]
 const THEMES = ['light', 'dark'] as const
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT, 'mg.changes.mode': JSON.stringify('flat') }
-const TWO = { remotes: [{ name: 'origin', url: 'https://mediagit.studio.example/hero-film' }, { name: 'backup', url: 'https://backup.example/hero' }] }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT, 'tw.changes.mode': JSON.stringify('flat') }
+const TWO = { remotes: [{ name: 'origin', url: 'https://takewhale.studio.example/hero-film' }, { name: 'backup', url: 'https://backup.example/hero' }] }
 
 async function shot(page: Page, name: string, theme: string, w: number) {
   mkdirSync('.impeccable/review', { recursive: true })
@@ -30,7 +30,7 @@ for (const { w, h } of SIZES) {
           repo_show: showHandler(),
           repo_extract: `(a) => ({ path: '/preview/' + a.rev.slice(0, 4) + '.png', size: a.expected ?? 1000 })`,
           media_info: `() => ({ format: 'png', width: 1920, height: 1080, file_size: 1363148 })`,
-        }, storage: { ...(hash.includes('welcome') ? { 'mg.recent': RECENT } : REPO), 'mg.theme': JSON.stringify(theme) }, dialog: '/repos/new' })
+        }, storage: { ...(hash.includes('welcome') ? { 'tw.recent': RECENT } : REPO), 'tw.theme': JSON.stringify(theme) }, dialog: '/repos/new' })
       await page.goto(hash, { waitUntil: 'domcontentloaded' })
     }
     const name = (s: string) => `${s} ${w} ${theme}`
@@ -60,16 +60,9 @@ for (const { w, h } of SIZES) {
       await page.getByRole('dialog').getByText('More options').click()
       await shot(page, 'welcome-init', theme, w)
     })
-    test(name('locks-lock'), async ({ page }) => {
-      await go(page, '/#/locks')
-      await page.getByRole('button', { name: 'Lock a file' }).click()
-      await page.getByRole('dialog').getByText('More options').click()
-      await shot(page, 'locks-lock', theme, w)
-    })
     test(name('changes-options'), async ({ page }) => {
       await go(page, '/#/changes')
-      await page.getByTestId('stage-more').getByText('Staging options').click()
-      await page.getByTestId('commit-more').getByText('More options').click()
+      await page.getByTestId('stage-more').getByText('Include options').click()
       await shot(page, 'changes-options', theme, w)
     })
 
@@ -149,7 +142,7 @@ for (const { w, h } of SIZES) {
     test(name('compare-staged'), async ({ page }) => {
       await go(page, '/#/compare')
       await page.getByLabel('To').click()
-      await page.getByRole('option', { name: 'Ready to save (staged)' }).click()
+      await page.getByRole('option', { name: 'Ready to save (included)' }).click()
       await page.getByRole('list', { name: 'Changed files' }).getByRole('button').first().click()
       await shot(page, 'compare-staged', theme, w)
     })
@@ -163,7 +156,7 @@ for (const { w, h } of SIZES) {
     test(name('settings-dirty'), async ({ page }) => {
       await go(page, '/#/settings')
       const r = page.getByTestId('config').locator('[data-key="performance.upload_concurrency"]')
-      await r.getByLabel('Files sent at once').fill('3')
+      await r.getByLabel('Files sent at once', { exact: true }).fill('3')
       await expect(r).toContainText('Not saved')
       await r.scrollIntoViewIfNeeded()
       await shot(page, 'settings-dirty', theme, w)

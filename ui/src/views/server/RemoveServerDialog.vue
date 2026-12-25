@@ -24,6 +24,7 @@ const subject = ref({ id: '', name: '', folder: '' })
 const info = ref<LocalServerInfo | null>(null)
 const infoError = ref<ApiError | null>(null)
 const using = ref<string[]>([])
+const unread = ref<string[]>([])
 const loading = ref(false)
 const typed = ref('')
 const done = ref<LocalServerRemoved | null>(null)
@@ -41,10 +42,13 @@ async function load() {
   loading.value = true
   info.value = infoError.value = null
   using.value = []
-  const [r, repos] = await Promise.all([server.localInfo(s.id), server.reposUsing(server.target.url)])
+  unread.value = []
+  const failed: string[] = []
+  const [r, repos] = await Promise.all([server.localInfo(s.id), server.reposUsing(server.target.url, failed)])
   info.value = r.info
   infoError.value = r.error
   using.value = repos
+  unread.value = failed
   loading.value = false
 }
 
@@ -81,7 +85,7 @@ async function remove(deleteData: boolean) {
   <Dialog v-model:open="open" initial-focus="[data-initial-focus]" :title="done ? `${subject.name} is removed` : `Remove ${subject.name}?`" :description="done ? undefined : 'Choose what happens to its files. Nothing changes until you press one of the buttons.'">
     <div v-if="done" class="stack" data-testid="remove-done">
       <p v-if="done.kept.length">
-        The server folder was kept, because it holds files MediaGit did not make. Delete them yourself if you no longer need them.
+        The server folder was kept, because it holds files Takewhale did not make. Delete them yourself if you no longer need them.
       </p>
       <p v-if="done.kept.length" class="mono path">{{ subject.folder }}</p>
       <ul v-if="done.kept.length" class="plain mono" aria-label="Files left in the folder">
@@ -121,6 +125,9 @@ async function remove(deleteData: boolean) {
 
       <p v-if="using.length" class="warn" data-testid="remove-using">
         Open repositories that send to this server: <strong>{{ using.map(baseName).join(', ') }}</strong>. Their files stay. They cannot push or pull until you point them at another server.
+      </p>
+      <p v-if="unread.length" class="warn" data-testid="remove-unread">
+        Could not check these repositories: <strong>{{ unread.map(baseName).join(', ') }}</strong>. If one of them sends to this server, it cannot push or pull after the removal until you point it at another server.
       </p>
       <div v-if="info?.outside.length" class="warn" data-testid="remove-outside">
         <p>This server keeps data outside its folder. Neither choice deletes it:</p>

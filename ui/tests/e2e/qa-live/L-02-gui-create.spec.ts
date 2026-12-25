@@ -27,7 +27,7 @@ test('L-02 GUI create a repository from Welcome', async () => {
   // --- picker cancelled: nothing happens
   await rec.step('New repository, folder picker cancelled', async () => {
     await answerPicker(page, null)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     await page.waitForTimeout(600)
   })
   rec.check((await pickerHits(page)) === 1, 'the folder picker was asked once')
@@ -37,18 +37,18 @@ test('L-02 GUI create a repository from Welcome', async () => {
   const dlg = page.getByRole('dialog', { name: 'Create repository' })
   await rec.step('New repository, pick a folder, then Cancel the dialog', async () => {
     await answerPicker(page, cancelled)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     await dlg.waitFor()
     await rec.shot('create dialog open')
     await dlg.getByRole('button', { name: 'Cancel' }).click()
     await dlg.waitFor({ state: 'hidden' })
   })
-  rec.check(!existsSync(join(cancelled, '.mediagit')), 'Cancel in the dialog creates nothing on disk')
+  rec.check(!existsSync(join(cancelled, '.takewhale')), 'Cancel in the dialog creates nothing on disk')
 
   // --- bad branch name, then a good one
   await rec.step('New repository, More options, a bad first branch name', async () => {
     await answerPicker(page, fresh)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     await dlg.waitFor()
     await dlg.getByText('More options').click()
     await dlg.getByLabel('First branch name').fill('bad name')
@@ -69,20 +69,20 @@ test('L-02 GUI create a repository from Welcome', async () => {
   const sub = await page.getByTestId('branch-indicator').innerText()
   rec.check(sub.includes('dev'), 'the rail shows branch dev', sub)
   rec.note(`Files hub text on an empty repository: ${(await page.locator('main, .hub, #app').first().innerText()).replace(/\n+/g, ' / ').slice(0, 500)}`)
-  rec.check(existsSync(join(fresh, '.mediagit')), '.mediagit exists on disk')
+  rec.check(existsSync(join(fresh, '.takewhale')), '.takewhale exists on disk')
   const st = await rec.cli(fresh, ['status', '--branch'])
   rec.check(/On branch: dev/.test(st.stdout), 'CLI agrees: on branch dev', st.stdout.slice(0, 200))
 
   // --- parity twin
   await rec.cli(root, ['init', '--initial-branch', 'dev', twin])
-  const ls = (d: string) => readdirSync(join(d, '.mediagit')).sort().join(',')
-  rec.check(ls(fresh) === ls(twin), 'parity: GUI-made and CLI-made repositories have the same .mediagit layout', `${ls(fresh)} vs ${ls(twin)}`)
+  const ls = (d: string) => readdirSync(join(d, '.takewhale')).sort().join(',')
+  rec.check(ls(fresh) === ls(twin), 'parity: GUI-made and CLI-made repositories have the same .takewhale layout', `${ls(fresh)} vs ${ls(twin)}`)
 
   // --- create in a folder that already is a repository
   await rec.step('Welcome again: New repository on a folder that is already a repository', async () => {
     await toWelcome(page)
     await answerPicker(page, fresh)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     await dlg.waitFor()
     await dlg.getByRole('button', { name: 'Create' }).click()
     await page.waitForTimeout(1500)
@@ -101,7 +101,7 @@ test('L-02 GUI create a repository from Welcome', async () => {
   // --- create in a folder that already holds files
   await rec.step('New repository on a folder that already holds files', async () => {
     await answerPicker(page, withFiles)
-    await page.getByRole('button', { name: 'New repository (init)' }).click()
+    await page.getByRole('button', { name: 'New repository' }).click()
     await dlg.waitFor()
     await dlg.getByRole('button', { name: 'Create' }).click()
     await page.getByRole('navigation', { name: 'Main' }).waitFor({ timeout: 20_000 })

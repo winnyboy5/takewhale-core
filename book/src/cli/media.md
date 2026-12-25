@@ -1,100 +1,80 @@
-# mediagit media
+# takewhale media
 
-Inspect media file metadata.
+`media info` prints the details inside a media file: size in pixels, length, codecs, layers or 3D counts. Use it to check a file without opening it in its own app.
 
-## Synopsis
+## When to use it
+
+- You want the size, length or codec of a video or image.
+- You want the layer count of a PSD, or the vertex count of a 3D model.
+- A script needs these details as JSON.
+
+## Usage
 
 ```bash
-mediagit media info <PATH> [OPTIONS]
+takewhale media info [OPTIONS] <PATH>
 ```
 
-## Description
+- `PATH` is a file on disk, relative to where you are. It is not read from history.
+- You do not need to be inside a repository.
 
-Surfaces the full detail the `mediagit-media` format parsers extract from a
-working-tree file — image, video, audio, PSD, and 3D-model formats. This is
-richer than the one-line `media: ...` summary shown by `status`/`show`/
-`stats`: every top-level field the parser produces is printed, or the whole
-parsed struct as JSON.
+`info` is the only subcommand today.
 
-`media` is a subcommand group; `info` is the only subcommand this cycle.
+## Flags
 
-## Arguments
+| Flag | What it does | Default |
+|---|---|---|
+| `--json` | Print every detail as JSON instead of `label: value` lines. | Off |
 
-#### `<PATH>`
-Path to the media file, resolved relative to the current directory (a
-working-tree file, not an ODB object — no repository is required).
+## Supported files
 
-## Options
-
-#### `--json`
-Print the full parsed metadata struct as JSON instead of `label: value`
-lines.
-
-## Supported Formats
-
-| Category | Extensions |
-|----------|-----------|
+| Kind | Extensions |
+|---|---|
 | Image | `jpg`, `jpeg`, `png`, `tif`, `tiff`, `webp` |
 | Video | `mp4`, `mov`, `m4v` |
 | Audio | `wav`, `mp3`, `flac`, `aac`, `ogg`, `m4a` |
-| PSD | `psd` |
+| Photoshop | `psd` |
 | 3D | `obj`, `fbx`, `blend`, `gltf`, `glb`, `stl`, `usd`, `usda`, `usdc`, `usdz`, `ply` |
+| Adobe layout and motion | `ai`, `ait`, `indd`, `indt`, `aep`, `aet`, `prproj` |
 
-Files larger than 256 MB are skipped with a one-line message (the same cap
-used by the `status`/`show` media summary line, gated by
-`MEDIAGIT_MEDIA_META`). The summary line for an image reads only the file
-header, so `status` stays fast with many images. An unrecognized extension prints a clean one-line
-message and exits `0` — this is not an error condition.
+## Rules to know
+
+- Files larger than 256 MB are skipped with a one-line message.
+- An unknown extension prints `Unsupported media type: '.<ext>'` and exits `0`. It is not an error.
+- With `--machine`, both of those cases are errors instead.
+- `status`, `show` and `stats` print a shorter `media: …` line for changed media files. Set `TAKEWHALE_MEDIA_META=0` to turn that line off.
 
 ## Examples
 
-### Image
+### An image
 
 ```bash
-$ mediagit media info assets/hero.png
-format: Png
-width: 1920
-height: 1080
-file_size: 2145839
-perceptual_hash: 3f9a...
+takewhale media info assets/hero.png
 ```
 
-### Video, as JSON
+This prints lines such as `format:`, `width:`, `height:` and `file_size:`.
+
+### A video, as JSON
 
 ```bash
-$ mediagit media info assets/clip.mp4 --json
-{
-  "duration_seconds": 12.4,
-  "tracks": [...],
-  "video_codec": "h264",
-  "audio_codec": "aac",
-  "brand": "isom",
-  "segments": []
-}
+takewhale media info assets/clip.mp4 --json
 ```
 
-### 3D model
+### A 3D model
 
 ```bash
-$ mediagit media info assets/character.glb
-format: Glb
-vertex_count: 24831
-face_count: 12400
-object_count: 3
-materials: 2
-textures: 4
-has_animations: true
-has_rigging: true
+takewhale media info assets/character.glb
 ```
 
-## Exit Status
+## Common errors
 
-- **0**: Success (including "unsupported extension" — a clean informational
-  message, not an error)
-- **1**: File not found, unreadable, or malformed for its detected format
+| Message | What to do |
+|---|---|
+| `Failed to stat '<file>'` | Check the path. The file must exist on disk. |
+| `Not a recognized media file: <file>` | The file has no extension. Rename it with the right one. |
+| `<file>: … exceeds the 256 MB media-metadata cap, skipping` | The file is too large for `info`. |
+| A parse error | The file is damaged, or not the format its extension says. |
 
-## See Also
+## See also
 
-- [mediagit status](./status.md) - Working tree status, with an optional
-  `media: ...` summary line for changed media files
-- [mediagit show](./show.md) - Show object information
+- [takewhale status](./status.md): shows a `media: …` line for changed files
+- [takewhale show](./show.md): details of a version

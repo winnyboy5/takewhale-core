@@ -133,6 +133,7 @@ const trimTarget = computed(() => (scopeAll.value === true || all.value ? null :
   display: grid;
   gap: var(--space-3);
   padding: var(--space-4) 0;
+  container-type: inline-size;
 }
 .muted {
   margin: 0;
@@ -191,5 +192,17 @@ const trimTarget = computed(() => (scopeAll.value === true || all.value ? null :
   display: grid;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* Narrow panel (1024 wide window): date and buttons go under the message. */
+@container (max-width: 680px) {
+  .row {
+    grid-template-columns: 56px minmax(0, 1fr);
+    row-gap: var(--space-2);
+  }
+  .row time,
+  .row .acts {
+    grid-column: 2;
+    flex-wrap: wrap;
+  }
 }
 </style>

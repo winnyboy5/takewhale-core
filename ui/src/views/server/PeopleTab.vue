@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { UserPlus } from 'lucide-vue-next'
+import { Ellipsis, UserPlus } from 'lucide-vue-next'
+import DropdownMenu, { type MenuItem } from '@/components/DropdownMenu.vue'
+import IconButton from '@/components/IconButton.vue'
 import AlertDialog from '@/components/AlertDialog.vue'
 import Button from '@/components/Button.vue'
 import Dialog from '@/components/Dialog.vue'
@@ -61,6 +63,19 @@ function askDisable(user: string) {
   disableOpen.value = true
 }
 
+// The row's "…" menu ------------------------------------------------------------------
+const actions = (p: { username: string; disabled?: boolean }): MenuItem[] => [
+  { id: 'role', label: 'Change role…' },
+  p.disabled ? { id: 'enable', label: 'Enable' } : { id: 'disable', label: 'Disable…' },
+  { id: 'reset', label: 'Reset password…' },
+]
+function onAction(id: string, p: { username: string; role: string }) {
+  if (id === 'role') openRole(p.username, p.role)
+  else if (id === 'enable') void server.enableUser(p.username)
+  else if (id === 'disable') askDisable(p.username)
+  else resetFor.value = p.username
+}
+
 // Reset password ---------------------------------------------------------------------
 const resetFor = ref<string | null>(null)
 const resetPass = ref('')
@@ -97,10 +112,9 @@ watch(resetOpen, (o) => !o && (resetPass.value = ''))
               <span v-if="p.disabled" class="chip off">Cannot sign in</span>
             </td>
             <td class="act">
-              <Button size="sm" variant="ghost" :aria-label="`Change what ${p.username} can do`" @click="openRole(p.username, p.role)">Change role…</Button>
-              <Button v-if="p.disabled" size="sm" variant="ghost" :aria-label="`Let ${p.username} sign in again`" @click="server.enableUser(p.username)">Enable</Button>
-              <Button v-else size="sm" variant="ghost" :aria-label="`Stop ${p.username} signing in`" @click="askDisable(p.username)">Disable…</Button>
-              <Button size="sm" variant="ghost" :aria-label="`Reset password for ${p.username}`" @click="resetFor = p.username">Reset password…</Button>
+              <DropdownMenu :items="actions(p)" @select="(id) => onAction(id, p)">
+                <IconButton :label="`Actions for ${p.username}`" size="sm"><Ellipsis :size="16" /></IconButton>
+              </DropdownMenu>
             </td>
           </tr>
         </tbody>

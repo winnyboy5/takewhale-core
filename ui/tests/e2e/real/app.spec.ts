@@ -18,7 +18,7 @@ let st: E2EState
 let browser: Browser
 let page: Page
 
-const env = () => ({ ...process.env, ...st.env, MEDIAGIT_CDC_SEED: '20260716' })
+const env = () => ({ ...process.env, ...st.env, TAKEWHALE_CDC_SEED: '20260716' })
 const cli = (cwd: string, ...args: string[]) => execFileSync(st.cli, args, { cwd, env: env(), encoding: 'utf8' })
 const shot = (name: string) => page.screenshot({ path: join(shots, `${name}.png`) })
 const go = async (view: string, heading: string) => {
@@ -47,8 +47,8 @@ test('a. Welcome shows the engine version from the real engine_info', async () =
   await setLastRepo(page, null)
   await page.evaluate(
     ([recent]) => {
-      localStorage.removeItem('mg.repo')
-      localStorage.setItem('mg.recent', recent!)
+      localStorage.removeItem('tw.repo')
+      localStorage.setItem('tw.recent', recent!)
     },
     [JSON.stringify([{ path: st.repo, name: 'hero-film', openedAt: Date.now(), branch: 'main' }])],
   )
@@ -56,7 +56,7 @@ test('a. Welcome shows the engine version from the real engine_info', async () =
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Welcome' })).toBeVisible()
   const want = cli(st.repo, '--version').trim().split(/\s+/).pop()!
-  await expect(page.getByText(`mediagit ${want}`)).toBeVisible()
+  await expect(page.getByText(`takewhale ${want}`)).toBeVisible()
   await shot('01-welcome')
 })
 
@@ -97,7 +97,7 @@ test('d. stage both and commit in the UI; the CLI agrees', async () => {
 })
 
 test('e. History shows the new commit on top with graph and changed files', async () => {
-  await go('history', 'History')
+  await go('history', 'Versions')
   const rows = page.getByRole('listbox', { name: 'Versions, newest first' }).getByRole('option')
   await expect(rows.first()).toContainText('G4 edit and add')
   await expect(rows.first().locator('svg.graph-cell')).toHaveCount(1)
@@ -128,12 +128,13 @@ test('f. Branches: create feature/g4, switch to it and back', async () => {
   expect(cli(st.repo, 'branch', 'list')).toMatch(/^\*\s+main/m)
 })
 
-test('g. Locks: lock the binary in the UI, see it listed, unlock; CLI agrees', async () => {
+test('g. Locks: lock the binary from its Details panel, see it listed, unlock; CLI agrees', async () => {
+  // #206: there is no typed-path lock form; a file is locked from the file itself
+  await go('files/all', 'All files')
+  await page.getByRole('searchbox', { name: 'Find a file' }).fill('hero.bin')
+  await page.getByRole('tree', { name: 'All files' }).getByRole('treeitem', { name: /hero\.bin/ }).first().click()
+  await page.getByTestId('inspector').getByTestId('lock-state').getByRole('button', { name: 'Lock this file' }).click()
   await go('locks', 'Locks')
-  await page.getByRole('button', { name: 'Lock a file' }).first().click()
-  const dlg = page.getByRole('dialog', { name: 'Lock a file' })
-  await dlg.getByLabel('File path').fill('art/hero.bin')
-  await dlg.getByRole('button', { name: 'Lock file' }).click()
   const row = page.locator('[data-lock="art/hero.bin"]')
   await expect(row).toBeVisible()
   expect(cli(st.repo, 'lock', 'list')).toContain('art/hero.bin')
@@ -172,14 +173,14 @@ test('h. Sync: Send, then Get latest brings in a commit pushed from a second clo
   expect(readFileSync(join(st.repo, 'from-clone.txt'), 'utf8')).toContain('second clone')
   await expect(page.getByRole('button', { name: /^Get latest( \d+)?$/ })).toBeEnabled()
   await shot('09-sync-pulled')
-  await go('history', 'History')
+  await go('history', 'Versions')
   const rows = page.getByRole('listbox', { name: 'Versions, newest first' }).getByRole('option')
   await expect(rows.first()).toContainText('Second clone commit')
   expect(cli(st.repo, 'log', '--oneline', '-n', '1')).toContain('Second clone commit')
 })
 
 test('i. accessibility: no axe violations on Changes, History, Branches, Sync', async () => {
-  for (const [view, heading] of [['changes', 'Changes'], ['history', 'History'], ['branches', 'Branches'], ['sync', 'Sync']] as const) {
+  for (const [view, heading] of [['changes', 'Changes'], ['history', 'Versions'], ['branches', 'Branches'], ['sync', 'Sync']] as const) {
     await go(view, heading)
     await page.waitForTimeout(500)
     await shot(`10-axe-${view}`)

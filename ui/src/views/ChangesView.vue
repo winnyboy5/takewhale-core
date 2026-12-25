@@ -31,12 +31,24 @@ function askDiscard() {
   const files = changes.selectedFiles.map((f) => ({ path: f.path, size: f.size ?? null, isNew: f.status === 'untracked' || f.status === 'added' }))
   if (files.length) undo.ask({ kind: 'discard', files })
 }
+// #223: one file from its own row, through the same confirm dialog.
+function askDiscardOne(path: string) {
+  if (busy.value || undo.busy) return
+  const f = changes.rows.find((r) => r.node.path === path && !r.node.isDir)?.node
+  if (f) undo.ask({ kind: 'discard', files: [{ path, size: f.size ?? null, isNew: f.status === 'untracked' || f.status === 'added' }] })
+}
 const ops = useOpsStore()
 const MORE = [{ id: 'discard', label: 'Discard all unsaved changes…', danger: true }]
 
 const loadingFirst = computed(() => !repo.status && !repo.error)
 const empty = computed(() => !!repo.status && changes.counts.total === 0)
 const busy = computed(() => changes.busy !== null)
+// Files the engine could not read: a few names, then a count.
+const unreadable = computed(() => repo.status?.unreadable ?? [])
+const unreadableNames = computed(() => {
+  const more = unreadable.value.length - 3
+  return unreadable.value.slice(0, 3).join(', ') + (more > 0 ? ` and ${more} more` : '')
+})
 
 // The file being staged, taken from the add op's bar message when it names a row.
 const progress = computed(() => {
@@ -60,7 +72,7 @@ const MODES = [
         <template v-if="changes.counts.total">{{ changes.counts.total }} {{ changes.counts.total === 1 ? 'change' : 'changes' }} since the last saved version</template>
       </p>
       <div class="tools">
-        <Button v-if="changes.adding?.cancel" size="sm" variant="danger" @click="ops.cancel(changes.adding.id)">Cancel staging</Button>
+        <Button v-if="changes.adding?.cancel" size="sm" variant="secondary" @click="ops.cancel(changes.adding.id)">Stop including</Button>
         <SegmentedControl v-model="changes.mode" label="Folder view" :options="MODES" />
         <DropdownMenu :items="MORE" @select="undo.ask({ kind: 'reset', mode: 'hard', rev: 'HEAD' })">
           <IconButton label="More actions" variant="secondary" :disabled="busy || undo.busy || !changes.counts.total"><Ellipsis :size="18" /></IconButton>
@@ -87,6 +99,13 @@ const MODES = [
       <RouterLink v-if="changes.stopped.link" :to="changes.stopped.link" class="link">{{ changes.stopped.kind === 'merge' ? 'Open the merge' : 'Decide the files' }}</RouterLink>
     </div>
 
+    <div v-if="unreadable.length" class="stopped unread" role="status" data-testid="unreadable-files">
+      <span>
+        <strong>{{ unreadable.length }} {{ unreadable.length === 1 ? 'file' : 'files' }} could not be read.</strong>
+        {{ unreadableNames }}. Changes in {{ unreadable.length === 1 ? 'it' : 'them' }} are not shown. Close any program that may have {{ unreadable.length === 1 ? 'it' : 'them' }} open, and check that you are allowed to open {{ unreadable.length === 1 ? 'it' : 'them' }}.
+      </span>
+    </div>
+
     <div v-if="loadingFirst" class="pad"><SkeletonRows :count="8" /></div>
 
     <div v-else-if="repo.error && !repo.status" class="pad">
@@ -94,7 +113,7 @@ const MODES = [
     </div>
 
     <div v-else-if="empty" class="pad">
-      <EmptyState title="No changes" description="Everything is saved. Edit a file and it shows up here.">
+      <EmptyState title="No changes" :description="unreadable.length ? 'No change was found in the files that could be read.' : 'Everything is saved. Edit a file and it shows up here.'">
         <template #icon><CircleCheck :size="24" /></template>
       </EmptyState>
     </div>
@@ -122,19 +141,21 @@ const MODES = [
         group="changes"
         label="Changes"
         checks="all"
+        discard
         :progress="progress"
         @select="(p, m) => changes.select(p, m)"
         @toggle="(p) => changes.toggleFolder(p)"
         @select-all="changes.selectAll()"
         @check="(p) => changes.toggleInclude(p)"
+        @discard="askDiscardOne"
       />
       <!-- Outside the clipped list, so opening it never squeezes the file list. -->
-      <MoreOptions label="Staging options" data-testid="stage-more" class="opts">
-        <OptionCheck v-model="changes.addOpts.all" label="Include removed files" hint="Stage deletions together with new and changed files." flag="--all" />
+      <MoreOptions label="Include options" data-testid="stage-more" class="opts">
+        <OptionCheck v-model="changes.addOpts.all" label="Include removed files" hint="Include deletions together with new and changed files." flag="--all" />
         <OptionCheck v-model="changes.addOpts.update" label="Only files already tracked" hint="New files are left out." flag="--update" />
         <OptionCheck v-model="changes.addOpts.ignoreRemoval" label="Leave removed files out" flag="--ignore-removal" />
         <OptionCheck v-model="changes.addOpts.force" label="Include files the ignore list skips" flag="--force" />
-        <OptionCheck v-model="changes.addOpts.dryRun" label="Preview only" hint="Show what would be staged; nothing is." flag="--dry-run" />
+        <OptionCheck v-model="changes.addOpts.dryRun" label="Preview only" hint="Show what would be included; nothing is." flag="--dry-run" />
       </MoreOptions>
     </template>
 
@@ -214,5 +235,8 @@ const MODES = [
 }
 .stopped span {
   flex: 1;
+}
+.unread span {
+  overflow-wrap: anywhere;
 }
 </style>

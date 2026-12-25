@@ -1,147 +1,128 @@
-# mediagit reflog
+# takewhale reflog
 
-Show the history of HEAD and branch movements.
+`reflog` lists every place a branch or `HEAD` has pointed to on this computer. Use it to find work you lost after a reset, rebase or deleted branch.
 
-## Synopsis
+## When to use it
+
+- You ran `reset --hard` and want the old version back.
+- You deleted a branch and need its last version.
+- You want to see what happened to a branch, step by step.
+
+## Usage
 
 ```bash
-mediagit reflog [OPTIONS] [REF]
-mediagit reflog show [REF] [-n <COUNT>] [--all]
-mediagit reflog expire [REF] [--keep <N>] [--yes]
-mediagit reflog delete <REFERENCE> [--yes]
+takewhale reflog [OPTIONS] [REF]
+takewhale reflog show [REF] [-n <COUNT>] [--all]
+takewhale reflog expire [REF] [--keep <N>] [--yes]
+takewhale reflog delete <REFERENCE> [--yes]
 ```
 
-## Description
+`REF` is `HEAD`, a branch name such as `main`, or a full name such as `refs/heads/main`. The default is `HEAD`.
 
-The reflog records every time HEAD or a branch pointer moves — including commits,
-merges, rebases, resets, checkouts, and cherry-picks. It is the safety net for
-recovering from accidental resets and history rewrites.
+The reflog lives only on your computer. `push` does not send it.
 
-Reflog entries are local to your repository and not shared when pushing.
+## How to get lost work back
 
-## Arguments
+This picture shows the usual way back after a mistake.
 
-#### `[REF]`
-Reference to show the reflog for (default: `HEAD`). Examples: `main`,
-`feature/vfx`, `HEAD`.
+```mermaid
+flowchart LR
+    A["Mistake: reset or delete"] --> B["Run reflog"]
+    B --> C["Find the old id"]
+    C --> D["reset --hard id"]
+    C --> E["branch create name id"]
+```
 
-## Options
+## Flags
 
-#### `-n <COUNT>`, `--count <COUNT>`
-Limit output to the most recent N entries.
+For `reflog` and `reflog show`:
 
-#### `-q`, `--quiet`
-Show only OIDs without messages.
+| Flag | What it does | Default |
+|---|---|---|
+| `-n`, `--count <COUNT>` | Show only the newest COUNT entries. | All |
+| `--all` | Show the reflog of every ref. Only on `reflog show`. With `--quiet` and no entries at all, it prints nothing. | Off |
+| `-q`, `--quiet` | Print only the version ids. | Off |
 
-## Subcommands
+For `reflog expire`:
 
-### `show`
+| Flag | What it does | Default |
+|---|---|---|
+| `REF` | The ref to trim. Leave it out to trim every ref. | All refs |
+| `--keep <KEEP>` | How many newest entries to keep. | `90` |
+| `--yes` | Confirm. Needed with `--machine`. | Off |
 
-The default action. `--all` shows every ref.
+For `reflog delete`:
 
-### `expire`
+| Flag | What it does | Default |
+|---|---|---|
+| `REFERENCE` | The ref whose reflog you delete. Required. | None |
+| `--yes` | Confirm. Needed with `--machine`. | Off |
 
-Trim a ref's reflog to its newest `--keep` entries (default 90). With no REF it
-trims every ref. It asks first; `--yes` is required under `--machine`.
+> **Warning:** `expire` and `delete` cannot be undone. In a terminal they run at once, without a question.
 
-### `delete`
+## What one line means
 
-Remove all reflog entries for REFERENCE (required). It asks first; `--yes` is
-required under `--machine`.
+Each line looks like this:
+
+```text
+HEAD@{0} 3f9a2c1 2026-12-20 10:14:03: reset: moving to 3f9a2c1
+```
+
+- `HEAD@{0}` is the position. `0` is the newest.
+- `3f9a2c1` is the short version id.
+- Then the date and time, and what happened.
 
 ## Examples
 
-### View HEAD reflog
+### See recent moves of HEAD
 
 ```bash
-$ mediagit reflog
-HEAD@{0}  abc1234  reset:      moving to HEAD~1
-HEAD@{1}  def5678  commit:     Add hero texture v3
-HEAD@{2}  ghi9012  cherry-pick: Pick lighting fix
-HEAD@{3}  jkl3456  merge:      Merge branch 'feature/audio'
-HEAD@{4}  mno7890  checkout:   switching from main to feature/audio
+takewhale reflog -n 10
 ```
 
-### Limit to recent entries
+### See moves of one branch
 
 ```bash
-$ mediagit reflog --count 5
+takewhale reflog main
 ```
 
-### View reflog for a branch
+### Undo an accidental hard reset
 
 ```bash
-$ mediagit reflog main
-main@{0}  abc1234  reset:  moving to HEAD~1
-main@{1}  def5678  commit: Add hero texture v3
+takewhale reflog -n 5
+takewhale reset --hard 3f9a2c1
 ```
 
-### Recover from accidental reset
+If you have unsaved changes, `reset --hard` asks before it discards them. Add `--yes` in scripts.
+
+Use the id from the reflog line. Takewhale does not accept `HEAD@{1}` as a version name, so copy the id instead.
+
+### Bring back a deleted branch
 
 ```bash
-# Accidentally reset too far back
-$ mediagit reset --hard HEAD~5
-
-# Find the lost commit in the reflog
-$ mediagit reflog --count 10
-HEAD@{0}  oldoid   reset: moving to HEAD~5
-HEAD@{1}  abc1234  commit: Add final render pass (THIS IS WHAT WE WANT)
-
-# Restore
-$ mediagit reset --hard HEAD@{1}
-HEAD is now at abc1234 Add final render pass
+takewhale reflog
+takewhale branch create feature/vfx 3f9a2c1
 ```
 
-### Recover after accidental branch deletion
+### Keep only the newest 30 entries
 
 ```bash
-# View reflog to find the last commit on the deleted branch
-$ mediagit reflog
-...
-HEAD@{3}  abc1234  checkout: moving from feature/vfx to main
-
-# Recreate the branch at that commit
-$ mediagit branch create feature/vfx abc1234
+takewhale reflog expire --keep 30
 ```
 
-## When Reflog Entries Are Created
+## What adds an entry
 
-- `commit` — New commit created
-- `reset` — Branch pointer moved with `reset`
-- `checkout` — Switched branch with `branch switch`
-- `merge` — Branches merged
-- `rebase` — Commits rebased
-- `cherry-pick` — Commits applied via cherry-pick
-- `revert` — Revert commit created
+Saving a version, `reset`, switching branch, `merge`, `rebase`, `cherry-pick` and `revert` all add an entry.
 
-## Exit Status
+## Common errors
 
-- **0**: Success
-- **1**: Ref not found or reflog is empty
-
-
-## Subcommand options
-
-`show`:
-- `-n`, `--count <COUNT>` — Number of entries to show
-- `--all` — Show reflogs for all refs, not just the current one
-
-`expire`:
-- `--keep <KEEP>` — Number of entries to keep (default `90`)
-
-## Common options
-
-Accepted by this command in addition to the options above.
-
-| Flag | Description |
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-v`, `--verbose` | Enable verbose output |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `No reflog entries for <ref>` | Nothing moved that ref yet. This is not an error. |
+| `reflog confirmation (pass --yes)` (code `needs_input`) | Add `--yes` when you use `--machine`. |
 
-- [mediagit reset](./reset.md) - Reset branch (use reflog to recover)
-- [mediagit log](./log.md) - Show commit history
-- [mediagit branch](./branch.md) - Manage branches
+## See also
+
+- [takewhale reset](./reset.md): move a branch back
+- [takewhale branch](./branch.md): make a branch at an old version
+- [takewhale log](./log.md): the saved history of a branch

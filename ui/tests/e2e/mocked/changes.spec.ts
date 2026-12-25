@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectFocusRing, expectNoAxeViolations } from './helpers'
 import { fixture, healthy, ipcCalls, ipcEmit, ipcRelease, mockIpc, RECENT } from './ipc-mock'
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT, 'mg.changes.mode': JSON.stringify('flat') }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT, 'tw.changes.mode': JSON.stringify('flat') }
 
 const list = (page: Page) => page.getByRole('tree', { name: 'Changes' })
 const OPTS = { all: false, dryRun: false, force: false, update: false, ignoreRemoval: false }
@@ -41,7 +41,7 @@ test.describe('Changes: states', () => {
     await mockIpc(page, { commands: healthy({ repo_status: fixture('status_error') }), storage: REPO })
     await page.goto('/#/changes')
     const alert = page.getByRole('alert')
-    await expect(alert.getByRole('heading')).toContainText('Not a MediaGit repository')
+    await expect(alert.getByRole('heading')).toContainText('Not a Takewhale repository')
     await expect(alert).not.toContainText('error')
     await expect(alert.getByRole('button', { name: 'Retry' })).toHaveCount(0)
     await expectNoAxeViolations(page)
@@ -61,7 +61,7 @@ test.describe('Changes: states', () => {
     const all = page.getByRole('button', { name: 'Include all', exact: true })
     await all.click()
     await expect(all).toBeDisabled()
-    await expect(page.locator('[data-activity-pill]')).toContainText('Staging 6 files')
+    await expect(page.locator('[data-activity-pill]')).toContainText('Including 6 files')
     await expect(page.locator('section.changes')).toHaveAttribute('aria-busy', 'true')
     await expectNoAxeViolations(page)
     await ipcRelease(page)
@@ -71,13 +71,27 @@ test.describe('Changes: states', () => {
   })
 })
 
+test.describe('Changes: files that could not be read (G16)', () => {
+  test('names a few, counts the rest, at 1024x768; no axe violations', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 })
+    const unreadable = ['shots/010/hero_comp_final.psd', 'b.psd', 'c.psd', 'd.psd']
+    await boot(page, { repo_status: { ...fixture<object>('status_populated'), unreadable } })
+    const notice = page.getByTestId('unreadable-files')
+    await expect(notice).toHaveAttribute('role', 'status')
+    await expect(notice).toContainText('4 files could not be read.')
+    await expect(notice).toContainText('shots/010/hero_comp_final.psd, b.psd, c.psd and 1 more')
+    await expect(notice).toBeInViewport()
+    await expectNoAxeViolations(page)
+  })
+})
+
 test.describe('Changes: cancel staging (BUG-038)', () => {
   test('Cancel staging stops it, says so, and the controls come back', async ({ page }) => {
     await boot(page, {}, {}, { repo_add: [{ hold: true }, { resolve: null }] })
     const all = page.getByRole('button', { name: 'Include all', exact: true })
     await all.click()
     await expect(all).toBeDisabled()
-    await page.getByRole('button', { name: 'Cancel staging' }).click()
+    await page.getByRole('button', { name: 'Stop including' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'cancel_op')).length).toBe(1)
     const addArgs = (await ipcCalls(page, 'repo_add'))[0]!.args as { opId: string }
     expect(addArgs.opId).not.toBe('')
@@ -90,7 +104,7 @@ test.describe('Changes: cancel staging (BUG-038)', () => {
 
 test.describe('Changes: tree and flat', () => {
   test('Tree groups by folder and collapses; Flat lists paths; choice persists', async ({ page }) => {
-    await boot(page, {}, { 'mg.changes.mode': JSON.stringify('tree') })
+    await boot(page, {}, { 'tw.changes.mode': JSON.stringify('tree') })
     await expect(list(page).getByRole('treeitem', { name: /audio\// })).toBeVisible()
     await list(page).getByRole('treeitem', { name: /audio\// }).click()
     await page.keyboard.press('ArrowLeft')
@@ -122,7 +136,7 @@ test.describe('Changes: selection and inspector', () => {
     await list(page).getByRole('treeitem', { name: /vo_take3/ }).click()
     await expect(insp.getByText('vo_take3.wav').first()).toBeVisible()
     await expect(insp).toContainText('Audio')
-    await expect(insp).toContainText('New, not staged')
+    await expect(insp).toContainText('New, not included')
     await expect(insp).toContainText('Not included yet')
     for (const id of ['preview', 'media-details', 'lock-state', 'file-history']) await expect(insp.getByTestId(id)).toBeVisible()
     await expectNoAxeViolations(page)
@@ -171,7 +185,7 @@ test.describe('Changes: include and save', () => {
   })
 
   test('a folder checkbox covers every file below it', async ({ page }) => {
-    await boot(page, {}, { 'mg.changes.mode': JSON.stringify('tree') })
+    await boot(page, {}, { 'tw.changes.mode': JSON.stringify('tree') })
     await expect(list(page).getByRole('checkbox', { name: 'Include audio' })).toHaveAttribute('aria-checked', 'false')
     await expect(list(page).getByRole('checkbox', { name: 'Include video' })).toHaveAttribute('aria-checked', 'false')
     await list(page).getByRole('checkbox', { name: 'Include audio' }).click()
@@ -187,7 +201,7 @@ test.describe('Changes: include and save', () => {
     await expect(save).toBeEnabled()
     await page.getByLabel('Message').press('Control+Enter')
     await expect.poll(async () => (await ipcCalls(page, 'repo_commit')).length).toBe(1)
-    expect((await ipcCalls(page, 'repo_commit'))[0]!.args).toEqual({ repo: '/repos/hero-film', message: 'Grade pass on shot_010', opts: {} })
+    expect((await ipcCalls(page, 'repo_commit'))[0]!.args).toEqual({ repo: '/repos/hero-film', message: 'Grade pass on shot_010' })
     await expect(page.getByLabel('Message')).toHaveValue('')
   })
 

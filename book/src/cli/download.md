@@ -1,125 +1,108 @@
-# mediagit download
+# takewhale download
 
-Download a single file from a remote repository by path.
+`download` gets one file from a server by its path.
+With a full URL it works without any local repository, which suits scripts and CI.
 
-## Synopsis
+## When to use it
+
+- A build script needs one asset, not the whole project.
+- You want one file from a server without cloning.
+- Inside a repository, you want a file from `origin` at a given branch or tag.
+
+## Usage
 
 ```bash
-mediagit download <REMOTE_PATH> [OPTIONS]
+takewhale download [OPTIONS] <REMOTE_PATH>
 ```
 
-## Description
+`REMOTE_PATH` is either:
 
-Streams one file straight to disk via a plain GET against the server's
-file-browse endpoint (`GET /{repo}/files/{path}`) — not a full clone or pack
-transfer. Unlike every other remote command, `download` works **without a
-local repository** when given a full URL: this is the point, since it lets
-CI pipelines, build scripts, and one-off asset pulls fetch a single file
-without cloning the whole repo.
+- a full URL, `http(s)://host[:port]/<repo>/<path>`. The first part after the host is the repository name. The rest is the file path inside it.
+- a path inside the repository, when you run it in a Takewhale repository. It uses the `origin` remote.
 
-Two ways to invoke it:
+## Flags
 
-- **Full URL** (no local repository required): the first path segment after
-  the host is treated as the repository name, and everything after it is the
-  file path within that repository.
-- **Repo-relative path** (run inside a MediaGit repository): resolved
-  against the repository's `origin` remote.
+| Flag | What it does | Default |
+|---|---|---|
+| `--ref <REF>` | Branch, tag or version id to take the file from. | the server's `main`, else `master`, else its first branch |
+| `-o`, `--output <PATH>` | Where to write the file. | the file's name, in the current folder |
+| `--force` | Replace the output file if it already exists. | off |
+| `-q`, `--quiet` | Print less. | off |
+| `-v`, `--verbose` | Print more. | off |
 
-## Arguments
+The [global options](./README.md#options-every-command-takes) work too.
 
-#### `<REMOTE_PATH>`
-Either a full URL (`scheme://host[:port]/<repo>/<path...>`) or, when run
-inside a repository, a path relative to that repository's root.
+## How download finds the file
 
-## Progress
+This picture shows the two ways `download` finds the server.
 
-The download shows a bytes bar with speed and time left, sized from the server's
-`Content-Length`. With `--machine` the same bar is streamed as NDJSON on stderr.
+```mermaid
+flowchart LR
+    A["download PATH"] --> U{"Full URL?"}
+    U -- yes --> S["Use that server and repository"]
+    U -- no --> O["Use origin of this repository"]
+    S --> F["Stream the file to disk"]
+    O --> F
+```
 
-## Options
-
-#### `--ref <REF>`
-Branch, tag, or commit OID to download the file from. Defaults to the
-server's advertised `main`, else `master`, else its first branch — not the
-literal string `HEAD`, since a repository populated purely via `push` has no
-server-side `HEAD` ref for the browse endpoint to resolve.
-
-#### `-o`, `--output <PATH>`
-Output file path (default: the file's base name, written to the current
-directory).
-
-#### `-q`, `--quiet`
-Suppress output.
+`download` asks for one file. It does not clone or fetch. A progress bar shows bytes, speed and time left.
 
 ## Examples
 
-### Download by full URL — no local repository needed
+Get a file by full URL, with no repository:
 
 ```bash
-$ mediagit download http://media-server.example.com/my-project/textures/rock.png
-✔ Downloaded 'textures/rock.png' (2145839 bytes) to rock.png
+takewhale download http://server:3000/my-project/assets/logo.png
 ```
 
-### Download a specific ref
+```text
+✅ Downloaded 'assets/logo.png' (2145839 bytes) to logo.png
+```
+
+Get it at a tag:
 
 ```bash
-$ mediagit download http://media-server.example.com/my-project/scene.blend --ref v1.2
+takewhale download http://server:3000/my-project/assets/logo.png --ref v1.0
 ```
 
-### Download to a specific path
+Write it somewhere else:
 
 ```bash
-$ mediagit download http://media-server.example.com/my-project/scene.blend -o /tmp/scene.blend
+takewhale download http://server:3000/my-project/assets/logo.png -o /tmp/logo.png
 ```
 
-### From inside a repository, relative to `origin`
+Inside a repository, from `origin`:
 
 ```bash
-$ cd my-project
-$ mediagit download textures/rock.png
+takewhale download assets/logo.png
 ```
 
-## Authentication
+## Existing files
 
-In repo-relative mode, `download` resolves credentials exactly like
-`push`/`pull`/`fetch`/`clone`: the `MEDIAGIT_TOKEN` / `MEDIAGIT_API_KEY`
-environment variables first, then per-remote `config.toml`
-(`remotes.origin.token` / `.api_key`), then the OS keychain (skipped when
-`MEDIAGIT_NO_KEYRING` is set), then none.
+`download` does not replace a file that is already there. Add `--force` to replace it, or `-o` to write somewhere else.
 
-In full-URL mode, credentials are attached **only if the typed URL's host
-matches one of the current repository's configured remotes** (scheme, host,
-and effective port). If there's no local repository, or none of its
-remotes' hosts match the typed URL, no credentials are attached at all —
-`MEDIAGIT_TOKEN` / `MEDIAGIT_API_KEY` are never sent to a host that isn't
-one of your own configured remotes. A notice is printed when this strips a
-credential that would otherwise have been sent.
+The bytes go to a temporary file beside the target first. If the download fails, the old file stays as it was.
 
-## Security
+## Logins and safety
 
-Remote file paths are rejected client-side if they contain a `..`
-path-traversal component or a backslash, in addition to whatever validation
-the server performs.
+Inside a repository with a repository path, `download` uses your login like `fetch` does: `TAKEWHALE_TOKEN` or `TAKEWHALE_API_KEY`, then the remote's config, then the OS keychain.
 
-## Exit Status
+With a full URL, Takewhale sends a login only when the URL's host matches one of your repository's remotes. It never sends `TAKEWHALE_TOKEN` or `TAKEWHALE_API_KEY` to any other host. It prints a notice when it holds a login back.
 
-- **0**: Success
-- **1**: Network error, remote/file not found, or invalid path
+A path that holds `..` or a backslash is refused before anything is sent.
 
+## Common errors
 
-## Common options
-
-Accepted by this command in addition to the options above.
-
-| Flag | Description |
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-v`, `--verbose` | Enable verbose output |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `Remote 'origin' not found in configuration` | Add `origin`, or use a full URL. |
+| `'<file>' already exists` | Add `--force` to replace it, or `-o` to write elsewhere. |
+| `Empty remote file path` | Give the file's path. |
+| `Remote file path must not contain '..'` | Give the plain path inside the repository. |
+| `Remote file path must not contain backslashes` | Use `/` between folders. |
+| A not-found error | Check the path and `--ref`. |
 
-- [mediagit clone](./clone.md) - Clone a full repository
-- [mediagit pull](./pull.md) - Fetch and merge into a local repository
-- [mediagit fetch](./fetch.md) - Fetch remote changes without merging
+## See also
+
+- [clone](./clone.md): copy the whole repository.
+- [pull](./pull.md): get new versions into a repository.

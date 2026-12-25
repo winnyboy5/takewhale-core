@@ -1,161 +1,275 @@
-# API Documentation
+# Server API
 
-## Server REST API
+This page lists every HTTP route that `takewhale-server` answers.
+You need it if you write your own client, a script, or a monitor for the server.
 
-`mediagit-server` exposes a REST API over HTTP/1.1 (or HTTP/2 when TLS is enabled).
+The `takewhale` command line and the desktop app already use these routes for you.
 
-### Contract version — `api-v1`
+## How a request is checked
 
-`GET /:repo/info/refs` advertises `api-v1` in its `capabilities` array. That
-token names the frozen shape of every request and response body in
-`mediagit_protocol::types`; a client reads it to distinguish "a protocol I
-understand" from "a server newer than me".
+The server checks each request in a fixed order.
+The diagram shows the checks on an upload route, such as `PUT /{repo}/chunks/{chunk_id}`.
 
-The freeze is enforced, not promised: `crates/mediagit-protocol/tests/api_contract.rs`
-serializes a canonical instance of each type and compares it to a literal
-expected document, so a field renamed or retyped in a refactor fails the build.
+```mermaid
+flowchart LR
+    A[Request] --> B{"Signed in?"}
+    B -->|no| E1["401"]
+    B -->|yes| C{"Server busy?"}
+    C -->|yes| E2["503 + Retry-After"]
+    C -->|no| D{"Body too big?"}
+    D -->|yes| E3["413"]
+    D -->|no| F{"Allowed?"}
+    F -->|no| E4["403"]
+    F -->|yes| G["Run the route"]
+```
 
-**What may change inside `api-v1`:** adding a field, and only with
-`#[serde(default)]` so senders that predate it still deserialize. Unknown fields
-are ignored by design, so a newer server may send fields an older client has
-never heard of.
+- The sign-in check runs only when the server has `enable_auth = true`.
+- The busy check runs only on the routes marked **Busy check** below.
+- A request whose `Content-Length` is over 2 GiB gets `413` before any other check.
+- `/health` and `/healthz` skip every check.
 
-**What may not:** removing, renaming or retyping a field, or making a defaulted
-field required. Those need a new token (`api-v2`) advertised alongside `api-v1`
-during the overlap — never a redefinition of `api-v1` under deployed clients.
+## Send your credential
 
-Endpoint *additions* do not change the token: a client that has never heard of a
-route simply does not call it.
+When sign-in is on, send one of these headers.
 
-### Health
+| Header | What it holds |
+|--------|---------------|
+| `Authorization: Bearer <token>` | An access token from `POST /auth/login` |
+| `X-API-Key: <key>` | An API key from `POST /auth/keys` |
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| GET | `/health` | No | Health check — returns `{"status":"ok","version":"…"}` |
-| GET | `/healthz` | No | Alias for `/health` (Kubernetes liveness probe) |
+The server tries the bearer token first, then the API key.
+It looks up your account on every request.
+So a removed, disabled or demoted account loses access on its next request.
 
-### Repository — Refs
+See [Authentication](./authentication.md) for roles and per-repository grants.
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| GET | `/:repo/info/refs` | `repo:read` | List all refs (branches, tags, HEAD) |
-| POST | `/:repo/refs/update` | `repo:write` | Create, update, or delete refs |
+## Status codes you may see
 
-### Repository — Object Transfer
+| Code | When |
+|------|------|
+| `400` | The request is not valid, for example a bad id or path. |
+| `401` | Sign-in is on and the request has no valid credential. |
+| `403` | You are signed in but lack the permission for this route. |
+| `404` | The repository, object or route does not exist. |
+| `409` | A conflict, for example a file that someone else has locked. |
+| `413` | The request body is over the limit for that route. See below. |
+| `424` | A chunk delta arrived before its base chunk. Retry after the base is stored. |
+| `429` | Rate limiting is on and you sent too many requests. Wait for `Retry-After`. |
+| `503` | The server is busy. Wait for `Retry-After` seconds, then retry. |
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| POST | `/:repo/objects/want` | `repo:read` | Submit want/have lists for pack negotiation |
-| GET | `/:repo/objects/pack` | `repo:read` | Download negotiated pack (requires `X-Request-ID` header) |
-| POST | `/:repo/objects/pack` | `repo:write` | Upload a streaming pack file |
+### Size limits (413)
 
-### Repository — Chunk Transfer
+Each route has a body size limit.
+A request over the limit gets `413 Payload Too Large`.
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| POST | `/:repo/chunks/check` | `repo:read` | Check which chunk IDs already exist on the server |
-| POST | `/:repo/chunks/upload-urls` | `repo:write` | Get presigned upload URLs for direct-to-storage uploads |
-| POST | `/:repo/chunks/download-urls` | `repo:read` | Get presigned download URLs for direct-from-storage downloads |
-| POST | `/:repo/chunks/complete` | `repo:write` | Confirm chunk upload completion |
-| GET | `/:repo/chunks/:chunk_id` | `repo:read` | Download a single chunk |
-| PUT | `/:repo/chunks/:chunk_id` | `repo:write` | Upload a single chunk |
-| POST | `/:repo/chunks/mpu/start` | `repo:write` | Start a multipart upload for a large chunk |
-| POST | `/:repo/chunks/mpu/complete` | `repo:write` | Complete a multipart upload |
-| POST | `/:repo/chunks/mpu/abort` | `repo:write` | Abort a multipart upload |
-| POST | `/:repo/chunks/locate` | `repo:read` | Resolve chunk IDs to their pack (or loose) locations |
-| POST | `/:repo/chunks/verify-integrity` | `repo:read` | Server-side BLAKE3 re-hash of stored chunks |
-| POST | `/:repo/objects/verify-integrity` | `repo:read` | Server-side BLAKE3 re-hash of stored objects |
+| Routes | Limit |
+|--------|-------|
+| `refs/update`, `locks`, every `/auth/*` and `/admin/*` route | 1 MiB |
+| `chunks/{chunk_id}` and `chunk-deltas/{chunk_id}` uploads | 64 MiB plus 64 KiB and 5 bytes (one pack entry) |
+| `manifests/{oid}` uploads | 256 MiB |
+| `packs/{pack_id}` uploads | The upload memory budget, or about 1.1 GiB (the largest pack a client can build), whichever is larger |
+| Every other route | 2 GiB |
 
-### Repository — Cloud Packs
+`POST /{repo}/packs/complete` also returns `413` when a pack entry is longer than one chunk can be.
+The message names the entry and the limit.
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| POST | `/:repo/packs/upload-urls` | `repo:write` | Get presigned upload URLs for pack files |
-| PUT | `/:repo/packs/:pack_id` | `repo:write` | Upload a pack via server proxy (no-presign backends) |
-| POST | `/:repo/packs/complete` | `repo:write` | Register a completed pack upload |
-| POST | `/:repo/packs/mpu/start` | `repo:write` | Start a multipart upload for a pack (same handlers as chunk MPU, `packs/` prefix) |
-| POST | `/:repo/packs/mpu/complete` | `repo:write` | Complete a pack multipart upload |
-| POST | `/:repo/packs/mpu/abort` | `repo:write` | Abort a pack multipart upload |
-| POST | `/:repo/packs/presign-download-urls` | `repo:read` | Get presigned download URLs for pack ranges |
-| POST | `/:repo/packs/batch-get` | `repo:read` | Batch-fetch multiple chunk slices from one pack (no-presign backends) |
-| POST | `/:repo/packs/rebuild-index` | `repo:write` | Rebuild a pack's embedded index |
+### Busy answers (503)
 
-### Repository — Encryption Key Escrow (DC-7)
+Three limits protect the server from too much work at once.
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| PUT | `/:repo/encryption-key` | `repo:write` | Store the repo's wrapped encryption key |
-| GET | `/:repo/encryption-key` | `repo:read` | Retrieve the repo's wrapped encryption key |
+| Limit | Routes | Set with | Default |
+|-------|--------|----------|---------|
+| Pack jobs | `GET` and `POST /{repo}/objects/pack` | `TAKEWHALE_MAX_PACK_JOBS` | CPU count, at least 4 |
+| Upload memory | `PUT` of a chunk, chunk delta, manifest or proxied pack | `TAKEWHALE_UPLOAD_MEMORY_MB` | 2048 MiB, or a quarter of memory if that is less |
+| Browse memory | `GET /{repo}/files/{path}` for a file not stored in chunks | `TAKEWHALE_UPLOAD_MEMORY_MB` (a budget of its own, of the same size) | as above |
 
-Both 404 when `[encryption]` is off server-side, so a server without the feature is indistinguishable from one that predates it.
+A streamed download (packs, batches, files and chunks stored on their own) is
+ended with an error when the client reads nothing for 60 seconds.
+Time the server spends fetching the data does not count.
+A chunk served from a pack, a chunk delta and a manifest have no idle limit.
 
-### Repository — File Locks
+The upload limit counts each body by its `Content-Length` header.
+A request that cannot get its share within about one second gets `503` with `Retry-After: 1`.
+The `takewhale` client waits and retries by itself.
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| GET | `/:repo/locks` | `repo:read` | List active locks |
-| POST | `/:repo/locks` | `repo:write` | Create a lock on a path |
-| DELETE | `/:repo/locks/:lock_id` | `repo:write` | Release a lock (`--force` requires `repo:admin`) |
+## Health
 
-### Repository — Chunk Delta Sidecars
+| Method | Path | Sign-in | What it does |
+|--------|------|---------|--------------|
+| GET | `/health` | No | Returns `{"status":"ok","version":"…","service":"takewhale-server"}` |
+| GET | `/healthz` | No | Same as `/health` |
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| POST | `/:repo/chunk-deltas/check` | `repo:read` | Check which chunk deltas are available |
-| GET | `/:repo/chunk-deltas/:chunk_id` | `repo:read` | Download a chunk delta sidecar |
-| PUT | `/:repo/chunk-deltas/:chunk_id` | `repo:write` | Upload a chunk delta sidecar. `424` if the base chunk is not stored yet (nothing is written; retry after the base lands). `422` if the server refuses the delta |
+## Versions and branches (refs)
 
-### Repository — Manifests
+| Method | Path | Permission | What it does |
+|--------|------|------------|--------------|
+| GET | `/{repo}/info/refs` | `repo:read` | Lists branches, tags and HEAD, plus `capabilities` |
+| POST | `/{repo}/refs/update` | `repo:write` | Creates, moves or deletes refs |
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| GET | `/:repo/manifests/:oid` | `repo:read` | Download a chunk manifest |
-| PUT | `/:repo/manifests/:oid` | `repo:write` | Upload a chunk manifest |
+### Capabilities
 
-### Repository — File Serving (Read-Only)
+`GET /{repo}/info/refs` returns a `capabilities` list.
+A client reads it to learn what the server supports.
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| GET | `/:repo/files/*path?ref=HEAD` | `repo:read` | Stream a file from committed state |
-| GET | `/:repo/tree/*path?ref=HEAD` | `repo:read` | List directory entries as JSON |
-| GET | `/:repo/tree?ref=HEAD` | `repo:read` | List root tree entries as JSON |
+| Capability | Meaning |
+|------------|---------|
+| `pack-v1` | The pack transfer format |
+| `api-v1` | The frozen shape of every request and response body |
+| `partial-v1` | `POST /objects/want` accepts a `filter` (see below) |
+| `cdc-seed=<n>` | The repository's chunk seed. Sent only when it is not 0. |
 
-### Authentication (when enabled)
+`api-v1` may gain new fields, always optional.
+Removing, renaming or retyping a field needs a new token, `api-v2`.
+New routes do not change the token.
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| POST | `/auth/login` | No | Obtain a JWT token |
-| POST | `/auth/register` | No | Create a new user account |
-| POST | `/auth/refresh` | Bearer | Refresh an expiring JWT token |
-| POST | `/auth/logout` | Bearer | Invalidate the current session |
-| GET | `/auth/me` | Bearer | Current user info |
-| GET | `/auth/whoami` | Bearer | Self-scoped: identity, role, and per-repo grants |
-| POST | `/auth/password` | Bearer | Self-scoped: change the caller's own password |
-| POST | `/auth/keys` | Bearer | Self-scoped: mint an API key (admin may target another `user_id`) |
-| GET | `/auth/keys/mine` | Bearer | Self-scoped: list the caller's own API keys |
+## Object transfer
 
-### Administration (requires `user:manage`, i.e. Admin role)
+| Method | Path | Permission | Busy check | What it does |
+|--------|------|------------|------------|--------------|
+| POST | `/{repo}/objects/want` | `repo:read` | No | Sends want and have lists |
+| GET | `/{repo}/objects/pack` | `repo:read` | Yes | Downloads the pack. Needs the `X-Request-ID` header from the want step. |
+| POST | `/{repo}/objects/pack` | `repo:write` | Yes | Uploads a pack as a stream |
+| POST | `/{repo}/objects/verify-integrity` | `repo:read` | No | Re-hashes stored objects on the server |
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| GET | `/auth/users` | Admin | List users |
-| POST | `/auth/users` | Admin | Create a user with an explicit role |
-| DELETE | `/auth/users/:id` | Admin | Delete a user (cascades their grants) |
-| PATCH | `/auth/users/:id/role` | Admin | Change a user's role |
-| PATCH | `/auth/users/:id/disabled` | Admin | Suspend or restore a user without deleting it |
-| PATCH | `/auth/users/:id/password` | Admin | Reset a user's password (no current password needed) |
-| POST | `/auth/users/:id/grants` | Admin | Create or update a per-repo grant (Read/Write/Admin) |
-| DELETE | `/auth/users/:id/grants` | Admin | Remove a per-repo grant |
-| GET | `/auth/keys` | Admin | List all API keys (metadata only) |
-| DELETE | `/auth/keys/:id` | Admin | Revoke an API key (caller's own, or any as admin) |
-| GET | `/admin/repos` | Admin | List hosted repos: `[{name, size_bytes, object_count, last_modified}]` (size is a bounded dir walk) |
-| GET | `/auth/users/:id/grants` | Admin | List one user's per-repo grants, sorted by repo (`GET /auth/users` also reports which accounts are disabled) |
-| GET | `/admin/repos/:name/grants` | Admin | List who has a grant on one repo |
-| POST | `/admin/repos` | Admin | Create an empty repo `{"name"}` using the server's `default_storage` (a client cannot choose the backend); 409 if it exists; 400 for names that are not a single portable segment (trailing `.` or space, Windows device names such as `CON`/`NUL`/`COM1`) |
-| DELETE | `/admin/repos/:name?confirm=<name>[&force=true]` | Admin | 400 if `confirm` differs; 409 if the repo has refs/locks (needs `force`) or active transfers (never overridable); 200 `{deleted, storage_retained, backend}` (retained = non-filesystem backend data kept) |
+### Leave large files out (partial-v1)
 
-See [Authentication](./authentication.md) for the auth model, persistence, and grant semantics.
+Add `"filter": "large"` to the want body to leave large files out of the pack:
 
-## Rust API
+```json
+{"want": ["<oid>"], "have": [], "filter": "large"}
+```
 
-See [docs.rs/mediagit](https://docs.rs/mediagit) for complete Rust API reference.
+- Commits, folders, tags and small files always come.
+- A large file comes only when its id is in `want`.
+- Any other `filter` value gets `400`.
+
+`takewhale clone --partial` uses this.
+
+## Chunks
+
+Large files travel as chunks.
+A chunk is a piece of a file, named by its hash.
+
+| Method | Path | Permission | Busy check | What it does |
+|--------|------|------------|------------|--------------|
+| POST | `/{repo}/chunks/check` | `repo:write` | No | Says which chunks the server already has |
+| POST | `/{repo}/chunks/upload-urls` | `repo:write` | No | Gives signed URLs to upload straight to storage |
+| POST | `/{repo}/chunks/download-urls` | `repo:read` | No | Gives signed URLs to download straight from storage |
+| POST | `/{repo}/chunks/complete` | `repo:write` | No | Confirms that signed-URL uploads finished |
+| GET | `/{repo}/chunks/{chunk_id}` | `repo:read` | No | Downloads one chunk |
+| PUT | `/{repo}/chunks/{chunk_id}` | `repo:write` | Yes | Uploads one chunk |
+| POST | `/{repo}/chunks/mpu/start` | `repo:write` | No | Starts a multipart upload of one chunk |
+| POST | `/{repo}/chunks/mpu/complete` | `repo:write` | No | Finishes a multipart upload |
+| POST | `/{repo}/chunks/mpu/abort` | `repo:write` | No | Cancels a multipart upload |
+| POST | `/{repo}/chunks/locate` | `repo:read` | No | Says which pack holds each chunk |
+| POST | `/{repo}/chunks/verify-integrity` | `repo:read` | No | Re-hashes stored chunks on the server |
+
+## Chunk deltas
+
+A chunk delta stores only the difference from a similar chunk.
+
+| Method | Path | Permission | Busy check | What it does |
+|--------|------|------------|------------|--------------|
+| POST | `/{repo}/chunk-deltas/check` | `repo:read` | No | Says which deltas exist |
+| GET | `/{repo}/chunk-deltas/{chunk_id}` | `repo:read` | No | Downloads one delta |
+| PUT | `/{repo}/chunk-deltas/{chunk_id}` | `repo:write` | Yes | Uploads one delta. `424` if the base chunk is not stored yet. `422` if the server refuses the delta. |
+
+## Manifests
+
+A manifest lists the chunks of one large file, in order.
+
+| Method | Path | Permission | Busy check | What it does |
+|--------|------|------------|------------|--------------|
+| GET | `/{repo}/manifests/{oid}` | `repo:read` | No | Downloads a manifest |
+| PUT | `/{repo}/manifests/{oid}` | `repo:write` | Yes | Uploads a manifest |
+
+## Packs
+
+A pack bundles many chunks into one stored file.
+
+| Method | Path | Permission | Busy check | What it does |
+|--------|------|------------|------------|--------------|
+| POST | `/{repo}/packs/upload-urls` | `repo:write` | No | Gives signed URLs to upload packs |
+| PUT | `/{repo}/packs/{pack_id}` | `repo:write` | Yes | Uploads a pack through the server, for storage without signed URLs. The body must be the pack with that id, else `400` |
+| POST | `/{repo}/packs/complete` | `repo:write` | No | Registers an uploaded pack |
+| POST | `/{repo}/packs/mpu/start` | `repo:write` | No | Starts a multipart pack upload |
+| POST | `/{repo}/packs/mpu/complete` | `repo:write` | No | Finishes a multipart pack upload |
+| POST | `/{repo}/packs/mpu/abort` | `repo:write` | No | Cancels a multipart pack upload |
+| POST | `/{repo}/packs/presign-download-urls` | `repo:read` | No | Gives signed URLs to read parts of packs |
+| POST | `/{repo}/packs/batch-get` | `repo:read` | No | Reads many chunks from one pack in one request |
+| POST | `/{repo}/packs/rebuild-index` | `repo:write` | No | Rebuilds a pack's index |
+
+## Encryption key store
+
+These routes return `404` when `[encryption]` is off on the server.
+
+| Method | Path | Permission | What it does |
+|--------|------|------------|--------------|
+| PUT | `/{repo}/encryption-key` | `repo:write` | Stores the repository's wrapped key |
+| GET | `/{repo}/encryption-key` | `repo:read` | Returns the wrapped key |
+
+## File locks
+
+| Method | Path | Permission | What it does |
+|--------|------|------------|--------------|
+| GET | `/{repo}/locks` | `repo:read` | Lists active locks |
+| POST | `/{repo}/locks` | `repo:write` | Locks a path. `201` when created, `409` if it is already locked. |
+| DELETE | `/{repo}/locks/{lock_id}` | `repo:write` | Releases a lock. Releasing someone else's lock needs `repo:admin`. |
+
+## Read files on the server
+
+| Method | Path | Permission | What it does |
+|--------|------|------------|--------------|
+| GET | `/{repo}/files/{path}?ref=HEAD` | `repo:read` | Streams one file from a saved version |
+| GET | `/{repo}/tree/{path}?ref=HEAD` | `repo:read` | Lists a folder as JSON |
+| GET | `/{repo}/tree?ref=HEAD` | `repo:read` | Lists the top folder as JSON |
+
+## Accounts
+
+These routes exist only when `enable_auth = true`.
+
+| Method | Path | Sign-in | What it does |
+|--------|------|---------|--------------|
+| POST | `/auth/register` | No | Creates a `Read` account. `403` unless `allow_open_registration = true`. |
+| POST | `/auth/login` | No | Returns an access token and a refresh token |
+| POST | `/auth/refresh` | No | Swaps `{refresh_token}` for a new access token |
+| POST | `/auth/logout` | No | Revokes the bearer token in the header, if any. Always returns `204`. |
+| GET | `/auth/me` | Yes | Your account details |
+| GET | `/auth/whoami` | Yes | Your identity, role and repository grants |
+| POST | `/auth/password` | Yes | Changes your own password |
+| POST | `/auth/keys` | Yes | Makes an API key for you. An admin may name another `user_id`. |
+| GET | `/auth/keys/mine` | Yes | Lists your own API keys |
+| DELETE | `/auth/keys/{id}` | Yes | Revokes your own key. An admin may revoke any key. |
+
+## Administration
+
+These routes need the `Admin` role (`user:manage`).
+
+| Method | Path | What it does |
+|--------|------|--------------|
+| GET | `/auth/users` | Lists users, including who is disabled |
+| POST | `/auth/users` | Creates a user with a chosen role |
+| DELETE | `/auth/users/{id}` | Deletes a user and their grants |
+| PATCH | `/auth/users/{id}/role` | Changes a user's role |
+| PATCH | `/auth/users/{id}/disabled` | Suspends or restores a user |
+| PATCH | `/auth/users/{id}/password` | Resets a user's password |
+| GET | `/auth/users/{id}/grants` | Lists one user's repository grants |
+| POST | `/auth/users/{id}/grants` | Adds or changes a repository grant |
+| DELETE | `/auth/users/{id}/grants` | Removes a repository grant |
+| GET | `/auth/keys` | Lists all API keys (no secrets) |
+| GET | `/admin/repos` | Lists repositories with size, object count and last change |
+| POST | `/admin/repos` | Creates an empty repository `{"name"}`. `409` if it exists. |
+| DELETE | `/admin/repos/{name}?confirm=<name>` | Deletes a repository. See the rules below. |
+| GET | `/admin/repos/{name}/grants` | Lists who has a grant on one repository |
+
+Rules for deleting a repository:
+
+- `confirm` must equal the name, or you get `400`.
+- A repository with refs or locks needs `&force=true`, or you get `409`.
+- A repository with a transfer in progress always gets `409`.
+
+Rules for a new repository name:
+
+- It must be one folder name that works on every system.
+- A trailing dot or space, or a Windows device name such as `CON`, gets `400`.
+- The server picks the storage. A client cannot choose it.

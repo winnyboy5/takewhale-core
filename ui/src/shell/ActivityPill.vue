@@ -40,6 +40,11 @@ watch(
 onBeforeUnmount(() => clearTimeout(timer))
 
 const show = computed(() => !!op.value || !!ended.value)
+// A warning's own sentence; the fixed state words are used otherwise.
+const summary = computed(() => {
+  const e = ended.value
+  return e?.status === 'done' && e.warn && e.warn !== 'decide' ? e.summary : ''
+})
 </script>
 
 <template>
@@ -64,10 +69,10 @@ const show = computed(() => !!op.value || !!ended.value)
       <ProgressBar class="mini" size="sm" :label="op.label" :value="bar?.len != null ? bar.pos : null" :max="bar?.len ?? 100" />
     </template>
     <template v-else-if="ended">
-      <TriangleAlert v-if="ended.status === 'failed'" :size="16" aria-hidden="true" />
+      <TriangleAlert v-if="ended.status !== 'done' || ended.warn" :size="16" aria-hidden="true" />
       <Check v-else :size="16" aria-hidden="true" />
       <strong>{{ ended.label }}</strong>
-      <span>{{ ended.status === 'failed' ? 'failed' : ended.status === 'cancelled' ? 'cancelled' : 'done' }}</span>
+      <span class="note" :class="{ word: !summary }">{{ summary || (ended.status === 'failed' ? 'failed' : ended.status === 'cancelled' ? 'cancelled' : ended.warn === 'decide' ? 'needs you' : 'done') }}</span>
     </template>
   </button>
 </template>
@@ -75,8 +80,8 @@ const show = computed(() => !!op.value || !!ended.value)
 <style scoped>
 .pill {
   display: inline-flex;
-  flex: 0 1 auto;
-  min-width: min-content; /* label, bar and time left always fit; the section tabs give way first */
+  flex: 0 100 auto; /* gives way before the section tabs */
+  min-width: min-content; /* counts only a few characters of the clamped texts below */
   overflow: hidden;
   align-items: center;
   gap: var(--space-2);
@@ -95,15 +100,42 @@ const show = computed(() => !!op.value || !!ended.value)
   background: var(--surface-2);
 }
 .pill strong {
-  flex: 0 1 auto;
   min-width: 8ch; /* the verb stays whole: "Send", "Publish", "Get latest" */
-  overflow: hidden;
-  text-overflow: ellipsis;
   font-weight: 600;
 }
 .phase {
   flex: none;
   color: var(--text-muted);
+}
+.phase[aria-live]:not(:empty) {
+  min-width: 6ch;
+}
+/* One line with an ellipsis. Not nowrap: that puts the whole text into the pill's min-content
+   width, so a long step text would take the section tabs' room. */
+.pill strong,
+.phase[aria-live],
+.note {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  flex: 0 1 auto;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+/* Only the label is cut: the icon and the state word keep their size. A long summary takes half at most. */
+.pill > svg {
+  flex: none;
+}
+.note {
+  flex-shrink: 0;
+  max-width: 50%;
+}
+/* A state word is never cut; only a summary is. */
+.note.word {
+  max-width: none;
+  white-space: nowrap;
 }
 /* The bar gives way first. */
 .mini {
@@ -124,6 +156,10 @@ const show = computed(() => !!op.value || !!ended.value)
 @media (max-width: 1100px) {
   .pct,
   [data-testid='pill-bytes'] {
+    display: none;
+  }
+  /* a step that is not counted in bytes: the text says more than the bar */
+  .pill:not(:has([data-testid='pill-bytes'])):has(.phase[aria-live]:not(:empty)) .mini {
     display: none;
   }
 }

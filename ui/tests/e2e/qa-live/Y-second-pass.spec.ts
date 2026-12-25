@@ -9,7 +9,7 @@ import { copyCorpus, hashCompare, intCheck, restoreCheck, walk } from './integri
 import { startServer } from './server'
 
 // Second pass, CLI only: cases skipped for time in the first pass (B-11, R-04, R-12, R-10).
-const NOKEY = { MEDIAGIT_NO_KEYRING: '1' }
+const NOKEY = { TAKEWHALE_NO_KEYRING: '1' }
 const BIG = 'video-implementation/DW0001C004_251020_113048_p1I7H.mxf' // 1.29 GB
 const RAW = /panicked|RUST_BACKTRACE|os error \d+|Os \{|stack backtrace|unwrap\(\)/i
 const fresh = (name: string) => { const d = join(WORK, name); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); return d }
@@ -81,7 +81,7 @@ test('B-11 sparse checkout', async () => {
   rec.check(guard.code !== 0, 'set refuses to exclude a locally modified file', tail(guard))
   rec.check(existsSync(join(repo, 'assets/textures/note.txt')) && readFileSync(join(repo, 'assets/textures/note.txt'), 'utf8').startsWith('edited'), 'the modified file is untouched after the refusal')
   rec.check(!RAW.test(guard.stdout + guard.stderr), 'the refusal is in plain words', tail(guard))
-  await run('reset', '--hard', 'HEAD')
+  await run('reset', '--hard', '--yes', 'HEAD')
 
   // Pattern mode.
   const pat = await run('sparse-checkout', 'set', '--patterns', '*.txt')
@@ -112,7 +112,7 @@ test('R-04 kill the CLI mid-add and mid-restore', async () => {
 
   const k1 = await killAfter(repo, ['add', 'shot.mxf'], 1200)
   rec.check(k1.killed, `add of 1.29 GB was killed while running (after ${k1.ranMs} ms)`, k1.killed ? undefined : 'it finished before the kill; the case proves nothing')
-  rec.note(`leftovers in .mediagit after the kill: ${readdirSync(join(repo, '.mediagit')).filter((n) => /lock|tmp|partial/i.test(n)).join(', ') || '(none at top level)'}`)
+  rec.note(`leftovers in .takewhale after the kill: ${readdirSync(join(repo, '.takewhale')).filter((n) => /lock|tmp|partial/i.test(n)).join(', ') || '(none at top level)'}`)
   const st = await run('status')
   rec.check(st.code === 0 && !RAW.test(st.stdout + st.stderr), 'status works after the kill', tail(st))
   const fs1 = await run('fsck', '--full')
@@ -125,7 +125,7 @@ test('R-04 kill the CLI mid-add and mid-restore', async () => {
 
   // Kill a restore that is rewriting the big file.
   rmSync(join(repo, 'shot.mxf'))
-  const k2 = await killAfter(repo, ['reset', '--hard', 'HEAD'], 700)
+  const k2 = await killAfter(repo, ['reset', '--hard', '--yes', 'HEAD'], 700)
   rec.check(k2.killed, `reset --hard was killed while running (after ${k2.ranMs} ms)`, k2.killed ? undefined : 'it finished before the kill')
   const half = existsSync(join(repo, 'shot.mxf')) ? statSync(join(repo, 'shot.mxf')).size : -1
   rec.note(`shot.mxf after the killed restore: ${half < 0 ? 'absent' : `${half} bytes of 1291051092`}; stray temp files: ${walk(repo).filter((f) => /\.tmp|\.partial|~$/i.test(f)).length}`)
@@ -167,7 +167,7 @@ test('R-12 file locked by another program', async () => {
   // Restore over a locked file.
   writeFileSync(join(repo, 'b.txt'), 'b edited\n'); writeFileSync(join(repo, 'c.txt'), 'c edited\n')
   h = hold(join(repo, 'b.txt'), 25); await sleep(3500)
-  const rs = await run('reset', '--hard', 'HEAD')
+  const rs = await run('reset', '--hard', '--yes', 'HEAD')
   rec.note(`reset --hard with b.txt locked: exit ${rs.code} ${tail(rs, 300)}`)
   rec.check(rs.code !== 0, 'reset --hard reports failure when it cannot rewrite a locked file', tail(rs))
   rec.check(!RAW.test(rs.stdout + rs.stderr) && /b\.txt/.test(rs.stdout + rs.stderr), 'the message is plain and names the file', tail(rs))
@@ -176,7 +176,7 @@ test('R-12 file locked by another program', async () => {
   rec.note(`after the failed reset: b.txt="${bNow.trim()}" c.txt="${cNow.trim()}"`)
   const st2 = await run('status', '--porcelain')
   rec.check(bNow === 'b v2\n' || /b\.txt/.test(st2.stdout), 'a file the reset could not rewrite still shows as changed', flat(st2.stdout))
-  const rs2 = await run('reset', '--hard', 'HEAD')
+  const rs2 = await run('reset', '--hard', '--yes', 'HEAD')
   rec.check(rs2.code === 0 && readFileSync(join(repo, 'b.txt'), 'utf8') === 'b v2\n' && readFileSync(join(repo, 'c.txt'), 'utf8') === 'c v2\n', 'reset --hard again, lock released, restores both files', tail(rs2))
   await intCheck(rec, repo, want)
   await rec.finish(); await closeTerm()
@@ -197,14 +197,14 @@ test('R-10 forced errors read in plain words', async () => {
   await run(repo, 'init'); await run(repo, 'add', '--all'); await run(repo, 'commit', '-m', 'v1')
 
   const outside = join(root, 'plain'); mkdirSync(outside)
-  plain(await run(outside, 'status'), 'status outside a repository', /not a (mediagit )?repository|no repository/i)
-  plain(await run(outside, 'log'), 'log outside a repository', /not a (mediagit )?repository|no repository/i)
-  rec.check(!existsSync(join(outside, '.mediagit')), 'no .mediagit is created in a plain folder by status or log')
+  plain(await run(outside, 'status'), 'status outside a repository', /not a (takewhale )?repository|no repository/i)
+  plain(await run(outside, 'log'), 'log outside a repository', /not a (takewhale )?repository|no repository/i)
+  rec.check(!existsSync(join(outside, '.takewhale')), 'no .takewhale is created in a plain folder by status or log')
   plain(await run(repo, 'commit', '-m', 'empty'), 'commit with nothing staged', /nothing|no changes/i)
   plain(await run(repo, 'checkout', 'no-such-branch'), 'checkout of an unknown branch', /no-such-branch|not found|unknown/i)
   plain(await run(repo, 'add', 'missing.psd'), 'add of a missing file', /missing\.psd|not found|no such/i)
   plain(await run(repo, 'merge', 'no-such-branch'), 'merge of an unknown branch', /no-such-branch|not found|unknown/i)
-  plain(await run(repo, 'reset', '--hard', 'deadbeef'), 'reset to an unknown version', /deadbeef|not found|unknown|invalid/i)
+  plain(await run(repo, 'reset', '--hard', '--yes', 'deadbeef'), 'reset to an unknown version', /deadbeef|not found|unknown|invalid/i)
   plain(await run(repo, 'push', 'origin', 'main'), 'push with no remote set', /remote|origin/i)
 
   // Server down.
@@ -220,11 +220,11 @@ test('R-10 forced errors read in plain words', async () => {
     rec.check(r.ms < 60_000, `${cmd} with the server down gives up within 60 s`, `${r.ms} ms`)
   }
   plain(await run(root, 'clone', s.url('r'), join(root, 'c1')), 'clone with the server down', /connect|reach|refused|unavailable|offline|server/i)
-  rec.check(!existsSync(join(root, 'c1', '.mediagit')), 'a failed clone leaves no half-made repository')
+  rec.check(!existsSync(join(root, 'c1', '.takewhale')), 'a failed clone leaves no half-made repository')
 
   // Read-only working file must still be restored by reset --hard, or fail loudly.
   writeFileSync(join(repo, 'a.txt'), 'a edited\n'); chmodSync(join(repo, 'a.txt'), 0o444)
-  const ro = await run(repo, 'reset', '--hard', 'HEAD')
+  const ro = await run(repo, 'reset', '--hard', '--yes', 'HEAD')
   const now = readFileSync(join(repo, 'a.txt'), 'utf8')
   rec.note(`reset --hard over a read-only file: exit ${ro.code}, a.txt="${now.trim()}" ${tail(ro, 200)}`)
   rec.check((ro.code === 0 && now === 'a v2\n') || (ro.code !== 0 && /a\.txt/.test(ro.stdout + ro.stderr)), 'reset --hard over a read-only file either restores it or fails naming the file', tail(ro))
@@ -232,7 +232,7 @@ test('R-10 forced errors read in plain words', async () => {
   chmodSync(join(repo, 'a.txt'), 0o666)
 
   // Corrupt config.
-  const cfg = join(repo, '.mediagit', 'config.toml')
+  const cfg = join(repo, '.takewhale', 'config.toml')
   if (existsSync(cfg)) {
     const keep = readFileSync(cfg, 'utf8'); writeFileSync(cfg, `${keep}\n[broken\nx = = 1\n`)
     plain(await run(repo, 'status'), 'status with a broken config.toml', /config/i)

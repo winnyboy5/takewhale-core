@@ -50,21 +50,19 @@ export const useSecurityStore = defineStore('security', () => {
 
   /** The password is passed on and forgotten; the caller clears its own field. */
   const login = (server: string, username: string, password: string) =>
-    run('Sign in', (root) => api.authLogin(root, server || null, username || null, password), () => 'Signed in', undefined, true)
+    run('Sign in', (root) => api.authLogin(root, server || null, username || null, password), () => 'Signed in')
   /** Make an account on a server that allows sign-up; the password is passed on and forgotten. */
   const register = (server: string, username: string, email: string, password: string) =>
-    run('Create account', (root) => api.authRegister(root, server || null, username, email, password), () => 'Account created. You are signed in.', undefined, true)
+    run('Create account', (root) => api.authRegister(root, server || null, username, email, password), () => 'Account created. You are signed in.')
   /** Both passwords are passed on and forgotten. */
   const changePassword = (server: string, current: string, next: string) =>
-    run('Change password', (root) => api.authPasswd(root, server || null, current, next), () => 'Password changed', undefined, true)
+    run('Change password', (root) => api.authPasswd(root, server || null, current, next), () => 'Password changed')
   /** A new master key: a key file path, or a passphrase. Secrets are passed on and forgotten. */
   const rotateMaster = (newKeyfile: string, current: string, newPassphrase: string) =>
     run(
       'Replace master key',
       (root) => api.keyRotateMaster(root, newKeyfile.trim() || null, current || null, newPassphrase || null),
       (k) => (k.source ? `Master key replaced, unlocks with ${k.source}` : 'Master key replaced'),
-      undefined,
-      true,
     )
   const logout = (all: boolean) => run(all ? 'Sign out everywhere' : 'Sign out', (root) => api.authRun(root, 'logout', null, all), () => 'Signed out')
 
@@ -81,13 +79,11 @@ export const useSecurityStore = defineStore('security', () => {
           return k
         }),
       (k) => (k.source ? `Encryption is on, unlocks with ${k.source}` : 'Encryption is on'),
-      undefined,
-      true,
     )
     return !!r
   }
   const recover = (code: string, passphrase: string) =>
-    run('Recover key', (root) => api.keyRecover(root, code, passphrase || null), (k) => (k.source ? `Key recovered, unlocks with ${k.source}` : 'Key recovered'), undefined, true)
+    run('Recover key', (root) => api.keyRecover(root, code, passphrase || null), (k) => (k.source ? `Key recovered, unlocks with ${k.source}` : 'Key recovered'))
 
   function dismissRecovery() {
     recoveryCode.value = null

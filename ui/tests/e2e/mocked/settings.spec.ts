@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectFocusRing, expectNoAxeViolations } from './helpers'
 import { fixture, healthy, ipcCalls, ipcRelease, mockIpc, RECENT } from './ipc-mock'
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
 const card = (page: Page, id: string) => page.getByTestId(id)
 
 async function boot(page: Page, commands: Record<string, unknown> = {}, scripts: Record<string, unknown[]> = {}) {
@@ -19,11 +19,14 @@ const root = (page: Page, attr: string) => page.evaluate((a) => document.documen
 test.describe('Settings: states', () => {
   test('populated: appearance, author from config, set values listed, sparse off; no axe violations', async ({ page }) => {
     await boot(page)
-    await expect(card(page, 'identity').getByLabel('Name')).toHaveValue('Mira Okafor')
-    await expect(card(page, 'identity').getByLabel('Email')).toHaveValue('mira@studio.example')
+    await expect(card(page, 'identity').getByLabel('Name', { exact: true })).toHaveValue('Mira Okafor')
+    await expect(card(page, 'identity').getByLabel('Email', { exact: true })).toHaveValue('mira@studio.example')
     // Every schema key is a field; a set one shows its value, an unset one is empty (default shown as hint).
-    await expect(card(page, 'config').getByLabel('Files sent at once')).toHaveValue('8')
-    await expect(card(page, 'config').getByLabel('Files received at once')).toHaveValue('')
+    await expect(card(page, 'config').getByLabel('Files sent at once', { exact: true })).toHaveValue('8')
+    await expect(card(page, 'config').getByLabel('Files received at once', { exact: true })).toHaveValue('')
+    // #227: raw keys show only once "Show config keys" is on.
+    await expect(card(page, 'config')).not.toContainText('performance.download_concurrency')
+    await page.getByRole('checkbox', { name: 'Show config keys' }).click()
     await expect(card(page, 'config')).toContainText('performance.download_concurrency')
     await expect(card(page, 'config')).not.toContainText('author.name')
     await expect(card(page, 'sparse')).toContainText('Off: every file is on disk')
@@ -36,14 +39,14 @@ test.describe('Settings: states', () => {
     await expect(card(page, 'identity').getByRole('status', { name: 'Loading' })).toBeVisible()
     await expectNoAxeViolations(page)
     await ipcRelease(page)
-    await expect(card(page, 'identity').getByLabel('Name')).toHaveValue('Mira Okafor')
+    await expect(card(page, 'identity').getByLabel('Name', { exact: true })).toHaveValue('Mira Okafor')
   })
 
   test('empty: nothing changed from the defaults', async ({ page }) => {
     await boot(page, { config_list: fixture('config_empty') })
-    await expect(card(page, 'config').getByLabel('Files sent at once')).toHaveValue('')
-    await expect(card(page, 'config').getByRole('button', { name: 'Reset performance.upload_concurrency' })).toBeDisabled()
-    await expect(card(page, 'identity').getByLabel('Name')).toHaveValue('')
+    await expect(card(page, 'config').getByLabel('Files sent at once', { exact: true })).toHaveValue('')
+    await expect(card(page, 'config').getByRole('button', { name: 'Reset Files sent at once' })).toBeDisabled()
+    await expect(card(page, 'identity').getByLabel('Name', { exact: true })).toHaveValue('')
     await expect(card(page, 'identity').getByRole('button', { name: 'Save' })).toBeDisabled()
     await expectNoAxeViolations(page)
   })
@@ -64,7 +67,7 @@ test.describe('Settings: appearance', () => {
     expect(await root(page, 'data-theme')).toBeNull()
     await card(page, 'appearance').getByRole('button', { name: 'Dark' }).click()
     expect(await root(page, 'data-theme')).toBe('dark')
-    expect(await page.evaluate(() => localStorage.getItem('mg.theme'))).toBe('"dark"')
+    expect(await page.evaluate(() => localStorage.getItem('tw.theme'))).toBe('"dark"')
     await expect(page.locator('body')).toHaveCSS('background-color', /rgb\(\d+, \d+, \d+\)/)
     await expectNoAxeViolations(page)
     await page.reload()
@@ -84,7 +87,7 @@ test.describe('Settings: appearance', () => {
     await card(page, 'appearance').getByRole('button', { name: 'Compact' }).click()
     expect(await root(page, 'data-density')).toBe('compact')
     expect(await rowH()).toBe('28px')
-    expect(await page.evaluate(() => localStorage.getItem('mg.density'))).toBe('"compact"')
+    expect(await page.evaluate(() => localStorage.getItem('tw.density'))).toBe('"compact"')
     await expectNoAxeViolations(page)
     await card(page, 'appearance').getByRole('button', { name: 'Comfortable' }).click()
     expect(await root(page, 'data-density')).toBeNull()
@@ -98,12 +101,12 @@ test.describe('Settings: identity and config', () => {
     const id = card(page, 'identity')
     const save = id.getByRole('button', { name: 'Save' })
     await expect(save).toBeDisabled()
-    await id.getByLabel('Email').fill('not-an-email')
+    await id.getByLabel('Email', { exact: true }).fill('not-an-email')
     await expect(id).toContainText('Use an address like you@example.com')
     await expect(save).toBeDisabled()
     await expectNoAxeViolations(page)
-    await id.getByLabel('Name').fill('Mira O.')
-    await id.getByLabel('Email').fill('mira.o@studio.example')
+    await id.getByLabel('Name', { exact: true }).fill('Mira O.')
+    await id.getByLabel('Email', { exact: true }).fill('mira.o@studio.example')
     await save.click()
     await expect.poll(async () => (await ipcCalls(page, 'config_set')).map((c) => [c.args.key, c.args.value])).toEqual([
       ['author.name', 'Mira O.'],
@@ -114,7 +117,7 @@ test.describe('Settings: identity and config', () => {
 
   test('a failed save is shown plainly and dismissable', async ({ page }) => {
     await boot(page, { config_set: { __error: { code: 'error', message: 'author.email must look like an address.' } } })
-    await card(page, 'identity').getByLabel('Name').fill('Someone Else')
+    await card(page, 'identity').getByLabel('Name', { exact: true }).fill('Someone Else')
     await card(page, 'identity').getByRole('button', { name: 'Save' }).click()
     const alert = page.getByRole('alert')
     await expect(alert).toContainText('author.email must look like an address.')
@@ -125,7 +128,7 @@ test.describe('Settings: identity and config', () => {
 
   test('Reset puts one setting back to its default', async ({ page }) => {
     await boot(page)
-    await card(page, 'config').getByRole('button', { name: 'Reset performance.upload_concurrency' }).click()
+    await card(page, 'config').getByRole('button', { name: 'Reset Files sent at once' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'config_unset')).map((c) => c.args)).toEqual([
       { repo: '/repos/hero-film', key: 'performance.upload_concurrency' },
     ])
@@ -137,7 +140,7 @@ test.describe('Settings: every setting, from the CLI schema', () => {
     ...(fixture<{ entries: unknown[] }>('config_list').entries ?? []),
     { key: 'storage.create_dirs', value: null, secret: false },
     { key: 'storage.secret_access_key', value: 'set', secret: true },
-    { key: 'remotes.origin.url', value: 'https://mediagit.studio.example/hero-film', secret: false },
+    { key: 'remotes.origin.url', value: 'https://takewhale.studio.example/hero-film', secret: false },
     { key: 'remotes.origin.token', value: null, secret: true },
     { key: 'remotes.backup.url', value: null, secret: false },
   ]
@@ -149,25 +152,26 @@ test.describe('Settings: every setting, from the CLI schema', () => {
     await expect(cfg(page).getByRole('heading', { name: 'Speed' })).toBeVisible()
     await expect(cfg(page).getByRole('heading', { name: 'Storage' })).toBeVisible()
     await expect(cfg(page).getByRole('heading', { name: 'Remote servers' })).toBeVisible()
-    await expect(cfg(page).getByLabel('origin: Server address')).toHaveValue('https://mediagit.studio.example/hero-film')
+    await expect(cfg(page).getByLabel('origin: Server address', { exact: true })).toHaveValue('https://takewhale.studio.example/hero-film')
     await expect(cfg(page).locator('[data-key="remotes.backup.url"]')).toBeVisible()
     await expect(cfg(page).getByRole('checkbox', { name: 'Create missing folders' })).toBeChecked() // unset: the default is true
-    const secret = cfg(page).getByLabel('S3 secret key')
+    const secret = cfg(page).getByLabel('S3 secret key', { exact: true })
     await expect(secret).toHaveValue('')
     await expect(secret).toHaveAttribute('type', 'password')
-    await expect(cfg(page).locator('[data-key="storage.secret_access_key"]')).toContainText('set')
+    await cfg(page).getByLabel('Show config keys').check()
+    await expect(cfg(page).locator('[data-key="storage.secret_access_key"] .key')).toContainText(' · set')
     await expectNoAxeViolations(page)
   })
 
   test('a whole number is checked before sending, and saved with its key', async ({ page }) => {
     await boot(page, { config_list: list })
     const row = cfg(page).locator('[data-key="performance.download_concurrency"]')
-    await row.getByLabel('Files received at once').fill('0')
+    await row.getByLabel('Files received at once', { exact: true }).fill('0')
     await expect(row).toContainText('At least 1')
     await expect(row.getByRole('button', { name: 'Save' })).toBeDisabled()
-    await row.getByLabel('Files received at once').fill('abc')
+    await row.getByLabel('Files received at once', { exact: true }).fill('abc')
     await expect(row).toContainText('Use a whole number')
-    await row.getByLabel('Files received at once').fill('16')
+    await row.getByLabel('Files received at once', { exact: true }).fill('16')
     await row.getByRole('button', { name: 'Save' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'config_set')).map((c) => c.args)).toEqual([
       { repo: '/repos/hero-film', key: 'performance.download_concurrency', value: '16', secret: false },
@@ -181,7 +185,7 @@ test.describe('Settings: every setting, from the CLI schema', () => {
     await row.getByRole('checkbox', { name: 'Create missing folders' }).click()
     await row.getByRole('button', { name: 'Save' }).click()
     const path = cfg(page).locator('[data-key="storage.credentials_path"]')
-    await path.getByLabel('Google key file').fill('C:\\keys\\sa.json')
+    await path.getByLabel('Google key file', { exact: true }).fill('C:\\keys\\sa.json')
     await path.getByRole('button', { name: 'Save' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'config_set')).map((c) => [c.args.key, c.args.value, c.args.secret])).toEqual([
       ['storage.create_dirs', 'false', false],
@@ -192,31 +196,31 @@ test.describe('Settings: every setting, from the CLI schema', () => {
   test('a secret is sent privately, emptied at once, and never reaches the page or the activity list', async ({ page }) => {
     await boot(page, { config_list: list })
     const row = cfg(page).locator('[data-key="remotes.origin.token"]')
-    await row.getByLabel('origin: Access token').fill('tok-SECRET-9f2')
+    await row.getByLabel('origin: Access token', { exact: true }).fill('tok-SECRET-9f2')
     await row.getByRole('button', { name: 'Save' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'config_set')).map((c) => c.args)).toEqual([
       { repo: '/repos/hero-film', key: 'remotes.origin.token', value: 'tok-SECRET-9f2', secret: true },
     ])
-    await expect(row.getByLabel('origin: Access token')).toHaveValue('')
-    await page.getByRole('button', { name: 'Activity' }).click()
+    await expect(row.getByLabel('origin: Access token', { exact: true })).toHaveValue('')
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Activity' }).click()
     const seen = await page.evaluate(() => document.body.innerText + JSON.stringify({ ...localStorage }))
     expect(seen).not.toContain('SECRET-9f2')
   })
 
   test('Reset on a set secret clears it; an unset key has nothing to reset', async ({ page }) => {
     await boot(page, { config_list: list })
-    await cfg(page).getByRole('button', { name: 'Reset storage.secret_access_key' }).click()
+    await cfg(page).getByRole('button', { name: 'Reset S3 secret key' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'config_unset')).map((c) => c.args.key)).toEqual(['storage.secret_access_key'])
-    await expect(cfg(page).getByRole('button', { name: 'Reset remotes.origin.token' })).toBeDisabled()
+    await expect(cfg(page).getByRole('button', { name: 'Reset origin: Access token' })).toBeDisabled()
   })
 
   test('a refused value shows the CLI reason and keeps the field', async ({ page }) => {
     await boot(page, { config_list: list, config_set: { __error: { code: 'error', message: 'storage.file_permissions must be an octal string like 0644' } } })
     const row = cfg(page).locator('[data-key="storage.file_permissions"]')
-    await row.getByLabel('Who can open stored files').fill('rwx')
+    await row.getByLabel('Who can open stored files', { exact: true }).fill('rwx')
     await row.getByRole('button', { name: 'Save' }).click()
     await expect(page.getByRole('alert')).toContainText('must be an octal string')
-    await expect(row.getByLabel('Who can open stored files')).toHaveValue('rwx')
+    await expect(row.getByLabel('Who can open stored files', { exact: true })).toHaveValue('rwx')
     await expectNoAxeViolations(page)
   })
 
@@ -232,9 +236,9 @@ test.describe('Settings: sparse checkout', () => {
     await boot(page, { sparse_list: fixture('sparse_on'), sparse_set: fixture('sparse_set') })
     const sp = card(page, 'sparse')
     await expect(sp).toContainText('On, by folder')
-    await expect(sp.getByLabel('Folders or patterns')).toHaveValue('art\naudio')
+    await expect(sp.getByLabel('Folders or patterns', { exact: true })).toHaveValue('art\naudio')
     await expectNoAxeViolations(page)
-    await sp.getByLabel('Folders or patterns').fill('art\nvideo\n')
+    await sp.getByLabel('Folders or patterns', { exact: true }).fill('art\nvideo\n')
     await sp.getByRole('button', { name: 'Apply…' }).click()
     const dlg = page.getByRole('alertdialog')
     await expect(dlg).toContainText('removed from this computer')
@@ -252,7 +256,7 @@ test.describe('Settings: sparse checkout', () => {
   test('pattern mode is sent when ticked', async ({ page }) => {
     await boot(page, { sparse_set: fixture('sparse_set') })
     const sp = card(page, 'sparse')
-    await sp.getByLabel('Folders or patterns').fill('*.psd')
+    await sp.getByLabel('Folders or patterns', { exact: true }).fill('*.psd')
     await sp.getByRole('checkbox', { name: 'Treat lines as patterns, not folders' }).click()
     await sp.getByRole('button', { name: 'Apply…' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Apply' }).click()
@@ -263,7 +267,7 @@ test.describe('Settings: sparse checkout', () => {
     await boot(page)
     const sp = card(page, 'sparse')
     await expect(sp.getByRole('button', { name: 'Apply…' })).toBeDisabled()
-    await sp.getByLabel('Folders or patterns').fill('../outside')
+    await sp.getByLabel('Folders or patterns', { exact: true }).fill('../outside')
     await expect(sp).toContainText('Patterns cannot start with a dash')
     await expect(sp.getByRole('button', { name: 'Apply…' })).toBeDisabled()
     await expectNoAxeViolations(page)
@@ -288,14 +292,14 @@ test.describe('Settings: sparse checkout', () => {
     await boot(page, { sparse_list: fixture('sparse_on'), sparse_disable: fixture('sparse_off') })
     await card(page, 'sparse').getByRole('button', { name: 'Keep every file…' }).click()
     const dlg = page.getByRole('alertdialog')
-    await expect(dlg).toContainText('Every file in the project is brought back')
+    await expect(dlg).toContainText('Every file in the repository is brought back')
     await dlg.getByRole('button', { name: 'Bring everything back' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'sparse_disable')).length).toBe(1)
   })
 
   test('buttons are keyboard reachable with a visible focus ring', async ({ page }) => {
     await boot(page)
-    await card(page, 'identity').getByLabel('Name').focus()
+    await card(page, 'identity').getByLabel('Name', { exact: true }).focus()
     await expectFocusRing(page)
   })
 })

@@ -1,222 +1,169 @@
 # Performance Optimization
 
-Practical tips for maximizing MediaGit throughput and minimizing storage costs.
+This page lists the settings that change speed, memory use and storage size.
+Use it when `add`, `push`, `pull` or `clone` feel slow, or when a machine runs low on memory.
 
-## Parallel Add
+## Where time goes
 
-The single biggest performance lever. By default, MediaGit uses all available CPU cores.
+The diagram shows the main stages of saving and sharing a large file.
+
+```mermaid
+flowchart LR
+    A[Read file] --> B[Split into chunks]
+    B --> C[Compress]
+    C --> D[Store locally]
+    D --> E["Upload (push)"]
+```
+
+- Reading, splitting and compressing use your CPU. `--jobs` controls this.
+- Uploading and downloading use your network. The concurrency settings control this.
+
+## Include files in parallel
+
+`add` works on several files at once. By default it uses one worker per CPU core, up to 8.
 
 ```bash
-# Let MediaGit choose (default: all CPUs)
-mediagit add assets/
-
-# Explicit job count
-mediagit add --jobs 16 assets/
-
-# Disable parallelism (for debugging or resource-constrained systems)
-mediagit add --no-parallel assets/
+takewhale add assets/                 # default: CPU cores, at most 8
+takewhale add --jobs 16 assets/       # choose the number of workers
+takewhale add --no-parallel assets/   # one file at a time
 ```
 
-Throughput depends on file type: pre-compressed media is written in store mode with no chunking, while parsers plus chunking (GLB, WAV) are CPU-bound. See [BENCHMARKS.md](https://github.com/winnyboy5/mediagit-core/blob/main/BENCHMARKS.md) for measured figures.
+Use `--no-parallel` on a machine with little memory, or while you look for a problem.
+For measured figures, see [BENCHMARKS.md](https://github.com/winnyboy5/takewhale-core/blob/main/BENCHMARKS.md).
 
-## Compression Strategy
+## How each file type is compressed
 
-MediaGit automatically selects the best compression strategy per file type.
-This is not tunable — there is no `[compression]` config section (one was
-accepted until v0.4.0 but never read, and was removed in that release).
+Takewhale picks the compression for each file type. You cannot change it. There is no `[compression]` config section.
 
-### Format-Specific Behavior
+| Files | How they are stored | Why |
+|---|---|---|
+| JPEG, PNG, GIF, WebP, AVIF, HEIC | Stored as they are | Already compressed |
+| MP4, MOV, AVI, MKV, WebM and other video | Stored as they are | Already compressed |
+| MP3, AAC, Ogg, Opus | Stored as they are | Already compressed |
+| ZIP, GZ, 7Z, RAR, Office files, InDesign | Stored as they are | Already compressed inside |
+| TIFF, BMP, RAW, EXR, HDR, DPX | zstd, best level | Raw pixels compress well |
+| WAV, AIFF | zstd, best level | Raw audio compresses well |
+| 3D models (OBJ, FBX, GLB, STL and more) | zstd, best level | Mesh data compresses well |
+| PDF, SVG, EPS, Illustrator, FLAC | zstd, default level | Some gain, at modest CPU cost |
+| PSD and other creative project files | zstd, default level | Mixed content |
+| Text, JSON, XML, YAML, TOML, CSV | Brotli, default level | Best for text. zstd above 500 MB |
 
-MediaGit never wastes CPU re-compressing already-compressed formats:
+If compression would make a file bigger, Takewhale stores it as it is.
 
-| Format | Strategy | Reason |
-|--------|----------|--------|
-| JPEG, PNG, WebP | Store | Already compressed |
-| MP4, MOV, AVI | Store | Already compressed |
-| ZIP, DOCX, XLSX | Store | ZIP container |
-| InDesign | Store | Contains compressed streams; re-zstd would expand it |
-| AI | Zstd Default | Small files shrink 13–35%, large ones ~0.3%; incompressible output falls back to Store |
-| PDF, SVG, PSD | Zstd Default | PDF/SVG are documents; PSD is a creative-container format handled at Default, not Best |
-| TIFF, RAW, EXR (uncompressed images) | Zstd Best | Raw pixel data compresses well |
-| OBJ, FBX, GLB, STL (3D interchange) | Zstd Best | Binary/text mesh data |
-| WAV, AIFF | Zstd Best | Uncompressed PCM audio |
-| FLAC, ALAC | Zstd Default | Already entropy-coded; Best over Default measured ~0.1% gain |
-| Text, JSON, TOML | Brotli Default | Best ratio on structured text; falls back to Zstd above 500 MB |
+For how versions share space, see the [Delta Compression Guide](./delta-compression.md).
 
-### Delta Encoding
+## How large files are split
 
-For versioned files that change incrementally (e.g., evolving PSD files), MediaGit uses delta encoding to store only the differences between versions:
+Files of 5 MiB or more are split into **chunks**. A chunk is a piece of a file.
+Identical chunks are stored only once, across files and versions. Chunks also upload in parallel.
 
-```toml
-# Similarity thresholds — NOT yet configurable via TOML.
-# Set in crates/mediagit-versioning/src/similarity.rs (by file extension):
-#   AI/PDF/PSD: 0.15   Office docs: 0.20   Images: 0.70   Text: 0.85   Config: 0.95
-# and crates/mediagit-versioning/src/odb/mod.rs (by codec):
-#   ProRes/DNxHR/J2K: 0.60   Subtitles/metadata: 0.90   Default: 0.80
-```
+For most files, chunk size grows with file size:
 
-Delta chains are capped at depth 10 to prevent slow reads on deeply-chained objects.
+| File size | Average chunk | Smallest to largest |
+|---|---|---|
+| Up to 100 MB | 1 MiB | 512 KiB to 4 MiB |
+| 100 MB to 10 GB | 2 MiB | 1 MiB to 8 MiB |
+| 10 GB to 100 GB | 4 MiB | 1 MiB to 16 MiB |
+| Over 100 GB | 8 MiB | 1 MiB to 32 MiB |
 
-## Chunking
+Some formats are split along their own structure instead:
 
-Large files are split into chunks for efficient deduplication and parallel transfer. MediaGit uses different chunkers per file type:
+- Video: MP4, MOV, M4V, M4A, 3GP, MKV, WebM and AVI.
+- 3D: GLB, glTF, OBJ, STL, PLY, FBX and Blender `.blend`.
+- PDF, Illustrator, Figma, Sketch, XD and IDML files get extra cuts at their embedded parts. `TAKEWHALE_STREAM_CUTS=0` turns this off.
 
-For formats without a dedicated parser, FastCDC's average chunk size scales
-with file size:
+To skip splitting for one `add`, use `--no-chunking`.
 
-| File size | Average chunk (range) |
-|-----------|------------------------|
-| < 100 MB | 1 MB (512 KB – 4 MB) |
-| 100 MB – 10 GB | 2 MB (1 – 8 MB) |
-| 10 GB – 100 GB | 4 MB (1 – 16 MB) |
-| > 100 GB | 8 MB (1 – 32 MB) |
+## Speed up push and pull
 
-Formats with a dedicated structure-aware parser split at container
-boundaries instead: MP4/MOV/M4V/M4A/3GP (frame-aligned), MKV/WebM (Matroska
-EBML-aware), AVI (RIFF-aware), GLB/glTF/OBJ/STL/PLY/FBX (3D-model
-structure-aware), and Blender (`.blend`, BHEAD block walker). PSD does not
-have a dedicated chunker — it uses generic FastCDC with small
-creative-container params (1 MB avg / 512 KB–4 MB) for faster re-sync after
-an embedded-stream shift. PDF, AI, Figma, Sketch, XD and IDML files also get
-forced cuts at embedded-stream boundaries (on by default since v0.6.0-rc.1;
-`MEDIAGIT_STREAM_CUTS=0` disables it).
+Set these as environment variables, or in `config.toml` under `[performance]`.
 
-**Deduplication**: Identical chunks across files or versions are stored only once. For a 6 GB CSV dataset, this yielded 83% storage savings in testing.
-
-## Storage Backend Performance
-
-Cloud backend speed depends on your network and region, not MediaGit. See [BENCHMARKS.md](https://github.com/winnyboy5/mediagit-core/blob/main/BENCHMARKS.md) for measured WAN-bound results.
-
-### S3 Transfer Optimization
+| Setting | Config key | What it does | Default |
+|---|---|---|---|
+| `TAKEWHALE_UPLOAD_CONCURRENCY` | `performance.upload_concurrency` | Chunks uploaded at once during `push` | `32` |
+| `TAKEWHALE_DOWNLOAD_CONCURRENCY` | `performance.download_concurrency` | Chunks downloaded at once during `pull`, `fetch` and `clone` | `32` (24 for pack reads) |
+| `TAKEWHALE_HTTP_POOL_MAX` | none | Idle connections kept open per server | `64` |
 
 ```bash
-MEDIAGIT_UPLOAD_CONCURRENCY=32    # parallel chunk uploads (default 32)
-MEDIAGIT_DOWNLOAD_CONCURRENCY=32  # parallel chunk downloads (default 32; 24 on the pack range-GET path)
-MEDIAGIT_HTTP_POOL_MAX=64         # idle connections kept per host (default 64)
+takewhale config set performance.upload_concurrency 64
 ```
 
-Equivalent `config.toml` keys exist for the first two
-(`[performance] upload_concurrency` / `download_concurrency`). There is no
-`max_concurrency` key and no `[performance.connection_pool]` section — both were
-removed in v0.4.0 because nothing read them.
+Cloud speed depends mostly on your network and region.
 
-## Memory Usage
+## Use less memory
 
-Cache size is controlled by **environment variables, not config keys**. The
-`[performance.cache]` table was removed in `config_version` 4 — it was parsed
-and validated, and no cache ever read it:
+Two caches use memory. Both are set by environment variable only, and both shrink by size, not by time.
+
+| Variable | What it does | Default |
+|---|---|---|
+| `TAKEWHALE_ODB_CACHE_MB` | Object cache, in MiB | `512` |
+| `TAKEWHALE_CHUNK_CACHE_BYTES` | Cache used by `add` to find delta bases, in bytes | `134217728` (128 MiB) |
+
+For a machine with less than 8 GB of RAM:
 
 ```bash
-export MEDIAGIT_ODB_CACHE_MB=1024             # 1 GiB, for large repos
-export MEDIAGIT_CHUNK_CACHE_BYTES=536870912   # 512 MiB delta-base cache (used by add)
+export TAKEWHALE_ODB_CACHE_MB=256
+takewhale add --no-parallel assets/
 ```
 
-For workstations with < 8 GB RAM:
+## Get less data when you clone
+
+A full clone downloads every version of every file. Two options download less:
+
+| Option | What it does |
+|---|---|
+| `clone --partial` | Leaves large files out. Each one downloads the first time something needs it |
+| `clone --sparse <DIR>` | Checks out only these folders |
 
 ```bash
-export MEDIAGIT_ODB_CACHE_MB=256
+takewhale clone --partial --sparse shots,props http://server:3000/my-project
 ```
 
-Defaults: 512 MiB and 128 MiB respectively. There is no TTL setting — neither
-cache expires by time; both evict by size.
+You can change the folders later with `takewhale sparse-checkout set`.
 
-## Clone Behaviour
+## How clone saves time
 
-Clone downloads repository data and then materializes your working tree. Two
-things about that are worth knowing.
+### Small files appear first
 
-### The working tree is written while media is still downloading
+Clone writes small files as soon as they arrive. Large files wait only for their own chunks.
+To turn this off while you look for a problem, set `TAKEWHALE_CLONE_OVERLAP=0`. The result is the same either way.
 
-Small files are complete as soon as the initial transfer finishes, so MediaGit
-writes them immediately instead of waiting for large media to finish arriving.
-Only files backed by chunked media wait for their own chunks.
+### A stopped clone carries on
 
-This is on by default. To turn it off — to compare timings, or to rule it out
-while diagnosing something:
+If a clone stops partway, the folder is kept. Run the same `clone` command again. It skips what is already downloaded.
+
+- A chunk cut off in the middle is downloaded again in full.
+- A clone that fails at the start, for example a bad address or password, removes its folder.
+- Takewhale only resumes into a folder it made itself, for the same address and branch. To start over, delete the folder.
+
+## Keep the repository healthy
+
+| Command | What it does |
+|---|---|
+| `takewhale gc` | Removes data no version needs |
+| `takewhale gc --repack` | Packs loose data and stores old versions as differences |
+| `takewhale verify` | Quick check of checksums and references |
+| `takewhale fsck` | Full check of the whole history. `--repair` fixes what it can |
+| `takewhale stats` | Shows sizes, compression and file counts |
+
+## Find a slow step
+
+Turn on detailed logs for one command:
 
 ```bash
-MEDIAGIT_CLONE_OVERLAP=0 mediagit clone http://server:3000/my-project
+TAKEWHALE_LOG=warn,takewhale=debug takewhale add large-file.psd
 ```
 
-Both settings produce an identical working tree; only the order of writes
-differs.
+Logs go to standard error, so normal output is unchanged.
 
-### An interrupted clone resumes
+## Tips for CI
 
-If a clone fails partway through, or you interrupt it with Ctrl-C, the partial
-directory is **kept**. Re-run the same `clone` command against the same URL and
-branch, and it skips everything already downloaded:
+- Cache the `takewhale` binary between runs.
+- Match `--jobs` to the runner's CPU count, for example `--jobs "$(nproc)"`.
+- Use `takewhale verify` for a quick check. Keep `fsck` for a full check.
+- Put cloud buckets in the same region as your runners.
 
-```bash
-mediagit clone http://server:3000/my-project    # interrupted at 90%
-mediagit clone http://server:3000/my-project    # resumes; re-downloads only what is missing
-```
-
-Details worth knowing:
-
-- Resume works at chunk granularity. A chunk interrupted mid-download is
-  re-fetched whole, not from a byte offset.
-- A clone that fails during *setup* — bad URL, bad credentials, no such
-  repository — still cleans up after itself. There is nothing to resume, and
-  leaving a stub directory behind would just make the next attempt fail.
-- MediaGit will only resume into a directory it can prove it created, and only
-  for the same URL and branch. Any other existing directory is refused, as
-  before. To start over, delete the directory.
-
-## Repository Maintenance
-
-### Checkout
-
-Since v0.6.0-rc.1, delta apply and chunk hash checks during checkout run in parallel on the blocking thread pool. On a mixed creative repo checkout was 23-31% faster, with about 11 MB more peak RSS.
-
-### Garbage Collection
-
-Run after many branch deletions or partial operations:
-
-```bash
-mediagit gc
-```
-
-GC removes unreferenced objects and repacks data. Safe to run any time.
-
-### Verify Integrity
-
-```bash
-# Quick check (metadata only)
-mediagit fsck
-
-# Full cryptographic verification
-mediagit verify
-```
-
-### Statistics
-
-```bash
-mediagit stats
-```
-
-Shows compression ratio, deduplication rate, object count, and chunk distribution by file category.
-
-## Profiling
-
-For investigating performance bottlenecks in development:
-
-```bash
-# Enable trace-level logging
-RUST_LOG=mediagit_versioning=trace mediagit add large-file.psd
-
-# Benchmark specific operations
-cargo bench --workspace -p mediagit-compression
-```
-
-## CI/CD Performance Tips
-
-- **Cache the binary**: Download once, cache with `actions/cache`, skip re-download on subsequent runs
-- **Parallel jobs**: Match `--jobs` to the CI runner's CPU count (`nproc` on Linux)
-- **Avoid re-verifying in CI**: `mediagit fsck` is fast; `mediagit verify` does full BLAKE3 re-reads and is slower
-- **Use regional buckets**: Place S3 buckets in the same region as your CI runners
-
-## See Also
+## Related pages
 
 - [Delta Compression Guide](./delta-compression.md)
 - [Storage Backend Configuration](./storage-config.md)

@@ -1,257 +1,194 @@
-# mediagit remote
+# takewhale remote
 
-Manage remote repository connections.
+A remote is a saved name, such as `origin`, for a server address. `remote` adds, changes and removes these names. It can also check a server and manage the repositories on it.
 
-## Synopsis
+## When to use it
 
-```bash
-mediagit remote add <NAME> <URL> [--fetch] [--token <TOKEN> | --token-stdin]
-mediagit remote remove <NAME>
-mediagit remote list [--verbose]
-mediagit remote rename <OLD> <NEW>
-mediagit remote set-url <NAME> <URL>
-mediagit remote show <NAME>
-mediagit remote ls-tree <REMOTE> [PATH] [--ref <REF>]
-mediagit remote ping <URL>
-mediagit remote repos list   [--remote <NAME> | --server <URL>]
-mediagit remote repos create [--remote <NAME> | --server <URL>] <NAME>
-mediagit remote repos delete [--remote <NAME> | --server <URL>] [--force] [--yes] <NAME>
-```
+- You made a repository with `init` and want to connect it to a server.
+- The server moved to a new address.
+- You want to look inside a server repository without cloning it.
+- You run a server and want to create or delete repositories on it.
 
-## Description
-
-Manages the set of remotes whose branches you track. Remote URLs are stored in
-`.mediagit/config.toml`.
-
-## Subcommands
-
-### `add`
-
-Add a new remote.
+## Usage
 
 ```bash
-mediagit remote add <NAME> <URL>
+takewhale remote add <NAME> <URL> [--fetch] [--token <TOKEN> | --token-stdin]
+takewhale remote remove <NAME>
+takewhale remote list [--verbose]
+takewhale remote rename <OLD_NAME> <NEW_NAME>
+takewhale remote set-url <NAME> <URL> [--push]
+takewhale remote show <NAME>
+takewhale remote ls-tree <REMOTE> [PATH] [--ref <REF>]
+takewhale remote ping <URL>
+takewhale remote repos list   [--remote <NAME> | --server <URL>]
+takewhale remote repos create [--remote <NAME> | --server <URL>] <NAME>
+takewhale remote repos delete [--remote <NAME> | --server <URL>] [--force] [--yes] <NAME>
 ```
 
-Options:
-- `-f`, `--fetch` — Immediately fetch from the new remote after adding
+A remote URL must start with `http://` or `https://`. `file://` and `ssh://` are not supported.
 
-### `remove`
+## How a remote connects things
 
-Remove a remote and all its tracking refs.
+This picture shows one name in your config pointing at a repository on a server.
 
-```bash
-mediagit remote remove <NAME>
+```mermaid
+flowchart LR
+    C["Your repository"] --> N["Remote name: origin"]
+    N --> U["Server address"]
+    U --> S["Repository on server"]
 ```
 
-The saved sign-in for that server (in the system keychain) is kept, because other
-projects and `auth login` share it. Use `auth logout` to remove it.
-
-### `list`
-
-List all configured remotes.
-
-```bash
-mediagit remote list [--verbose]
-```
-
-Options:
-- `-v`, `--verbose` — Show URLs alongside remote names
-
-### `rename`
-
-Rename a remote.
-
-```bash
-mediagit remote rename <OLD-NAME> <NEW-NAME>
-```
-
-### `set-url`
-
-Change the URL of an existing remote.
-
-```bash
-mediagit remote set-url <NAME> <NEW-URL>
-```
-
-### `show`
-
-Show detailed information about a remote.
-
-```bash
-mediagit remote show <NAME>
-```
-
-### `ls-tree`
-
-List one directory of a remote repository without cloning it. Uses the same
-credentials as `fetch`.
-
-```bash
-mediagit remote ls-tree <REMOTE> [PATH] [--ref <REF>]
-```
-
-Options:
-- `--ref <REF>` — Branch, tag or commit to list (default: the server's default branch)
-
-Prints one line per entry: `<type>\t<size>\t<path>`, where `type` is `blob` or
-`tree` and `size` is `-` for directories.
-
-### `ping`
-
-Check whether a server answers. It asks `<scheme>://<host>:<port>/healthz` once and
-gives up after 3 seconds. The address must start with `http://` or `https://`; any
-user name or password in it is ignored and never printed.
-
-```bash
-mediagit remote ping <URL>
-```
-
-Any HTTP answer counts as reachable, including 401 and 403 (the server is there, you
-are just not signed in). Not reachable means the connection was refused, timed out, the
-name did not resolve, or the TLS handshake failed. The command exits 0 in both cases.
-
-```
-$ mediagit remote ping http://127.0.0.1:4100
-http://127.0.0.1:4100 answered (200), mediagit-server 0.9.0
-```
-
-With `--machine` the data is `{reachable, status?, version?, reason?}`, where `reason`
-is `refused`, `timeout`, `dns`, `tls` or `other`.
-
-### `repos`
-
-Administer the repositories a MediaGit server hosts. You need an administrator
-account on that server. Sign in first with [`mediagit auth login`](./auth.md), or
-set `MEDIAGIT_TOKEN` or `MEDIAGIT_API_KEY`.
-
-```bash
-mediagit remote repos list
-mediagit remote repos create <NAME>
-mediagit remote repos delete <NAME>
-```
-
-Which server is used:
-- `--remote <NAME>` — Use the server of this remote (default: `origin`)
-- `--server <URL>` — Use this server address instead (`scheme://host[:port]`); overrides `--remote`
-
-`list` prints one line per repository: name, size in bytes and last-modified time
-(Unix seconds). `create` makes an empty repository; if the server has a default
-storage configured (the `default_storage` setting) it uses that, otherwise it
-keeps the repository in its own folder on the server.
-
-`delete` unregisters a repository and cannot be undone. It asks you to confirm,
-or you can pass `--yes`, which is required when there is no terminal and under
-`--machine`.
-
-Options for `delete`:
-- `--force` — Delete even if the repository is not empty
-- `--yes` — Confirm the deletion without asking
-
-If the server keeps repositories in a cloud bucket, deleting removes the
-repository from the server but leaves its data in the bucket, and the command
-warns you; remove the data in the bucket yourself to reclaim the space.
-
-## Examples
-
-### Add a remote
-
-```bash
-$ mediagit remote add origin http://media-server.example.com/my-project
-```
-
-### Add a remote and fetch immediately
-
-```bash
-$ mediagit remote add upstream http://media-server.example.com/upstream --fetch
-```
-
-### List remotes
-
-```bash
-$ mediagit remote list
-origin
-upstream
-
-$ mediagit remote list --verbose
-origin    http://media-server.example.com/my-project (fetch)
-origin    http://media-server.example.com/my-project (push)
-upstream  http://media-server.example.com/upstream   (fetch)
-upstream  http://media-server.example.com/upstream   (push)
-```
-
-### Rename a remote
-
-```bash
-$ mediagit remote rename origin production
-```
-
-### Change URL
-
-```bash
-$ mediagit remote set-url origin https://new-server.example.com/my-project
-```
-
-### Remove a remote
-
-```bash
-$ mediagit remote remove old-server
-```
-
-## Configuration
-
-Remotes are stored in `.mediagit/config.toml`:
+Remotes are saved in `.takewhale/config.toml`:
 
 ```toml
 [remotes.origin]
-url = "http://media-server.example.com/my-project"
-
-[remotes.backup]
-url = "http://backup-server.example.com/my-project"
+url = "http://localhost:3000/my-project"
 ```
 
-## Exit Status
+`set-url --push` adds a separate `push` address to the same section.
 
-- **0**: Success
-- **1**: Remote not found or URL invalid
+## Subcommands
 
-
-## Subcommand options
-
-`add`:
-- `-f`, `--fetch` — Fetch immediately after adding the remote
-- `--token <TOKEN>` — Bearer token for the remote. It is stored in the OS
-  keychain, keyed by the server address, and `config.toml` keeps no copy. If no
-  keychain can be used (none on this machine, or `MEDIAGIT_NO_KEYRING` is set),
-  the command is refused with the error `keychain_unavailable` and nothing is
-  saved, instead of writing the token in plain text. Set `MEDIAGIT_TOKEN`
-  instead on such machines.
-- `--token-stdin` — Read the token from standard input instead of the command
-  line, so it never appears in a process list. Needs `--machine --secret-stdin`
-  (this is how the desktop app adds a token remote). Cannot be combined with
-  `--token`. Under `--machine`, `--token` is refused with `invalid_args`.
-
-The environment variables `MEDIAGIT_TOKEN` and `MEDIAGIT_API_KEY` outrank a saved
-token, and credentials taken from them are never copied into the keychain.
-
-`set-url`:
-- `--push` — Set the push URL instead of the fetch URL
-
-
-## Common options
-
-Accepted by this command in addition to the options above.
-
-| Flag | Description |
+| Subcommand | What it does |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-q`, `--quiet` | Suppress output |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `add` | Save a new remote name and address. |
+| `remove` | Delete a remote from the config. |
+| `list` | List remote names. With `-v`, also the fetch and push URLs. With none, it says how to add one; with `--quiet` it prints nothing. |
+| `rename` | Give a remote a new name. |
+| `set-url` | Change a remote's address. |
+| `show` | Show a remote's URLs, its default branch, its branches and the branches you track. |
+| `ls-tree` | List one folder of a server repository, without cloning. |
+| `ping` | Check whether a server answers. |
+| `repos` | List, create or delete repositories on a server. Admin only. |
 
-- [mediagit fetch](./fetch.md) - Fetch from a remote
-- [mediagit push](./push.md) - Push to a remote
-- [mediagit pull](./pull.md) - Fetch and merge from remote
-- [mediagit clone](./clone.md) - Clone a remote repository
+## Flags
+
+`remote add`:
+
+| Flag | What it does | Default |
+|---|---|---|
+| `-f`, `--fetch` | Fetch every branch from the new remote right after adding it. | Off |
+| `--token <TOKEN>` | Save a bearer token for this server in the OS keychain. The config file keeps no copy. | None |
+| `--token-stdin` | Read the token from standard input. Needs `--machine --secret-stdin`. | Off |
+
+`remote list`:
+
+| Flag | What it does | Default |
+|---|---|---|
+| `-v`, `--verbose` | Show the fetch and push URLs too. | Off |
+
+`remote set-url`:
+
+| Flag | What it does | Default |
+|---|---|---|
+| `--push` | Set the push address instead of the fetch address. | Off |
+
+`remote ls-tree`:
+
+| Flag | What it does | Default |
+|---|---|---|
+| `PATH` | The folder to list. | Top folder |
+| `--ref <REF>` | Branch, tag or version to list. | The server's default branch |
+
+`remote repos`:
+
+| Flag | What it does | Default |
+|---|---|---|
+| `--remote <NAME>` | Use the server of this remote. | `origin` |
+| `--server <URL>` | Use this server address, as `scheme://host[:port]`. Wins over `--remote`. | None |
+| `--force` | On `delete`: delete even if the repository is not empty. | Off |
+| `--yes` | On `delete`: confirm without a question. Needed outside a terminal and with `--machine`. | Off |
+
+## Tokens and sign-in
+
+- `--token` stores the token in the OS keychain, keyed by the server address.
+- If no keychain can be used, `add` is refused with `keychain_unavailable` and nothing is saved. This also happens when `TAKEWHALE_NO_KEYRING` is set. Use `TAKEWHALE_TOKEN` on such machines.
+- Prefer `--token-stdin`, so the token stays out of your shell history.
+- `TAKEWHALE_TOKEN` and `TAKEWHALE_API_KEY` win over a saved token. They are never copied into the keychain.
+- `remove` keeps the saved sign-in, because other projects and `auth login` share it. Use `takewhale auth logout` to remove it.
+
+## Checking a server with ping
+
+`ping` asks the server's `/healthz` page once and waits at most 3 seconds.
+
+- Any HTTP answer counts as reachable, even 401 or 403.
+- Not reachable means: connection refused, timeout, unknown name or a TLS failure.
+- Any user name or password in the address is ignored and never printed.
+- It exits `0` in both cases.
+
+```bash
+takewhale remote ping http://localhost:3000
+```
+
+It prints `<address> answered (<status>)`, plus the server version when the server sends one. Otherwise it prints `<address> is not reachable (<reason>)`. The reason is `refused`, `timeout`, `dns`, `tls` or `other`.
+
+## Managing repositories on a server
+
+You need an administrator account on that server. Sign in first with [`takewhale auth login`](./auth.md), or set `TAKEWHALE_TOKEN` or `TAKEWHALE_API_KEY`.
+
+- `repos list` prints one line per repository: name, size in bytes and last change time in Unix seconds.
+- `repos create` makes an empty repository. It uses the server's `default_storage` if one is set. Otherwise it keeps the repository in the server's own folder.
+- `repos delete` removes a repository from the server. It cannot be undone, so it asks first.
+
+> **Warning:** If the server keeps repositories in a cloud bucket, `repos delete` leaves the data in the bucket and warns you. Delete that data yourself to free the space.
+
+## Examples
+
+### Connect a new repository to a server
+
+```bash
+takewhale remote add origin http://localhost:3000/my-project
+```
+
+### Add a remote and fetch from it
+
+```bash
+takewhale remote add upstream http://localhost:3000/upstream --fetch
+```
+
+### See remotes and their addresses
+
+```bash
+takewhale remote list -v
+```
+
+The text output does not show a password or token inside an address. `--machine` output and the desktop app show the address as saved.
+
+### Change the address
+
+```bash
+takewhale remote set-url origin https://media.example.com/my-project
+```
+
+### Look inside a server folder
+
+```bash
+takewhale remote ls-tree origin assets/textures
+```
+
+Each line is `<type>`, a tab, `<size>`, a tab, `<path>`. The type is `blob` for a file or `tree` for a folder. A folder's size is `-`.
+
+### Create a repository on your server
+
+```bash
+takewhale remote repos create --server http://localhost:3000 my-project
+```
+
+## Common errors
+
+| Message | What to do |
+|---|---|
+| `No such remote: '<name>'` | Check the name with `takewhale remote list`. |
+| `Remote '<name>' already exists` | Pick another name, or `remove` the old one first. |
+| `keychain_unavailable` | Set `TAKEWHALE_TOKEN` instead of `--token`. |
+| `remote '<name>' was added, but the fetch failed` | The remote is saved. Check the address and run `takewhale fetch <name>`. |
+| `<address> is not reachable (refused)` | Start the server, or check the address and port. |
+
+`remove` and `rename` do not touch tracking refs under `refs/remotes/`. After a rename, run `takewhale fetch <new-name>` to get tracking refs under the new name.
+
+## See also
+
+- [Remote operations](./remote-operations.md): how sign-in is chosen
+- [takewhale fetch](./fetch.md): download from a remote
+- [takewhale push](./push.md): send to a remote
+- [takewhale clone](./clone.md): copy a server repository

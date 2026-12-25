@@ -1,55 +1,74 @@
-# Remote Operations
+# Remote operations
 
-Commands for working with remote repositories.
+These commands move versions between your computer and a Takewhale server. Read this page to see how they fit together and how sign-in works.
 
 ## Commands
 
-- [clone](./clone.md) - Clone a remote repository locally
-- [remote](./remote.md) - Add, remove, and list remote connections
-- [fetch](./fetch.md) - Download objects from remote without merging
-- [push](./push.md) - Push commits to remote
-- [pull](./pull.md) - Fetch and merge from remote
-- [download](./download.md) - Download a single file by path, without cloning
+| Command | Use it to |
+|---|---|
+| [clone](./clone.md) | Copy a server repository to your computer. |
+| [remote](./remote.md) | Add, change and remove server addresses. |
+| [fetch](./fetch.md) | Download new versions without changing your files. |
+| [pull](./pull.md) | Download new versions and add them to your branch. |
+| [push](./push.md) | Send your versions to the server. |
+| [download](./download.md) | Get one file by path, without cloning. |
 
-## Authentication
+## How the commands fit together
 
-Remote commands (`push`, `pull`, `fetch`, `clone`, `download`) support optional
-client authentication. Credentials are resolved in this order (highest to lowest
-precedence):
+This picture shows which way each command moves versions.
 
-1. **Environment variables** — `MEDIAGIT_TOKEN` or `MEDIAGIT_API_KEY`
-2. **Per-remote config** — `remotes.<name>.token` or `remotes.<name>.api_key` in
-   `.mediagit/config.toml`
-3. **OS keychain** — the sign-in saved by `auth login` or `remote add --token`
-   (skipped when `MEDIAGIT_NO_KEYRING` is set)
-4. **None** — no authentication header sent (compatible with authless servers)
+```mermaid
+flowchart LR
+    S["Server"] -->|"clone, fetch"| T["Your tracking refs"]
+    T -->|"merge"| B["Your branch"]
+    S -->|"pull"| B
+    B -->|"push"| S
+```
 
-If both `token` and `api_key` are set, `token` (Bearer) wins.
+- `fetch` updates your tracking refs, `refs/remotes/<remote>/*`. Your files do not change.
+- `pull` is a fetch and then a merge or rebase.
+- `push` sends your versions, then updates your tracking refs.
 
-`download` is the one command that can run without a local repository, by
-taking a full URL. In that full-URL mode, credentials (the environment
-variables, config or keychain) are attached only if the typed URL's host matches
-one of the current repository's configured remotes — if there's no local
-repository, or no remote's host matches, no credentials are sent at all.
-This prevents a token from `MEDIAGIT_TOKEN` / `MEDIAGIT_API_KEY` leaking to
-an arbitrary host the user happened to type on the command line.
+## How sign-in is chosen
 
-The server verifies credentials via its own auth middleware and may reject
-unauthenticated requests if auth is enabled.
+`push`, `pull`, `fetch`, `clone` and `download` can send a sign-in to the server. Takewhale uses the first one it finds, in this order:
 
-## Typical Workflow
+1. The environment variable `TAKEWHALE_TOKEN`, then `TAKEWHALE_API_KEY`.
+2. `remotes.<name>.token` or `remotes.<name>.api_key` in `.takewhale/config.toml`. If both are set, `token` wins.
+3. The OS keychain: the sign-in saved by `auth login` or `remote add --token`. Skipped when `TAKEWHALE_NO_KEYRING` is set.
+4. None. No sign-in is sent. This works with servers that do not ask for one.
+
+The server decides whether a request needs a sign-in.
+
+> **Warning:** A token in `config.toml` is plain text. Prefer `auth login` or `remote add --token`, which use the keychain.
+
+## Downloading by full URL
+
+`download` can run outside a repository when you give a full URL. Then a sign-in is sent only if the URL's host matches one of the current repository's remotes. With no repository, or no match, no sign-in is sent. This keeps your token from going to a host you typed by mistake.
+
+## Busy servers and retries
+
+- A busy server answers 503 with a wait time. Takewhale waits and tries again.
+- Requests that are safe to repeat also retry after network errors.
+- Retries stop after `TAKEWHALE_RETRY_BUDGET_SECS` seconds. The default is 120. Set `0` for a fixed five tries.
+- Branch moves and locks are never retried.
+
+## A typical day
 
 ```bash
-# Push to remote
-mediagit push origin main
+# Start of day: get the newest work
+takewhale pull
 
-# Pull from remote
-mediagit pull origin main
+# Save your work
+takewhale add shots/
+takewhale commit -m "Shot 12 lighting pass"
 
-# With authentication (per-remote config)
-# remotes.origin.token = "my-bearer-token"
-mediagit pull origin main
+# Share it
+takewhale push
+```
 
-# Or via environment variable
-MEDIAGIT_TOKEN=my-bearer-token mediagit pull origin main
+To use a token for one command only:
+
+```bash
+TAKEWHALE_TOKEN=my-bearer-token takewhale pull
 ```

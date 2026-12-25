@@ -8,8 +8,8 @@ import { toApiError } from '@/api'
 // Every code the CLI or the desktop engine can send (task-6B1-codes.md) plus the app's own.
 const CODES = [
   'server_unreachable', 'server_timeout', 'not_signed_in', 'no_access', 'remote_not_found', 'conflict',
-  'request_rejected', 'server_error', 'request_failed', 'permission_denied', 'file_in_use', 'already_exists',
-  'disk_full', 'needs_input', 'invalid_args', 'keychain_unavailable', 'empty_commit', 'json_unsupported',
+  'request_rejected', 'server_error', 'request_failed', 'too_large', 'permission_denied', 'file_in_use', 'already_exists',
+  'disk_full', 'needs_input', 'invalid_args', 'keychain_unavailable', 'account_created_not_saved', 'project_busy', 'empty_commit', 'json_unsupported',
   'internal', 'error', 'cli_not_found', 'spawn_failed', 'protocol', 'contract_mismatch', 'invalid_argument',
   'limit', 'already_listed', 'name_taken', 'not_server_folder', 'unsafe_folder', 'running', 'not_found', 'list_unreadable',
   'cancelled', 'input_required', 'author_missing', 'setup_failed', 'start_failed', 'wrong_passphrase', 'unknown', 'E_SOMETHING_NEW',
@@ -28,6 +28,12 @@ describe('plainError', () => {
     }
   })
 
+  it('too_large: says retrying will not help and offers no retry', () => {
+    const v = plainError('too_large', '')
+    expect(v.text).toContain('trying again will not help')
+    expect(v.retry).toBe(false)
+  })
+
   it('shows a short plain message of an unmapped code, never the code', () => {
     const v = plainError('E_LOCKED', 'Another save is running.')
     expect(v.text).toBe('Another save is running.')
@@ -41,25 +47,25 @@ describe('plainError', () => {
   })
 
   it('a CLI error with terminal instructions shows its lead sentence, not a generic line', () => {
-    const msg = 'cannot rename: a branch named "main" already exists.\n\nPick another name:\n\n  mediagit branch rename x y'
+    const msg = 'cannot rename: a branch named "main" already exists.\n\nPick another name:\n\n  takewhale branch rename x y'
     const v = plainError('error', msg)
     expect(v.text).toBe('Cannot rename: a branch named "main" already exists.')
     expect(v.details).toBe(msg)
   })
 
   it('a missing author identity asks for name and email', () => {
-    const v = plainError('author_missing', 'cannot commit: author identity is not configured.\n\nSet it once:\n\n  mediagit config set author.name "Your Name"')
+    const v = plainError('author_missing', 'cannot commit: author identity is not configured.\n\nSet it once:\n\n  takewhale config set author.name "Your Name"')
     expect(v.text).toMatch(/name and email/)
-    expect(v.text).not.toMatch(/mediagit config/)
-    expect(v.details).toContain('mediagit config set author.name')
+    expect(v.text).not.toMatch(/takewhale config/)
+    expect(v.details).toContain('takewhale config set author.name')
     expect(v.retry).toBe(false)
   })
 
   it('a 401 with a server reason shows the reason and the sign-in action, not the CLI hint', () => {
-    const v = plainError('not_signed_in', 'Invalid credentials. Sign in and try again (mediagit auth login <server>).')
+    const v = plainError('not_signed_in', 'Invalid credentials. Sign in and try again (takewhale auth login <server>).')
     expect(v.text).toBe('Invalid credentials. Sign in and try again.')
     expect(plainError('not_signed_in', 'Invalid credentials').text).toBe('Invalid credentials. Sign in and try again.')
-    expect(plainError('not_signed_in', 'You are not signed in, or your sign-in expired. Sign in and try again (mediagit auth login <server>).').text).toBe(
+    expect(plainError('not_signed_in', 'You are not signed in, or your sign-in expired. Sign in and try again (takewhale auth login <server>).').text).toBe(
       'You are not signed in, or your sign-in expired. Sign in and try again.',
     )
   })
@@ -140,12 +146,20 @@ describe('ErrorState actions follow the code and the raw text', () => {
     expect(w.text()).not.toContain('Retry')
   })
   it('a folder that is not a repository offers no Retry', () => {
-    const w = show('error', GENERIC, 'Not a mediagit repository (or any parent up to mount point)')
+    const w = show('error', GENERIC, 'Not a takewhale repository (or any parent up to mount point)')
     expect(w.text()).not.toContain('Retry')
   })
   it('permission_denied keeps Retry, as the table says', () => {
     expect(show('permission_denied', 'Access to a file or folder was denied. It may be open in another program or read-only. Close that program or check its permissions, then try again.').text()).toContain('Retry')
   })
+  it('would_overwrite over a file that could not be read says to close the program, also on a second reading', () => {
+    const raw = 'Your local changes would be overwritten.\n\nThese files could not be read, so changes in them cannot be ruled out:\n  a.psd\nClose the program that has them open or check the permission, then try again.'
+    const v = plainError('would_overwrite', raw)
+    expect(v.text).toContain('close the program that has them open')
+    expect(plainError('would_overwrite', v.text, v.details).text).toBe(v.text)
+    expect(plainError('would_overwrite', 'Your local changes would be overwritten.').text).not.toContain('close the program')
+  })
+
   it('would_overwrite explains the loss and offers no Retry', () => {
     const raw = 'Your local changes to the following files would be overwritten by merge: new.psd. Please commit your changes or stash them before you merge.'.replace(': ', ':\n')
     const v = plainError('would_overwrite', raw)
@@ -155,11 +169,27 @@ describe('ErrorState actions follow the code and the raw text', () => {
     expect(show('would_overwrite', raw).text).not.toContain('Retry')
     expect(v.text).not.toMatch(/stash/i)
   })
-  it('staged_changes asks to save or unstage, with no Retry', () => {
+  it('staged_changes asks to save or exclude, with no Retry', () => {
     const raw = 'These files have staged changes that are not committed:\n  wip.psd\nPlease commit them.'
     const v = plainError('staged_changes', raw)
-    expect(v.text).toMatch(/unstage/)
+    expect(v.text).toMatch(/exclude them/)
     expect(v.retry).toBe(false)
     expect(v.details).toContain('wip.psd')
+  })
+})
+
+describe('a download into a folder that has the file', () => {
+  it('says so and offers no Retry, which would hit the same file', () => {
+    const v = plainError('file_exists', 'Error: refusing to overwrite x.psd; pass --force to replace it')
+    expect(v.text).toBe('A file with this name is already in that folder. Choose another folder.')
+    expect(v.retry).toBe(false)
+  })
+})
+
+describe('a file that still holds clash markers', () => {
+  it('says what to repair, in plain words, with no Retry', () => {
+    const v = plainError('conflict_markers', '1 file(s) still hold conflict markers and were not staged: a.txt')
+    expect(v.text).toBe('Some files still have marked places where the two versions clash (lines starting with <<<<<<<). Details names them. Repair those places, then include the files again.')
+    expect(v.retry).toBe(false)
   })
 })
