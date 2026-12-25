@@ -444,7 +444,20 @@ impl RevertCmd {
             let ours_tree = Tree::read(odb, &head_commit.tree).await?;
             let mut index = Index::load(repo_root)?;
 
-            takewhale_versioning::apply_merge_to_workdir(
+            // Saved before the apply writes anything, so `--abort` and
+            // `--skip` can end one that fails or is cancelled part-way.
+            let state_file = storage_path.join(REVERT_STATE_FILE);
+            let before = fs::read(&state_file).await.ok();
+            RevertState {
+                commits: listed.to_vec(),
+                current_index,
+                original_head,
+                pending: true,
+                writing: Some(*parent_oid),
+            }
+            .save(&state_file)
+            .await?;
+            if let Err(e) = takewhale_versioning::apply_merge_to_workdir(
                 &merge_result,
                 &ours_tree,
                 odb,
@@ -455,7 +468,18 @@ impl RevertCmd {
                 &message,
             )
             .await
-            .context("Failed to write revert conflict to the working directory")?;
+            .context("Failed to write revert conflict to the working directory")
+            {
+                if storage_path.join("MERGE_HEAD").exists() {
+                    return Err(e.context(HalfWritten(*parent_oid)));
+                }
+                // Nothing was written: the state goes back to what it was.
+                match before {
+                    Some(bytes) => fs::write(&state_file, bytes).await?,
+                    None => fs::remove_file(&state_file).await?,
+                }
+                return Err(e);
+            }
 
             index.save(repo_root)?;
 
@@ -654,7 +678,7 @@ impl RevertCmd {
         for spec in &state.commits {
             Oid::from_hex(spec)?;
         }
-        if state.writing.is_some() {
+        if state.writing.is_some() || storage_path.join("MERGE_MODE").exists() {
             anyhow::bail!(
                 "The last revert did not finish writing. \
                  Run `takewhale revert --abort` or `--skip`."

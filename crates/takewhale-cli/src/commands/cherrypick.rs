@@ -469,7 +469,13 @@ impl CherryPickCmd {
 
             let mut index = Index::load(repo_root)?;
 
-            apply_merge_to_workdir(
+            // Saved before the apply writes anything, so `--abort` and
+            // `--skip` can end one that fails or is cancelled part-way.
+            let state_path = repo_root.join(".takewhale/CHERRY_PICK_STATE");
+            let before = std::fs::read(&state_path).ok();
+            self.save_cherrypick_state(repo_root, listed, idx, Some(*commit_oid))
+                .await?;
+            if let Err(e) = apply_merge_to_workdir(
                 &merge_result,
                 &ours_tree,
                 odb,
@@ -479,7 +485,18 @@ impl CherryPickCmd {
                 head_oid,
                 commit.message.trim_end(),
             )
-            .await?;
+            .await
+            {
+                if repo_root.join(".takewhale/MERGE_HEAD").exists() {
+                    return Err(e.context(HalfWritten(*commit_oid)));
+                }
+                // Nothing was written: the state goes back to what it was.
+                match before {
+                    Some(bytes) => std::fs::write(&state_path, bytes)?,
+                    None => remove_state(repo_root)?,
+                }
+                return Err(e);
+            }
 
             index.save(repo_root)?;
 
@@ -793,7 +810,7 @@ impl CherryPickCmd {
             );
         }
 
-        if state.writing.is_some() {
+        if state.writing.is_some() || repo_root.join(".takewhale/MERGE_MODE").exists() {
             anyhow::bail!(
                 "The last pick did not finish writing. \
                  Run `takewhale cherry-pick --abort` or `--skip`."
