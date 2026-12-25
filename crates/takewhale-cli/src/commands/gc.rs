@@ -1254,6 +1254,49 @@ impl GarbageCollector {
         old
     }
 
+    /// Every commit or tag a ref names right now.
+    async fn ref_tips(&self) -> Result<HashSet<Oid>> {
+        let mut tips: HashSet<Oid> = self.ref_root("HEAD").await?.into_iter().collect();
+        for namespace in ["heads", "tags", "remotes"] {
+            tips.extend(self.ref_roots(namespace).await?);
+        }
+        Ok(tips)
+    }
+
+    /// The scan can be out of date by the time of the delete: the answer to the
+    /// prompt takes minutes, and a branch or tag on an old version renews no
+    /// ages. If asked, or if a ref names something it did not before, keep on
+    /// the lists only what is unreachable both times.
+    async fn drop_reachable_since_scan(
+        &self,
+        repo_root: &Path,
+        seen_tips: &HashSet<Oid>,
+        asked: bool,
+        reachable: &mut HashSet<Oid>,
+        unreachable: &mut Vec<(Oid, u64)>,
+        blob_deltas: &mut Vec<(String, String, u64)>,
+    ) -> Result<()> {
+        if !asked && self.ref_tips().await?.is_subset(seen_tips) {
+            return Ok(());
+        }
+        *reachable = self.build_reachability_set(repo_root).await?;
+        let again: HashSet<Oid> = self
+            .find_unreachable_objects(reachable)
+            .await?
+            .into_iter()
+            .map(|(oid, _)| oid)
+            .collect();
+        unreachable.retain(|(oid, _)| again.contains(oid));
+        let again: HashSet<String> = self
+            .find_orphan_blob_deltas(reachable)
+            .await?
+            .into_iter()
+            .map(|(key, _, _)| key)
+            .collect();
+        blob_deltas.retain(|(key, _, _)| again.contains(key));
+        Ok(())
+    }
+
     /// The age again, right before a delete: the scan can be minutes old, and
     /// a write that reused the object since then has renewed its age.
     async fn still_old(&self, key: &str) -> bool {
@@ -2133,6 +2176,8 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
             style("→").cyan()
         );
     }
+    // Before the walk: a ref made during it counts as new.
+    let tips = gc.ref_tips().await?;
     let mut reachable = gc.build_reachability_set(&repo_root).await?;
     // Steps 2-3: list all objects and identify everything unreachable
     if opts.verbose && !opts.quiet {
@@ -2215,6 +2260,41 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
         return Ok(stats);
     }
 
+    let mut asked = false;
+    // Confirmation required if >100 objects and not --yes flag.
+    // Auto mode skips the prompt — it runs unattended.
+    if !opts.dry_run && unreachable.len() > 100 && !opts.yes && !opts.auto {
+        crate::output::ensure_interactive("gc confirmation")?;
+        if !crate::output::can_prompt() {
+            anyhow::bail!("not a terminal; pass --yes to delete without asking");
+        }
+        let confirmed = Confirm::new()
+            .with_prompt(format!(
+                "Delete {} unreachable objects ({})? This action cannot be undone.",
+                unreachable.len(),
+                GcStats::format_bytes(total_size)
+            ))
+            .default(false)
+            .interact()?;
+
+        if !confirmed {
+            println!("{} GC cancelled by user", style("✗").red());
+            return Ok(stats);
+        }
+        asked = true;
+    }
+    if !opts.dry_run {
+        gc.drop_reachable_since_scan(
+            &repo_root,
+            &tips,
+            asked,
+            &mut reachable,
+            &mut unreachable,
+            &mut orphan_blob_deltas,
+        )
+        .await?;
+    }
+
     if has_unreachable_objects {
         if opts.dry_run {
             println!(
@@ -2234,46 +2314,6 @@ async fn run_gc_stats(opts: &GcOptions) -> Result<GcStats> {
             stats.objects_deleted = unreachable.len() as u64;
             stats.bytes_reclaimed = total_size;
         } else {
-            // Confirmation required if >100 objects and not --yes flag.
-            // Auto mode skips the prompt — it runs unattended.
-            if unreachable.len() > 100 && !opts.yes && !opts.auto {
-                crate::output::ensure_interactive("gc confirmation")?;
-                if !crate::output::can_prompt() {
-                    anyhow::bail!("not a terminal; pass --yes to delete without asking");
-                }
-                let confirmed = Confirm::new()
-                    .with_prompt(format!(
-                        "Delete {} unreachable objects ({})? This action cannot be undone.",
-                        unreachable.len(),
-                        GcStats::format_bytes(total_size)
-                    ))
-                    .default(false)
-                    .interact()?;
-
-                if !confirmed {
-                    println!("{} GC cancelled by user", style("✗").red());
-                    return Ok(stats);
-                }
-
-                // The answer can take minutes: delete only what is
-                // unreachable both times.
-                reachable = gc.build_reachability_set(&repo_root).await?;
-                let again: HashSet<Oid> = gc
-                    .find_unreachable_objects(&mut reachable)
-                    .await?
-                    .into_iter()
-                    .map(|(oid, _)| oid)
-                    .collect();
-                unreachable.retain(|(oid, _)| again.contains(oid));
-                let again: HashSet<String> = gc
-                    .find_orphan_blob_deltas(&reachable)
-                    .await?
-                    .into_iter()
-                    .map(|(key, _, _)| key)
-                    .collect();
-                orphan_blob_deltas.retain(|(key, _, _)| again.contains(key));
-            }
-
             // Step 4: Delete objects
             if opts.verbose && !opts.quiet {
                 println!("{} Deleting unreachable objects...", style("→").cyan());
@@ -2744,6 +2784,119 @@ mod tests {
             "walk succeeded without reading tree {tree}; blob {blob} protected: {}",
             reachable.contains(&blob)
         );
+    }
+
+    /// Fails every delete after the first `allowed`, as a gc that was killed.
+    #[derive(Debug)]
+    struct StopsDeleting {
+        inner: takewhale_storage::mock::MockBackend,
+        allowed: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl StorageBackend for StopsDeleting {
+        async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+            self.inner.get(key).await
+        }
+        async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+            self.inner.put(key, data).await
+        }
+        async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+            self.inner.exists(key).await
+        }
+        async fn delete(&self, key: &str) -> anyhow::Result<()> {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.allowed
+                .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .map_err(|_| anyhow::anyhow!("stopped"))?;
+            self.inner.delete(key).await
+        }
+        async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+            self.inner.list_objects(prefix).await
+        }
+        async fn head(&self, key: &str) -> anyhow::Result<Option<u64>> {
+            self.inner.head(key).await
+        }
+        // Old enough to delete.
+        async fn modified_at(&self, _key: &str) -> anyhow::Result<Option<std::time::SystemTime>> {
+            Ok(Some(std::time::SystemTime::UNIX_EPOCH))
+        }
+    }
+
+    /// A `.meta` without its payload would pass for a stored chunk.
+    #[tokio::test]
+    async fn a_stopped_delete_leaves_no_meta_without_payload() {
+        for allowed in [0, 1] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let storage = Arc::new(StopsDeleting {
+                inner: takewhale_storage::mock::MockBackend::new(),
+                allowed: allowed.into(),
+            });
+            storage.put("deltas/x", b"payload").await.unwrap();
+            storage.put("deltas/x.meta", b"base").await.unwrap();
+            let gc = GarbageCollector::new(storage.clone(), tmp.path());
+
+            let doomed = [("deltas/x".to_string(), "deltas/x.meta".to_string(), 0)];
+            gc.delete_deltas(&doomed, false, false).await.unwrap();
+
+            assert!(storage.exists("deltas/x").await.unwrap(), "{allowed}");
+            assert_eq!(storage.exists("deltas/x.meta").await.unwrap(), allowed == 0);
+        }
+    }
+
+    /// A tag made on an unused version while gc ran saves it.
+    #[tokio::test]
+    async fn a_tag_made_after_the_scan_keeps_its_version() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join(".takewhale");
+        let objects = root.join("objects");
+        let local = takewhale_storage::LocalBackend::new(&objects)
+            .await
+            .unwrap();
+        let gc = GarbageCollector::new(Arc::new(local), &root);
+        let tree = takewhale_versioning::Tree::new()
+            .write(&gc.odb)
+            .await
+            .unwrap();
+        let sig = takewhale_versioning::Signature::now("t".into(), "t@example.com".into());
+        let commit = Commit::with_parents(tree, Vec::new(), sig.clone(), sig, "old".into())
+            .write(&gc.odb)
+            .await
+            .unwrap();
+        for oid in [tree, commit] {
+            age_files(&objects, &oid.to_hex());
+        }
+
+        let seen = gc.ref_tips().await.unwrap();
+        let mut reachable = HashSet::new();
+        let mut unreachable = gc.find_unreachable_objects(&mut reachable).await.unwrap();
+        assert_eq!(unreachable.len(), 2);
+        let mut deltas = Vec::new();
+        gc.drop_reachable_since_scan(
+            tmp.path(),
+            &seen,
+            false,
+            &mut reachable,
+            &mut unreachable,
+            &mut deltas,
+        )
+        .await
+        .unwrap();
+        assert_eq!(unreachable.len(), 2, "nothing new, nothing rescanned");
+
+        let tag = takewhale_versioning::Ref::new_direct("refs/tags/v1".to_string(), commit);
+        RefDatabase::new(&root).write(&tag).await.unwrap();
+        gc.drop_reachable_since_scan(
+            tmp.path(),
+            &seen,
+            false,
+            &mut reachable,
+            &mut unreachable,
+            &mut deltas,
+        )
+        .await
+        .unwrap();
+        assert!(unreachable.is_empty(), "{unreachable:?}");
     }
 
     /// D8: the same for a stored difference.
