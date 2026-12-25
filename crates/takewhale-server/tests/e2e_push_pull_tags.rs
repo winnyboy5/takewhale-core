@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (C) 2025-2026 Aswin Krishnamoorthy
 
-//! Regression test: tags (lightweight and annotated) must round-trip through
+//! Regression test: tags must round-trip through
 //! push → clone.
 //!
 //! Prior to the BUG-V10-C9-XFER fix, `push` only iterated `refs/heads/*` and
@@ -136,9 +136,7 @@ async fn push_and_clone_transfers_tags() {
         .await
         .unwrap();
 
-    // ---- 4. Create annotated tag `v1-annot` --------------------------------
-    // The annotated tag itself is a lightweight ref; the annotation lives in
-    // a `.meta` JSON sidecar (matching the pattern used by `tag create -a`).
+    // ---- 4. Create a second tag `v1-annot` ---------------------------------
     local_refdb
         .write(&Ref::new_direct(
             "refs/tags/v1-annot".to_string(),
@@ -146,23 +144,6 @@ async fn push_and_clone_transfers_tags() {
         ))
         .await
         .unwrap();
-
-    // Write the .meta sidecar (same JSON schema as TagMetadata in tag.rs)
-    let meta_json = serde_json::json!({
-        "tag_name": "v1-annot",
-        "commit_oid": local_commit.to_hex(),
-        "message": "Release v1 annotated",
-        "tagger": "Tester",
-        "email": "t@test.io",
-        "timestamp": "2026-04-25T00:00:00Z"
-    })
-    .to_string();
-    tokio::fs::write(
-        local_takewhale.join("refs/tags/v1-annot.meta"),
-        meta_json.as_bytes(),
-    )
-    .await
-    .unwrap();
 
     // ---- 5. Push branch + tags to server -----------------------------------
     let push_client = ProtocolClient::new(format!("{}/tag-repo", base_url));
@@ -179,7 +160,7 @@ async fn push_and_clone_transfers_tags() {
         .await
         .expect("push branch");
 
-    // Push tags (lightweight v1 and annotated v1-annot)
+    // Push tags (v1 and v1-annot)
     let remote_refs_before = push_client.get_refs().await.unwrap();
 
     for tag_name in &["v1", "v1-annot"] {
@@ -205,42 +186,6 @@ async fn push_and_clone_transfers_tags() {
             .await
             .expect("push tag ref");
     }
-
-    // Push annotated tag meta: write meta as ODB blob, then push refs/tag-meta/v1-annot
-    let meta_bytes = tokio::fs::read(local_takewhale.join("refs/tags/v1-annot.meta"))
-        .await
-        .unwrap();
-    let meta_blob_oid = local_odb
-        .write(ObjectType::Blob, &meta_bytes)
-        .await
-        .unwrap();
-
-    // Upload the blob bytes directly (it is not reachable from any commit graph,
-    // so push() must not be used — that walks commit trees and panics on blobs).
-    let meta_raw = local_odb.read(&meta_blob_oid).await.unwrap();
-    push_client
-        .upload_loose_object(
-            meta_blob_oid,
-            takewhale_versioning::ObjectType::Blob,
-            &meta_raw,
-        )
-        .await
-        .expect("upload meta blob");
-
-    // Register the meta ref on the server
-    push_client
-        .update_refs(RefUpdateRequest {
-            updates: vec![RefUpdate {
-                name: "refs/tag-meta/v1-annot".to_string(),
-                old_oid: None,
-                new_oid: meta_blob_oid.to_hex(),
-                delete: false,
-            }],
-            force: true,
-            force_with_lease: false,
-        })
-        .await
-        .expect("push tag-meta ref");
 
     // ---- 6. Clone into a fresh repo ----------------------------------------
     let clone_temp = TempDir::new().unwrap();
@@ -271,7 +216,6 @@ async fn push_and_clone_transfers_tags() {
 
     let mut saw_v1 = false;
     let mut saw_v1_annot = false;
-    let mut tag_meta_ref: Option<String> = None;
 
     for ref_info in &remote_refs_after.refs {
         if ref_info.name.starts_with("refs/heads/") || ref_info.name.starts_with("refs/tags/") {
@@ -287,29 +231,7 @@ async fn push_and_clone_transfers_tags() {
             if ref_info.name == "refs/tags/v1-annot" {
                 saw_v1_annot = true;
             }
-        } else if let Some(tag_name) = ref_info.name.strip_prefix("refs/tag-meta/")
-            && tag_name == "v1-annot"
-        {
-            tag_meta_ref = Some(ref_info.oid.clone());
         }
-    }
-
-    // ---- 7. Restore annotated tag .meta sidecar ----------------------------
-    // The meta blob is not reachable from any commit, so download_pack_streaming
-    // above did not fetch it. Request it explicitly now that we know its OID.
-    if let Some(blob_oid_hex) = &tag_meta_ref {
-        clone_client
-            .download_pack_streaming(&clone_odb, vec![blob_oid_hex.clone()], vec![])
-            .await
-            .expect("download meta blob");
-
-        let blob_oid = Oid::from_hex(blob_oid_hex).unwrap();
-        let meta_data = clone_odb.read(&blob_oid).await.unwrap();
-        let meta_dir = clone_takewhale.join("refs").join("tags");
-        tokio::fs::create_dir_all(&meta_dir).await.unwrap();
-        tokio::fs::write(meta_dir.join("v1-annot.meta"), &meta_data)
-            .await
-            .unwrap();
     }
 
     // ---- 8. Assertions -----------------------------------------------------
@@ -329,23 +251,6 @@ async fn push_and_clone_transfers_tags() {
         cloned_v1_annot.oid.map(|o| o.to_hex()),
         Some(local_commit.to_hex()),
         "v1-annot tag OID mismatch"
-    );
-
-    // Verify .meta sidecar made it across with non-empty content
-    let meta_path = clone_takewhale.join("refs/tags/v1-annot.meta");
-    assert!(
-        meta_path.exists(),
-        "annotated tag .meta sidecar not present in clone"
-    );
-    let restored_meta = std::fs::read_to_string(&meta_path).unwrap();
-    assert!(
-        !restored_meta.is_empty(),
-        ".meta sidecar is empty after clone"
-    );
-    assert!(
-        restored_meta.contains("Release v1 annotated"),
-        ".meta sidecar missing expected message, got: {}",
-        restored_meta
     );
 }
 
@@ -372,9 +277,6 @@ async fn push_positional_tag_name_resolves_to_tag_ref() {
     tokio::fs::create_dir_all(server_takewhale.join("refs/tags"))
         .await
         .unwrap();
-    tokio::fs::create_dir_all(server_takewhale.join("refs/tag-meta"))
-        .await
-        .unwrap();
 
     let server_odb = open_odb(&server_takewhale).await;
     let (seed_commit, _t, _b) = commit_with_file(&server_odb, b"seed", "seed.txt", None).await;
@@ -399,9 +301,6 @@ async fn push_positional_tag_name_resolves_to_tag_ref() {
     tokio::fs::create_dir_all(local_takewhale.join("refs/tags"))
         .await
         .unwrap();
-    tokio::fs::create_dir_all(local_takewhale.join("refs/tag-meta"))
-        .await
-        .unwrap();
 
     let local_odb = open_odb(&local_takewhale).await;
     let (local_commit, _lt, _lb) = commit_with_file(&local_odb, b"seed", "seed.txt", None).await;
@@ -420,7 +319,7 @@ async fn push_positional_tag_name_resolves_to_tag_ref() {
         .await
         .unwrap();
 
-    // Annotated tag `v2.0-rc` with a .meta sidecar
+    // A second tag, `v2.0-rc`
     local_refdb
         .write(&Ref::new_direct(
             "refs/tags/v2.0-rc".to_string(),
@@ -428,22 +327,6 @@ async fn push_positional_tag_name_resolves_to_tag_ref() {
         ))
         .await
         .unwrap();
-    let meta_json = serde_json::json!({
-        "tag_name": "v2.0-rc",
-        "commit_oid": local_commit.to_hex(),
-        "message": "Release candidate v2.0",
-        "tagger": "CI",
-        "email": "ci@test.io",
-        "timestamp": "2026-04-25T00:00:00Z"
-    })
-    .to_string();
-    tokio::fs::write(
-        local_takewhale.join("refs/tags/v2.0-rc.meta"),
-        meta_json.as_bytes(),
-    )
-    .await
-    .unwrap();
-
     // ---- 3. Simulate `push origin v1.0` via the ref-resolution logic -------
     // This replicates the fixed path: bare name → try refs/heads/ → fallback refs/tags/
     let push_client = ProtocolClient::new(format!("{}/positional-tag-repo", base_url));
@@ -477,8 +360,8 @@ async fn push_positional_tag_name_resolves_to_tag_ref() {
         .await
         .expect("push tag ref v1.0");
 
-    // Push annotated tag v2.0-rc ref
-    let annot_update = RefUpdate {
+    // Push tag v2.0-rc ref
+    let rc_update = RefUpdate {
         name: "refs/tags/v2.0-rc".to_string(),
         old_oid: None,
         new_oid: local_commit.to_hex(),
@@ -486,39 +369,12 @@ async fn push_positional_tag_name_resolves_to_tag_ref() {
     };
     push_client
         .update_refs(RefUpdateRequest {
-            updates: vec![annot_update],
+            updates: vec![rc_update],
             force: false,
             force_with_lease: false,
         })
         .await
         .expect("push tag ref v2.0-rc");
-
-    // Push .meta sidecar for v2.0-rc (mirrors push.rs meta-push logic)
-    let meta_bytes = tokio::fs::read(local_takewhale.join("refs/tags/v2.0-rc.meta"))
-        .await
-        .unwrap();
-    let meta_blob_oid = local_odb
-        .write(ObjectType::Blob, &meta_bytes)
-        .await
-        .unwrap();
-    let meta_raw = local_odb.read(&meta_blob_oid).await.unwrap();
-    push_client
-        .upload_loose_object(meta_blob_oid, ObjectType::Blob, &meta_raw)
-        .await
-        .expect("upload meta blob");
-    push_client
-        .update_refs(RefUpdateRequest {
-            updates: vec![RefUpdate {
-                name: "refs/tag-meta/v2.0-rc".to_string(),
-                old_oid: None,
-                new_oid: meta_blob_oid.to_hex(),
-                delete: false,
-            }],
-            force: true,
-            force_with_lease: false,
-        })
-        .await
-        .expect("push tag-meta ref");
 
     // ---- 4. Clone and verify -----------------------------------------------
     let clone_temp = TempDir::new().unwrap();
@@ -546,7 +402,6 @@ async fn push_positional_tag_name_resolves_to_tag_ref() {
 
     let mut saw_v1_0 = false;
     let mut saw_v2_0_rc = false;
-    let mut meta_blob_hex: Option<String> = None;
 
     for ref_info in &remote_refs.refs {
         if ref_info.name.starts_with("refs/heads/") || ref_info.name.starts_with("refs/tags/") {
@@ -562,8 +417,6 @@ async fn push_positional_tag_name_resolves_to_tag_ref() {
             if ref_info.name == "refs/tags/v2.0-rc" {
                 saw_v2_0_rc = true;
             }
-        } else if ref_info.name == "refs/tag-meta/v2.0-rc" {
-            meta_blob_hex = Some(ref_info.oid.clone());
         }
     }
 
@@ -579,25 +432,5 @@ async fn push_positional_tag_name_resolves_to_tag_ref() {
         cloned_v1.oid.map(|o| o.to_hex()),
         Some(local_commit.to_hex()),
         "v1.0 tag OID mismatch"
-    );
-
-    // Restore and verify .meta sidecar for v2.0-rc
-    let blob_hex = meta_blob_hex.expect("refs/tag-meta/v2.0-rc not found on server");
-    clone_client
-        .download_pack_streaming(&clone_odb, vec![blob_hex.clone()], vec![])
-        .await
-        .expect("download meta blob");
-    let blob_oid = Oid::from_hex(&blob_hex).unwrap();
-    let meta_data = clone_odb.read(&blob_oid).await.unwrap();
-    let meta_dir = clone_takewhale.join("refs/tags");
-    tokio::fs::write(meta_dir.join("v2.0-rc.meta"), &meta_data)
-        .await
-        .unwrap();
-
-    let restored = std::fs::read_to_string(clone_takewhale.join("refs/tags/v2.0-rc.meta")).unwrap();
-    assert!(
-        restored.contains("Release candidate v2.0"),
-        ".meta sidecar content wrong: {}",
-        restored
     );
 }

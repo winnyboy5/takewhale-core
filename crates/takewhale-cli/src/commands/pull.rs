@@ -229,7 +229,7 @@ impl PullCmd {
         // First authenticated call of this command — a cached keychain
         // credential may have expired; on a 401, invalidate it and retry
         // once with the next tier (I11).
-        let all_remote_refs = match client.get_refs().await {
+        let mut all_remote_refs = match client.get_refs().await {
             Ok(r) => r,
             Err(e) if crate::repo::invalidate_on_unauthorized(&config, remote, cred_source, &e) => {
                 credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
@@ -241,6 +241,7 @@ impl PullCmd {
         if !self.dry_run {
             crate::repo::remember_credentials(&config, remote, &credentials);
         }
+        super::fetch::drop_bad_ref_names(&mut all_remote_refs.refs);
         let remote_branches: Vec<_> = all_remote_refs
             .refs
             .iter()

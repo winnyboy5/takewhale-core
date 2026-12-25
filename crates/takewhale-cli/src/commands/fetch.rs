@@ -198,7 +198,7 @@ impl FetchCmd {
         // First authenticated call of this command — a cached keychain
         // credential may have expired; on a 401, invalidate it and retry
         // once with the next tier (I11).
-        let remote_refs = match client.get_refs().await {
+        let mut remote_refs = match client.get_refs().await {
             Ok(r) => r,
             Err(e) if crate::repo::invalidate_on_unauthorized(&config, remote, cred_source, &e) => {
                 credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
@@ -208,6 +208,9 @@ impl FetchCmd {
             Err(e) => return Err(e),
         };
         crate::repo::remember_credentials(&config, remote, &credentials);
+        // --prune goes by these: a refused name is not a deleted one.
+        let advertised: Vec<String> = remote_refs.refs.iter().map(|r| r.name.clone()).collect();
+        drop_bad_ref_names(&mut remote_refs.refs);
         fetch_spinner.finish_with_message("Remote refs fetched");
 
         // Compute the full local have-set ONCE for this fetch (moved ahead of
@@ -223,7 +226,7 @@ impl FetchCmd {
         // --tags flag to opt in. Runs unconditionally (even if no branches
         // need updating below) so a plain `fetch` always picks up new tags.
         // Shared with `clone` (see fetch_tags below). A tag's target commit
-        // (or an annotated tag's .meta blob) may not be reachable from any
+        // may not be reachable from any
         // branch we fetch below, so fetch_tags downloads its own object
         // closure for anything missing from the local ODB.
         let tags_updated = fetch_tags(
@@ -634,7 +637,7 @@ impl FetchCmd {
         let mut pruned = 0;
         if self.prune {
             let stale_count = self
-                .prune_stale_refs(&refdb, &repo_root, remote, &remote_branches)
+                .prune_stale_refs(&refdb, &repo_root, remote, &advertised)
                 .await?;
             pruned = stale_count;
             if stale_count > 0 && !self.quiet() {
@@ -687,7 +690,7 @@ impl FetchCmd {
         refdb: &RefDatabase,
         repo_root: &std::path::Path,
         remote: &str,
-        remote_branches: &[&takewhale_protocol::RefInfo],
+        advertised: &[String],
     ) -> Result<usize> {
         let mut pruned = 0;
 
@@ -701,7 +704,7 @@ impl FetchCmd {
                 .unwrap_or(&tracking_ref);
             let remote_ref_name = format!("refs/heads/{}", branch_name);
 
-            let exists_on_remote = remote_branches.iter().any(|r| r.name == remote_ref_name);
+            let exists_on_remote = advertised.contains(&remote_ref_name);
 
             if !exists_on_remote {
                 if self.verbose() {
@@ -719,19 +722,36 @@ impl FetchCmd {
     }
 }
 
-/// Write tag refs (`refs/tags/*`) and restore annotated tag `.meta` sidecars
-/// (`refs/tag-meta/*`) advertised by the remote into the local ref database.
+/// A server's branch and tag names become files under `.takewhale/refs`: one
+/// that is no ref name is left out with a warning, and the rest goes on.
+pub(crate) fn drop_bad_ref_names(refs: &mut Vec<takewhale_protocol::RefInfo>) {
+    refs.retain(|r| {
+        if !r.name.starts_with("refs/heads/") && !r.name.starts_with("refs/tags/") {
+            return true;
+        }
+        match takewhale_versioning::check_ref_name(&r.name) {
+            Ok(()) => true,
+            Err(e) => {
+                let why = crate::output::scrub(&e.to_string());
+                crate::output::warning(&format!("Skipped a name from the server: {why}"));
+                false
+            }
+        }
+    });
+}
+
+/// Write the tag refs (`refs/tags/*`) advertised by the remote into the local
+/// ref database. An annotated tag is an object the ref points at, so it arrives
+/// with it; `refs/tag-meta/*` from older clients is ignored.
 ///
 /// Shared by `clone` and `fetch` — tags auto-fetch like git (tag objects are
 /// tiny), so there is no `--tags` flag. Idempotent: re-running with an
 /// unchanged remote just rewrites the same OIDs/content.
 ///
 /// A tag's target commit isn't necessarily reachable from any branch we
-/// fetch elsewhere (e.g. a tag on an unmerged or deleted branch), and an
-/// annotated tag's `.meta` blob is never reachable from a commit tree at
-/// all — so both are fetched here via their own `want` request whenever
-/// they're missing from the local ODB, reusing the same pack machinery
-/// `clone`/branch-fetch use.
+/// fetch elsewhere (e.g. a tag on an unmerged or deleted branch), so it is
+/// fetched here via its own `want` request whenever it is missing from the
+/// local ODB, reusing the same pack machinery `clone`/branch-fetch use.
 ///
 /// Returns the number of `refs/tags/*` refs written.
 pub(crate) async fn fetch_tags(
@@ -747,98 +767,54 @@ pub(crate) async fn fetch_tags(
     let _chunks_lock =
         crate::chunks_lock::shared(storage_path.parent().unwrap_or(storage_path)).await?;
     let mut tag_count = 0;
-    // Collect tag-meta refs for a second pass after tag refs are written.
-    let mut tag_meta_refs: Vec<(String, String)> = Vec::new();
 
     for ref_info in remote_refs {
-        if ref_info.name.starts_with("refs/tags/") {
-            if let Ok(tag_oid) = takewhale_versioning::Oid::from_hex(&ref_info.oid) {
-                if !odb.exists(&tag_oid).await.unwrap_or(false) {
-                    // #154: a partial clone keeps large files out of tags too.
-                    let filter = client
-                        .is_partial()
-                        .then_some(takewhale_protocol::FILTER_LARGE);
-                    match client
-                        .download_pack_streaming_filtered(
-                            odb,
-                            vec![ref_info.oid.clone()],
-                            local_have.to_vec(),
-                            filter,
-                        )
-                        .await
-                    {
-                        Ok(chunked) if !chunked.is_empty() && filter.is_none() => {
-                            if let Err(e) = client
-                                .download_chunked_objects(odb, &chunked, |_, _, _| {})
-                                .await
-                            {
-                                tracing::warn!(
-                                    "Failed to download chunked objects for tag {}: {}",
-                                    ref_info.name,
-                                    e
-                                );
-                                continue;
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
+        if ref_info.name.starts_with("refs/tags/")
+            && let Ok(tag_oid) = takewhale_versioning::Oid::from_hex(&ref_info.oid)
+        {
+            if !odb.exists(&tag_oid).await.unwrap_or(false) {
+                // #154: a partial clone keeps large files out of tags too.
+                let filter = client
+                    .is_partial()
+                    .then_some(takewhale_protocol::FILTER_LARGE);
+                match client
+                    .download_pack_streaming_filtered(
+                        odb,
+                        vec![ref_info.oid.clone()],
+                        local_have.to_vec(),
+                        filter,
+                    )
+                    .await
+                {
+                    Ok(chunked) if !chunked.is_empty() && filter.is_none() => {
+                        if let Err(e) = client
+                            .download_chunked_objects(odb, &chunked, |_, _, _| {})
+                            .await
+                        {
                             tracing::warn!(
-                                "Failed to fetch objects for tag {}: {}",
+                                "Failed to download chunked objects for tag {}: {}",
                                 ref_info.name,
                                 e
                             );
                             continue;
                         }
                     }
-                }
-                let tag_ref = Ref::new_direct(ref_info.name.clone(), tag_oid);
-                refdb.write(&tag_ref).await?;
-                tag_count += 1;
-                if verbose {
-                    println!(
-                        "  Created tag ref: {} -> {}",
-                        ref_info.name,
-                        crate::output::short_id(&ref_info.oid, false)
-                    );
-                }
-            }
-        } else if let Some(tag_name) = ref_info.name.strip_prefix("refs/tag-meta/") {
-            tag_meta_refs.push((tag_name.to_string(), ref_info.oid.clone()));
-        }
-    }
-
-    // Restore annotated tag .meta sidecars from ODB blobs.
-    for (tag_name, blob_oid_hex) in &tag_meta_refs {
-        if let Ok(blob_oid) = takewhale_versioning::Oid::from_hex(blob_oid_hex) {
-            // The meta blob is never reachable from a commit tree — it's a
-            // floating object referenced only by refs/tag-meta/<name> — so
-            // fetch it explicitly rather than assuming pull_streaming above
-            // already pulled it in.
-            if !odb.exists(&blob_oid).await.unwrap_or(false)
-                && let Err(e) = client
-                    .download_pack_streaming(odb, vec![blob_oid_hex.clone()], vec![])
-                    .await
-            {
-                tracing::warn!("Failed to download tag meta blob for {}: {}", tag_name, e);
-                continue;
-            }
-            match odb.read(&blob_oid).await {
-                Ok(meta_bytes) => {
-                    let meta_dir = storage_path.join("refs").join("tags");
-                    if let Err(e) = tokio::fs::create_dir_all(&meta_dir).await {
-                        tracing::warn!("Failed to create tags dir: {}", e);
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!("Failed to fetch objects for tag {}: {}", ref_info.name, e);
                         continue;
                     }
-                    let meta_path = meta_dir.join(format!("{}.meta", tag_name));
-                    if let Err(e) = tokio::fs::write(&meta_path, &meta_bytes).await {
-                        tracing::warn!("Failed to write tag meta for {}: {}", tag_name, e);
-                    } else if verbose {
-                        println!("  Restored annotated tag meta: {}.meta", tag_name);
-                    }
                 }
-                Err(e) => {
-                    tracing::warn!("Failed to read tag meta blob {}: {}", blob_oid_hex, e);
-                }
+            }
+            let tag_ref = Ref::new_direct(ref_info.name.clone(), tag_oid);
+            refdb.write(&tag_ref).await?;
+            tag_count += 1;
+            if verbose {
+                println!(
+                    "  Created tag ref: {} -> {}",
+                    ref_info.name,
+                    crate::output::short_id(&ref_info.oid, false)
+                );
             }
         }
     }

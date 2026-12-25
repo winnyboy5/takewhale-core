@@ -473,7 +473,7 @@ url = "{}"
             // credential (e.g. from a prior `auth login`) may have expired; on a
             // 401, invalidate it and retry once with the next tier (I11).
             tracing::debug!(phase = "get-refs", "clone: requesting info/refs");
-            let remote_refs = match client.get_refs().await {
+            let mut remote_refs = match client.get_refs().await {
                 Ok(r) => r,
                 Err(e)
                     if crate::repo::invalidate_on_unauthorized(
@@ -492,6 +492,7 @@ url = "{}"
                 Err(e) => return Err(e),
             };
             crate::repo::remember_credentials(&clone_config, "origin", &credentials);
+            super::fetch::drop_bad_ref_names(&mut remote_refs.refs);
             let mut client = client.with_partial(self.partial);
             if self.partial {
                 // #182: the clone records the large files it leaves out.
@@ -801,9 +802,8 @@ url = "{}"
                 }
             }
 
-            // Write tag refs (refs/tags/*) and restore annotated tag .meta
-            // sidecars (refs/tag-meta/*) received from the server. Shared with
-            // `fetch` — see commands::fetch::fetch_tags. Pass the default branch
+            // Write the tag refs (refs/tags/*) received from the server. Shared
+            // with `fetch` — see commands::fetch::fetch_tags. Pass the default branch
             // tip as the have-set: a tag pointing at (or behind) it needs no
             // extra download; anything else fetch_tags pulls on its own.
             let clone_have = vec![remote_oid.to_hex()];

@@ -14,7 +14,7 @@ use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use takewhale_protocol::PushPhase;
-use takewhale_versioning::{LcaFinder, ObjectType, RefDatabase};
+use takewhale_versioning::{LcaFinder, RefDatabase};
 
 /// `push --machine` data. `result` is one of `pushed`, `up_to_date`,
 /// `deleted` or `dry_run`. For `deleted`, each update's `new` is empty.
@@ -958,75 +958,6 @@ impl PushCmd {
             // Clean up whichever bar is still active
             if let Some(pb) = upload_pb.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 pb.finish_with_message("done");
-            }
-
-            // Push annotated tag .meta sidecars: write meta content as an ODB blob
-            // and record its OID in refs/tag-meta/<name> so clones can retrieve it.
-            for ref_pushed in &refs_to_push {
-                if let Some(tag_name) = ref_pushed.strip_prefix("refs/tags/") {
-                    let meta_path = storage_path
-                        .join("refs")
-                        .join("tags")
-                        .join(format!("{}.meta", tag_name));
-                    if meta_path.exists()
-                        && let Ok(meta_bytes) = std::fs::read(&meta_path)
-                    {
-                        // Store meta as a blob in the ODB
-                        match odb.write(ObjectType::Blob, &meta_bytes).await {
-                            Ok(meta_oid) => {
-                                // Upload the blob bytes to the server before registering
-                                // the ref — update_refs only records the pointer, it does
-                                // not transfer object data.
-                                if let Ok(meta_raw) = odb.read(&meta_oid).await
-                                    && let Err(e) = client
-                                        .upload_loose_object(meta_oid, ObjectType::Blob, &meta_raw)
-                                        .await
-                                {
-                                    tracing::warn!(
-                                        "Failed to upload tag meta blob for {}: {}",
-                                        tag_name,
-                                        e
-                                    );
-                                }
-
-                                // Push a ref pointing to this blob OID so server stores it
-                                let meta_ref_name = format!("refs/tag-meta/{}", tag_name);
-                                let remote_meta_oid = remote_refs
-                                    .refs
-                                    .iter()
-                                    .find(|r| r.name == meta_ref_name)
-                                    .map(|r| r.oid.clone());
-                                let meta_update = takewhale_protocol::RefUpdate {
-                                    name: meta_ref_name,
-                                    old_oid: remote_meta_oid,
-                                    new_oid: meta_oid.to_hex(),
-                                    delete: false,
-                                };
-                                let meta_req = takewhale_protocol::RefUpdateRequest {
-                                    updates: vec![meta_update],
-                                    force: true,
-                                    // Internal sidecar ref, not user-facing;
-                                    // no lease to honour.
-                                    force_with_lease: false,
-                                };
-                                if let Err(e) = client.update_refs(meta_req).await {
-                                    tracing::warn!(
-                                        "Failed to push tag meta ref for {}: {}",
-                                        tag_name,
-                                        e
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    "Failed to store tag meta blob for {}: {}",
-                                    tag_name,
-                                    e
-                                );
-                            }
-                        }
-                    }
-                }
             }
 
             // Update operation stats from push stats
