@@ -710,19 +710,16 @@ impl TagCmd {
 
         // BUG-VFX-1: unlike read_tag_object() (used by `show`/`list -v`,
         // which treat any failed read as "lightweight tag, nothing to show"),
-        // `verify` must surface a CONTENT-HASH mismatch (tampered/corrupt tag
-        // object) as a non-zero exit. But a *missing* object is not corruption:
-        // a lightweight tag points straight at a commit (which may legitimately
-        // be absent locally), so only an integrity failure is fatal here.
+        // `verify` must not pass what it could not read: a tampered, unreadable
+        // or missing object is a non-zero exit.
         let data = match odb.read(&oid).await {
-            Ok(d) => Some(d),
+            Ok(d) => d,
             Err(e) if format!("{e:#}").contains("integrity check") => {
                 return Err(e).context(format!(
                     "Tag '{}': object is corrupted (content does not match its OID)",
                     opts.name
                 ));
             }
-            // There, but unreadable: verify must not pass what it could not read.
             Err(e) if odb.exists(&oid).await.unwrap_or(true) => {
                 return Err(e).context(format!(
                     "Tag '{}': cannot be read, so it is not verified; if this project is \
@@ -730,22 +727,17 @@ impl TagCmd {
                     opts.name
                 ));
             }
-            Err(_) => {
-                // If a sidecar exists, this proves it was an annotated tag and the
-                // object loss is a corruption, not a lightweight tag.
-                let sidecar_ref = format!("refs/tag-meta/{}", opts.name);
-                if refdb.exists(&sidecar_ref).await.unwrap_or(false) {
-                    return Err(anyhow::anyhow!(
-                        "Tag '{}': annotated tag object is missing (sidecar proves it was annotated)",
-                        opts.name
-                    ));
-                }
-                None // no sidecar -> treat as lightweight tag
+            Err(e) => {
+                return Err(e).context(format!(
+                    "Tag '{}': its object {} is not here, so it cannot be verified",
+                    opts.name,
+                    oid.to_hex()
+                ));
             }
         };
 
         let machine = crate::output::machine_mode();
-        let parsed = data.as_deref().and_then(|d| Tag::deserialize(d).ok());
+        let parsed = Tag::deserialize(&data).ok();
         let mut report = TagVerifyReport {
             name: opts.name.clone(),
             oid: parsed.as_ref().map_or(oid, |t| t.target).to_hex(),
@@ -753,62 +745,66 @@ impl TagCmd {
             signed: parsed.as_ref().is_some_and(|t| t.signature.is_some()),
             fingerprint: None,
         };
-        match parsed {
-            Some(tag) if machine => {
-                if let Some(signature) = &tag.signature {
-                    let payload = tag.signing_payload()?;
-                    match takewhale_security::sign::verify_embedded(&payload, signature)? {
-                        Some(fp) => report.fingerprint = Some(fp.to_string()),
-                        None => anyhow::bail!(
-                            "Tag '{}': INVALID signature — contents do not match signature",
-                            opts.name
+        // Verify against the signer key embedded in the SSH signature (TOFU):
+        // proves contents intact, needs no local key. Whether the reported
+        // fingerprint is trusted is the user's call -- Takewhale keeps no trust
+        // store.
+        if let Some(tag) = &parsed
+            && let Some(signature) = &tag.signature
+        {
+            let payload = tag.signing_payload()?;
+            let Some(fingerprint) = takewhale_security::sign::verify_embedded(&payload, signature)?
+            else {
+                anyhow::bail!(
+                    "Tag '{}': INVALID signature — contents do not match signature",
+                    opts.name
+                );
+            };
+            // The signature covers the name inside the tag, not the name of the
+            // ref: a copy under another name must not pass as signed. An
+            // unsigned alias (`tag create v2 v1`) claims nothing.
+            if tag.name != opts.name {
+                anyhow::bail!(
+                    "Tag '{}': this is the signed tag '{}' under another name, so its \
+                     signature does not count for '{}'",
+                    opts.name,
+                    tag.name,
+                    opts.name
+                );
+            }
+            report.fingerprint = Some(fingerprint.to_string());
+        }
+        if !machine {
+            match &parsed {
+                Some(tag) => {
+                    if opts.verbose {
+                        println!("Tag '{}' ref is valid (annotated)", opts.name);
+                        println!("  Points to: {}", tag.target.to_hex());
+                    }
+                    match &report.fingerprint {
+                        None => println!("Tag '{}': unsigned", opts.name),
+                        Some(fingerprint) => println!(
+                            "Tag '{}': valid signature, signed by {} \
+                             (contents intact; key ownership not verified)",
+                            opts.name, fingerprint
                         ),
                     }
                 }
-            }
-            None if machine => {}
-            Some(tag) => {
-                if opts.verbose {
-                    println!("Tag '{}' ref is valid (annotated)", opts.name);
-                    println!("  Points to: {}", tag.target.to_hex());
-                }
-                match &tag.signature {
-                    None => println!("Tag '{}': unsigned", opts.name),
-                    Some(signature) => {
-                        // Verify against the signer key embedded in the SSH
-                        // signature (TOFU): proves contents intact, needs no
-                        // local key. Whether the reported fingerprint is
-                        // trusted is the user's call — Takewhale keeps no
-                        // trust store.
-                        let payload = tag.signing_payload()?;
-                        match takewhale_security::sign::verify_embedded(&payload, signature)? {
-                            Some(fingerprint) => println!(
-                                "Tag '{}': valid signature, signed by {} \
-                                 (contents intact; key ownership not verified)",
-                                opts.name, fingerprint
-                            ),
-                            None => anyhow::bail!(
-                                "Tag '{}': INVALID signature — contents do not match signature",
-                                opts.name
-                            ),
-                        }
+                None => {
+                    if opts.verbose {
+                        println!("Tag '{}' is valid", opts.name);
+                        println!("  Points to: {}", oid.to_hex());
+                        println!(
+                            "  Type: {}",
+                            if r.is_tag() {
+                                "lightweight tag"
+                            } else {
+                                "unknown"
+                            }
+                        );
+                    } else {
+                        println!("Tag '{}' is valid", opts.name);
                     }
-                }
-            }
-            None => {
-                if opts.verbose {
-                    println!("Tag '{}' is valid", opts.name);
-                    println!("  Points to: {}", oid.to_hex());
-                    println!(
-                        "  Type: {}",
-                        if r.is_tag() {
-                            "lightweight tag"
-                        } else {
-                            "unknown"
-                        }
-                    );
-                } else {
-                    println!("Tag '{}' is valid", opts.name);
                 }
             }
         }
@@ -1112,7 +1108,12 @@ mod tests {
         // Create tag
         let takewhale_dir = repo_path.join(".takewhale");
         let refdb = RefDatabase::new(&takewhale_dir);
-        let oid = Oid::hash(b"commit");
+        let storage = create_storage_backend(&repo_path).await.unwrap();
+        let odb = ObjectDatabase::with_smart_compression(storage, 1000);
+        let oid = odb
+            .write(takewhale_versioning::ObjectType::Commit, b"commit")
+            .await
+            .unwrap();
         let tag_ref = Ref::new_direct("refs/tags/verify-me".to_string(), oid);
         refdb.write(&tag_ref).await.unwrap();
 
