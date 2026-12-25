@@ -172,6 +172,40 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **Two commands at once no longer lose files.** An `add` in the terminal and a
+  save in the app could undo each other's list of included files. A command that
+  changes the project now waits up to 10 seconds for another one, then stops and
+  changes nothing. `status`, `log` and `diff` never wait.
+- **Stopping or skipping keeps your other files.** `--skip` and `--abort` of a
+  rebase, merge, cherry-pick or revert no longer drop or replace files you
+  included yourself while it was stopped. In the app, "Skip this version" asks
+  first.
+- **An interrupted `sparse-checkout` can be repeated.** Missing files looked
+  deleted, and the next save could record that for everyone.
+- **`commit --include` takes folders and deleted files.** A path that matches
+  nothing, or only ignored files, is refused before anything is included.
+- **`reset` with several files takes all of them.** The first one was read as a
+  version. A word that is neither a version nor a file stops the command.
+- **`merge --squash --no-commit` saves nothing on a fast-forward.** It prepares
+  the files, as for any other squash.
+- **`pull` no longer replaces your version of another branch.** With the name of
+  a branch that is not the current one, it wrote the server's version over yours,
+  and versions you had not pushed were gone. If both have new versions, it now
+  refuses.
+- **`push` keeps settings that changed during the upload.**
+- **Sign-in and sign-out say what really happened.** If the password store
+  refuses, `auth login` says "not saved" and `auth logout` fails instead of
+  claiming success. A script on a computer without a password store must set
+  `TAKEWHALE_NO_KEYRING=1` to sign out without an error.
+- **An expired sign-in on an encrypted project says "sign in again".** A project
+  with unencrypted data has its own message, not "a different key".
+- **`tag verify` refuses a signed tag under another name,** and a tag whose
+  object is missing.
+- **A server cannot write files outside the project through tag names.** Branch
+  and tag names that are not allowed are skipped with a warning.
+- **The app shows when automatic clean-up stops on damage,** with a button that
+  opens Maintenance.
+- **Screen readers announce the tick of a row in Changes.**
 - **A clean-up no longer deletes what you just saved again.** If `gc` had found
   an old, unused object and a new version then used it, `gc` still deleted it
   and that version could not be read. Using an object now renews its age, and
@@ -183,6 +217,7 @@ server bugs with cloud packs and adds size and load limits on the server.
 - **An interrupted merge stays visible.** After a crash or a locked file in the
   middle of a merge, `merge --continue` refuses and names `merge --abort`, which
   puts everything back. Before, the next save could forget the other branch.
+  This also holds for a plain `merge` and for `pull`.
 - **Saving over a file that another program holds open reports the error.** It
   could count as done without having written anything.
 - **A branch file that cannot be read stops the command.** It counted as a
