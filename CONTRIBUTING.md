@@ -165,7 +165,7 @@ CI runs on pushes and pull requests to `main` and `develop`.
 | Integration Tests | Tests against local MinIO and Azurite |
 | MSRV Check | Builds with Rust 1.97 |
 | Unused Dependencies | `cargo machete` |
-| Code Coverage | `cargo tarpaulin`, which does not block a merge |
+| Code Coverage | `cargo llvm-cov`, which does not block a merge |
 | QA Suite | QA phases `12` (safety) and `05` (branching) on Windows |
 | Desktop | UI types, unit tests, Playwright tests and bundle builds on three systems |
 

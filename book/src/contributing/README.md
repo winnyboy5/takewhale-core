@@ -92,7 +92,7 @@ The git hook and CI both check this.
 | Integration Tests | Storage tests against MinIO, Azurite and a GCS emulator |
 | MSRV Check | `cargo check` with Rust 1.97 |
 | Unused Dependencies | `cargo machete` |
-| Code Coverage | `cargo tarpaulin` |
+| Code Coverage | `cargo llvm-cov` |
 | QA Suite | End-to-end safety and branching checks |
 | Desktop | Builds the desktop app bundles |
 

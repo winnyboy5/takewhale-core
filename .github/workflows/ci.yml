@@ -123,7 +123,7 @@ jobs:
       # buys variable inspection nobody does on a CI runner, at several GB.
       #
       # Deliberately NOT set workspace-wide in the top-level `env:` — the
-      # coverage job needs whatever debuginfo tarpaulin asks for, and quietly
+      # coverage job needs whatever debuginfo cargo-llvm-cov asks for, and quietly
       # degrading its input from another job's optimisation is how a coverage
       # number silently becomes wrong.
       - name: Run tests
@@ -364,28 +364,28 @@ jobs:
           echo "after:"; df -h / | tail -1
         shell: bash
 
-      - name: Install cargo-tarpaulin
-        run: cargo install cargo-tarpaulin --locked
-
-      # NOTE ON `|| true`: a tarpaulin failure is swallowed on purpose, so
-      # coverage never blocks a merge. That also means this step reports green
-      # when it produced nothing — the pattern this repo keeps getting bitten by
-      # elsewhere. It is left alone rather than silently changed, but the exit
-      # code is now echoed so the log says which happened instead of leaving the
-      # reader to infer it from a missing artifact.
-      #
-      # The job still went RED despite `|| true`, because ENOSPC broke the
-      # runner's own bookkeeping, not the command. Freeing disk above is the fix
-      # for that; this line is unchanged in behaviour.
-      - name: Generate coverage report
+      - name: Install cargo-llvm-cov
         run: |
-          set +e
-          cargo tarpaulin --workspace --exclude takewhale-desktop --all-features --out Xml \
-            --output-dir coverage/ --timeout 300 --skip-clean
-          rc=$?
-          echo "tarpaulin exit=$rc (non-blocking by design)"
+          rustup component add llvm-tools-preview
+          cargo install cargo-llvm-cov --version 0.9.4 --locked
+
+      # The job fails only when there is no report. A failing test does not
+      # stop it (--ignore-run-fail): the test jobs catch that. The merge test
+      # has a fixed time limit that instrumented code misses.
+      # The profile files are shared (%4m, no %p): the tests start thousands of
+      # programs, and one file each fills the disk.
+      - name: Generate coverage report
+        timeout-minutes: 150
+        env:
+          LLVM_PROFILE_FILE_NAME: takewhale-%4m.profraw
+        run: |
+          mkdir -p coverage
+          cargo llvm-cov --workspace --exclude takewhale-desktop --all-features \
+            --cobertura --output-path coverage/cobertura.xml --ignore-run-fail \
+            --failure-mode all \
+            -- --skip test_merge_performance
           df -h / | tail -1
-          exit 0
+          test -s coverage/cobertura.xml
         shell: bash
 
       - name: Upload to Codecov
