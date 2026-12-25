@@ -1110,7 +1110,7 @@ impl PushCmd {
 
             if should_process_upstream && !refs_to_push.is_empty() {
                 let mut config = config; // Make mutable
-                let mut any_upstream_set = false;
+                let mut upstreams = Vec::new();
 
                 for ref_to_push in &refs_to_push {
                     // Extract branch name from full ref (e.g., "refs/heads/main" -> "main")
@@ -1130,7 +1130,7 @@ impl PushCmd {
                     // 2. New DEFAULT branch (main/master) without existing upstream
                     if self.set_upstream || (is_new_branch && !has_upstream && is_default_branch) {
                         config.set_branch_upstream(branch_name, remote, ref_to_push.clone());
-                        any_upstream_set = true;
+                        upstreams.push((branch_name.to_string(), ref_to_push.clone()));
 
                         if !self.quiet() {
                             println!(
@@ -1144,9 +1144,25 @@ impl PushCmd {
                     }
                 }
 
-                // Save the updated config only if we made changes
-                if any_upstream_set {
-                    config.save(&repo_root)?;
+                // Save only if something changed, and on top of the settings as
+                // they are now: the upload ran without the project lock.
+                if !upstreams.is_empty() {
+                    let saved = async {
+                        crate::chunks_lock::command(&repo_root).await?;
+                        let mut config = takewhale_config::Config::load(&repo_root).await?;
+                        for (branch, full_ref) in upstreams {
+                            config.set_branch_upstream(&branch, remote, full_ref);
+                        }
+                        config.save(&repo_root)?;
+                        anyhow::Ok(())
+                    }
+                    .await;
+                    crate::chunks_lock::release_command();
+                    if let Err(e) = saved {
+                        crate::output::warning(&format!(
+                            "Pushed, but the upstream was not saved: {e:#}"
+                        ));
+                    }
                 }
             }
         } else if !self.quiet() {

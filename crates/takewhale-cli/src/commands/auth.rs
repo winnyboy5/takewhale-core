@@ -772,7 +772,17 @@ async fn set_login_author(name: &str, email: &str) {
     let Ok(repo_root) = find_repo_root() else {
         return;
     };
-    let Ok(mut config) = takewhale_config::Config::load(&repo_root).await else {
+    // Load and save under the project lock, so no other change is lost.
+    if let Err(e) = crate::chunks_lock::command(&repo_root).await {
+        output::warning(&format!("Commit author not set: {e:#}"));
+        return;
+    }
+    set_author(&repo_root, name, email).await;
+    crate::chunks_lock::release_command();
+}
+
+async fn set_author(repo_root: &std::path::Path, name: &str, email: &str) {
+    let Ok(mut config) = takewhale_config::Config::load(repo_root).await else {
         return;
     };
     // Skip the write when the author already matches the logged-in identity.
@@ -782,7 +792,7 @@ async fn set_login_author(name: &str, email: &str) {
     }
     config.author.name = Some(name.to_string());
     config.author.email = Some(email.to_string());
-    if config.save(&repo_root).is_ok() {
+    if config.save(repo_root).is_ok() {
         output::detail("Commit author", &format!("{name} <{email}>"));
     }
 }
