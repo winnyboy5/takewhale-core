@@ -1955,8 +1955,8 @@ mod tests {
     }
 
     /// `add` must not leak a `chunks.lock` or `gc.lock` guard: once it returns,
-    /// the sweep (exclusive, no wait) and the converter both get their locks at
-    /// once. The lock *files* stay on disk by design (`chunks_lock.rs`).
+    /// the sweep (exclusive) and the converter both get their locks, on Windows
+    /// at once. The lock *files* stay on disk by design (`chunks_lock.rs`).
     #[allow(clippy::await_holding_lock, unsafe_code)] // test-only env::set_var needs unsafe
     #[tokio::test]
     async fn add_releases_its_locks() {
@@ -1982,15 +1982,18 @@ mod tests {
                 unsafe { std::env::remove_var("TAKEWHALE_REPO") };
                 result.unwrap();
             }
+            // A program another test starts right now can hold a copy of the lock
+            // file for a moment (Unix). A lock left by `add` would never go away.
+            let wait = Duration::from_secs(if cfg!(unix) { 5 } else { 0 });
             assert!(
-                crate::chunks_lock::exclusive(tmp.path(), Duration::ZERO)
+                crate::chunks_lock::exclusive(tmp.path(), wait)
                     .await
                     .unwrap()
                     .is_some(),
                 "add left chunks.lock held ({names:?})"
             );
             assert!(
-                crate::chunks_lock::gc(tmp.path(), Duration::ZERO)
+                crate::chunks_lock::gc(tmp.path(), wait)
                     .await
                     .unwrap()
                     .is_some(),

@@ -159,8 +159,9 @@ mod tests {
             "one writer still holds it"
         );
         drop(b);
+        // Long, for the same reason as in `gc_lock_is_exclusive_and_waits`.
         assert!(
-            exclusive(tmp.path(), Duration::from_millis(150))
+            exclusive(tmp.path(), Duration::from_secs(5))
                 .await
                 .unwrap()
                 .is_some()
@@ -181,7 +182,10 @@ mod tests {
         );
         assert!(t.elapsed() >= Duration::from_millis(150), "waited");
         drop(first);
-        assert!(gc(tmp.path(), Duration::ZERO).await.unwrap().is_some());
+        // Not at once on Unix: a program another test starts right now holds a
+        // copy of the lock file until its own code runs.
+        let wait = Duration::from_secs(5);
+        assert!(gc(tmp.path(), wait).await.unwrap().is_some());
     }
 
     #[tokio::test]
