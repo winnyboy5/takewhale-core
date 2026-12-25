@@ -256,3 +256,31 @@ The bench logs cited below are local-only (gitignored under `dev-tests/`).
 - **Still parked, with numbers:** deflate token-replay (S0 kill-test, logs/s0_results.md, local-only), PDF f1040 transforms, preflate (row 5 of the fit matrix: 11.8-232.9x history checkout, and 0.7.6 depends on LGPL cabac). lepton_jpeg not probed.
 - Items 35, 36, 39 and 40 are not touched by this work and stay open.
 - Known limits: the chunk lock is local only (two machines writing one bucket are not covered); a push to an empty remote can use temp disk up to the unique chunk bytes of all converted versions.
+
+## Left over from the P0/P1/P2 fixes (2026-12-25)
+
+Known, judged minor, none loses saved data unless noted.
+
+**Merge, rebase, status**
+- `merge --abort` of a prepared `--squash` also drops files you included yourself (it does not record their side).
+- `rebase --skip` keeps files you included; if a later version conflicts, `--continue` saves them inside that replayed version.
+- `status` shows a tracked file that matches an ignore rule as deleted. Saved versions keep the file. Display only.
+- `rebase --abort` can name a file it wrote itself; `reset --hard --yes` over a locked file fails after the branch moved.
+- `fetch` replaces a local tag when the server has one with the same name. Product decision: which one wins?
+- `stash push --json` has no field for files it left out.
+
+**Transfer and server**
+- `push --repair` with more than 2 GB in one piece; an interrupted small-file download starts that part again.
+- One storage request per uploaded chunk to look for broken notes: measure on a pack of small chunks in cloud storage.
+- A stale `.mgtmp` with a unique name can stay after a crash.
+
+**App**
+- Sign-in says "signed in" when saving was switched off on purpose (`TAKEWHALE_NO_KEYRING`).
+- The header chip hides on Files; the message after setting files aside could be clearer.
+
+**No test yet**
+- pull: the two refusals after the download (branch moved, operation stopped meanwhile).
+- push: reload of the settings before the upstream is saved.
+- Server: 424 when the index names a pack that is gone.
+- Sign-in: removing the ten-second wait limit would hang the test, not fail it.
+- Sync of a chunk pack to disk before the loose copies go; gc's second look after its question.
