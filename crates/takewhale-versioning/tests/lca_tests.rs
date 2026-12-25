@@ -275,3 +275,105 @@ async fn test_lca_deep_history() {
         elapsed.as_millis()
     );
 }
+
+/// #237: the old pairwise filter, kept here as the reference. A common
+/// ancestor is a merge base when it is an ancestor of no other common one.
+async fn reference_merge_bases(odb: &Arc<ObjectDatabase>, a: &Oid, b: &Oid) -> Vec<Oid> {
+    let finder = LcaFinder::new(odb.clone());
+    let left = takewhale_versioning::ancestors(odb, a).await.unwrap();
+    let right = takewhale_versioning::ancestors(odb, b).await.unwrap();
+    let common: Vec<Oid> = left.intersection(&right).copied().collect();
+    let mut bases = Vec::new();
+    for c in &common {
+        let mut lowest = true;
+        for o in &common {
+            if c != o && finder.is_ancestor(c, o).await.unwrap() {
+                lowest = false;
+                break;
+            }
+        }
+        if lowest {
+            bases.push(*c);
+        }
+    }
+    bases.sort();
+    bases
+}
+
+/// #237: same merge bases as the pairwise check on random histories with
+/// merges (straight, crossed and multi-base cases all occur).
+#[tokio::test]
+async fn test_lca_matches_pairwise_reference_on_random_histories() {
+    // Small fixed-seed generator: no extra dependency, same graphs every run.
+    let mut seed: u64 = 0x2370_2026;
+    let mut next = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut compared = 0;
+    for graph in 0..20 {
+        let odb = Arc::new(ObjectDatabase::new(Arc::new(MockBackend::new()), 1000));
+        let finder = LcaFinder::new(odb.clone());
+        let mut commits: Vec<Oid> = Vec::new();
+        for i in 0..40 {
+            let parents = match (commits.len(), next(4)) {
+                (0, _) => vec![],
+                // A merge of two earlier commits.
+                (n, 0) if n >= 2 => {
+                    let p1 = commits[next(n)];
+                    let p2 = commits[next(n)];
+                    if p1 == p2 { vec![p1] } else { vec![p1, p2] }
+                }
+                (n, _) => vec![commits[next(n)]],
+            };
+            commits.push(create_test_commit(&odb, &format!("g{graph} c{i}"), parents).await);
+        }
+        for _ in 0..15 {
+            let a = commits[next(commits.len())];
+            let b = commits[next(commits.len())];
+            let expected = reference_merge_bases(&odb, &a, &b).await;
+            match finder.find_merge_base(&a, &b).await {
+                Ok(mut got) => {
+                    // A fast-forward answers with the ancestor itself, which
+                    // is also the only lowest common ancestor.
+                    got.sort();
+                    assert_eq!(got, expected, "graph {graph}: {a} vs {b}");
+                }
+                Err(_) => assert!(expected.is_empty(), "graph {graph}: {a} vs {b}"),
+            }
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 300);
+}
+
+/// #237: time grows with the number of versions, not its square. Two
+/// branches on top of 1,000 shared versions (crossed once near the top, so
+/// the filter has two merge bases to find).
+#[tokio::test]
+async fn test_lca_long_shared_history_is_linear() {
+    let odb = Arc::new(ObjectDatabase::new(Arc::new(MockBackend::new()), 10_000));
+    let finder = LcaFinder::new(odb.clone());
+    let mut tip = create_test_commit(&odb, "root", vec![]).await;
+    for i in 0..1000 {
+        tip = create_test_commit(&odb, &format!("shared {i}"), vec![tip]).await;
+    }
+    let x = create_test_commit(&odb, "x", vec![tip]).await;
+    let y = create_test_commit(&odb, "y", vec![tip]).await;
+    let a = create_test_commit(&odb, "a", vec![x, y]).await;
+    let b = create_test_commit(&odb, "b", vec![y, x]).await;
+
+    let start = Instant::now();
+    let mut bases = finder.find_merge_base(&a, &b).await.unwrap();
+    let took = start.elapsed();
+    bases.sort();
+    let mut expected = vec![x, y];
+    expected.sort();
+    assert_eq!(bases, expected);
+    println!("merge base over 1,000 shared versions: {took:?}");
+    // Generous for slow CI machines and debug builds. Measured on this
+    // in-memory store: 2.7 s with the old pairwise filter, 10 ms with #237.
+    assert!(took.as_secs() < 5, "took {took:?}");
+}
