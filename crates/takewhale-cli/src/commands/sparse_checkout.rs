@@ -203,7 +203,7 @@ impl SetOpts {
         checkout_mgr.refuse_deletes_through_links(
             tracked
                 .keys()
-                .filter(|p| old_filter.is_included(p) && !new_filter.is_included(p))
+                .filter(|p| !new_filter.is_included(p) && repo_root.join(p).exists())
                 .map(std::path::PathBuf::as_path),
             &tracked
                 .keys()
@@ -211,26 +211,33 @@ impl SetOpts {
                 .collect(),
         )?;
 
-        SparseFilter::write(&repo_root, mode, &self.patterns)?;
-
-        let mut removed = 0usize;
+        // The patterns are saved between the two passes: whatever stops this
+        // half-way, no missing file looks deleted, and running it again
+        // finishes the job.
         let mut added = 0usize;
         for (path, (oid, file_mode)) in &tracked {
-            let old_included = old_filter.is_included(path);
-            let new_included = new_filter.is_included(path);
-            if old_included && !new_included {
-                let full_path = repo_root.join(path);
-                if full_path.exists() {
-                    std::fs::remove_file(&full_path)
-                        .with_context(|| format!("Failed to remove '{}'", full_path.display()))?;
-                    removed += 1;
-                }
-            } else if !old_included && new_included {
+            if !old_filter.is_included(path) && new_filter.is_included(path) {
                 checkout_mgr
                     .materialize_file(path, oid, *file_mode)
                     .await
                     .with_context(|| format!("Failed to materialize '{}'", path.display()))?;
                 added += 1;
+            }
+        }
+        SparseFilter::write(&repo_root, mode, &self.patterns)?;
+
+        // Every file now outside the patterns goes, also one an earlier,
+        // interrupted run left behind. A changed file always stays.
+        let mut removed = 0usize;
+        for path in tracked.keys() {
+            let full_path = repo_root.join(path);
+            if !new_filter.is_included(path)
+                && !at_risk.modified.contains(path)
+                && full_path.exists()
+            {
+                std::fs::remove_file(&full_path)
+                    .with_context(|| format!("Failed to remove '{}'", full_path.display()))?;
+                removed += 1;
             }
         }
 
@@ -356,8 +363,6 @@ impl DisableOpts {
                 .collect();
             odb.prefetch(&hidden).await?;
         }
-        SparseFilter::remove(&repo_root)?;
-
         let mut restored = 0usize;
         if let Ok(head_oid) = refdb.resolve("HEAD").await {
             let checkout_mgr = CheckoutManager::new(&odb, &repo_root);
@@ -375,6 +380,8 @@ impl DisableOpts {
                 }
             }
         }
+        // Last: until every file is back, the patterns still hide the missing ones.
+        SparseFilter::remove(&repo_root)?;
 
         if !self.quiet {
             output::success(&format!(
