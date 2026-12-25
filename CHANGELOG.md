@@ -172,6 +172,10 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **A short storage fault no longer ends a clone.** The server could answer that
+  a stored chunk is missing when cloud storage failed for a moment, and the
+  client stopped. It now answers "try again" unless storage confirms that the
+  chunk is not there.
 - **`fsck --repair` names the right problem.** With "401" or "403" in the port
   or in an id, it said the server refused the login when the server could not
   be reached. Only the status of the answer counts now.

@@ -1142,8 +1142,12 @@ pub async fn download_chunk(
                     cause = %format!("{e:#}"),
                     "Chunk not found in storage"
                 );
-                // An unread `.meta` may be there: not final.
-                not_found_or_later(&storage, &meta_key).await
+                // Final only if neither the loose chunk nor `.meta` is there:
+                // a storage error can read as "not found" at open.
+                match not_found_or_later(&storage, &chunk_key).await {
+                    Err(_) => not_found_or_later(&storage, &meta_key).await,
+                    later => later,
+                }
             }
         }
     }
@@ -3100,14 +3104,14 @@ mod download_chunk_streaming_tests {
         }
     }
 
-    /// Every read of the chunk fails with a transient (not not-found) error.
+    /// Every read of the chunk fails with the given error text.
     #[derive(Debug)]
-    struct ResetBackend(Arc<dyn StorageBackend>);
+    struct ResetBackend(Arc<dyn StorageBackend>, &'static str);
 
     #[async_trait::async_trait]
     impl StorageBackend for ResetBackend {
         async fn get(&self, _key: &str) -> anyhow::Result<Vec<u8>> {
-            anyhow::bail!("connection reset by peer")
+            anyhow::bail!("{}", self.1)
         }
         async fn get_streaming(
             &self,
@@ -3117,7 +3121,7 @@ mod download_chunk_streaming_tests {
                 Box<dyn futures::Stream<Item = anyhow::Result<bytes::Bytes>> + Send + 'static>,
             >,
         > {
-            anyhow::bail!("connection reset by peer")
+            anyhow::bail!("{}", self.1)
         }
         async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
             self.0.put(key, data).await
@@ -3149,11 +3153,10 @@ mod download_chunk_streaming_tests {
         let base = get_or_init_storage(&state, &repo_path)
             .await
             .expect("storage");
-        state
-            .storage_backends
-            .write()
-            .await
-            .insert(repo_path, Arc::new(ResetBackend(base)));
+        state.storage_backends.write().await.insert(
+            repo_path,
+            Arc::new(ResetBackend(base, "connection reset by peer")),
+        );
 
         let resp = download_chunk(Path((repo, "a".repeat(64))), State(state), None)
             .await
@@ -3164,6 +3167,39 @@ mod download_chunk_streaming_tests {
             Some(&b"5"[..]),
             "a transient chunk-read 503 must say when to come back"
         );
+    }
+
+    /// "service error" reads as absent at open; the stored chunk must not get a 404.
+    #[tokio::test]
+    async fn an_existing_chunk_is_not_reported_missing_after_a_storage_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = "test-repo".to_string();
+        let repo_path = tmp.path().join(&repo);
+        tokio::fs::create_dir_all(&repo_path).await.unwrap();
+        let state = Arc::new(AppState::new(tmp.path().to_path_buf()));
+        let base = get_or_init_storage(&state, &repo_path)
+            .await
+            .expect("storage");
+        let chunk_id = "a".repeat(64);
+        base.put(&format!("chunks/{chunk_id}"), b"loose chunk")
+            .await
+            .expect("put chunk");
+        state.storage_backends.write().await.insert(
+            repo_path,
+            Arc::new(ResetBackend(
+                base,
+                "get_streaming chunks/<id>: service error",
+            )),
+        );
+
+        let resp = download_chunk(Path((repo.clone(), chunk_id)), State(state.clone()), None)
+            .await
+            .expect("an existing chunk is not a 404");
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(resp.headers().contains_key("retry-after"));
+
+        let never_stored = download_chunk(Path((repo, "b".repeat(64))), State(state), None).await;
+        assert_eq!(never_stored.map(|r| r.status()), Err(StatusCode::NOT_FOUND));
     }
 
     /// A client that stops reading a loose chunk is cut off.
