@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { chromium } from '@playwright/test'
 
 // Global setup for the real-app suite. Returns the teardown (Playwright runs a function
 // returned from globalSetup after the run). Specs read the JSON state file named by
@@ -192,9 +193,31 @@ export default async function globalSetup() {
       const hint = c === 0 ? ' (another takewhale-desktop already running? single-instance hands off and exits)' : ''
       appExit = `desktop app exited (code ${c ?? s})${hint}`
     })
-    await waitFor(`CDP on :${cdpPort} (is another app already using it?)`, 60_000, async () => {
+    const appRuns = () => {
       if (app!.exitCode !== null || app!.signalCode !== null) throw new FatalProbeError(`${appExit}; see desktop.log tail above`)
+    }
+    await waitFor(`CDP on :${cdpPort} (is another app already using it?)`, 60_000, async () => {
+      appRuns()
       return up(`http://127.0.0.1:${cdpPort}/json/version`)
+    })
+    // The port answers while the window is still empty, and a cold Vite loads the page a second
+    // time. Go on once two looks in a row see the same finished page.
+    let seen = 0
+    await waitFor('the app page to finish loading', 60_000, async () => {
+      appRuns()
+      const browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`)
+      try {
+        // waitForFunction, unlike evaluate, gives up on a page that hangs.
+        const page = browser.contexts()[0]!.pages()[0]!
+        const found = await page.waitForFunction(() =>
+          '__TAURI_INTERNALS__' in window && !!document.querySelector('#app')?.childElementCount && performance.timeOrigin, null, { timeout: 5_000 })
+        const loaded = Number(await found.jsonValue())
+        const same = loaded === seen
+        seen = loaded
+        return same
+      } finally {
+        await browser.close()
+      }
     })
     save()
   } catch (e) {
