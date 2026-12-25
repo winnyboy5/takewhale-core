@@ -298,7 +298,7 @@ impl MergeCmd {
 
         // Handle merge result
         if let Some(ff_info) = &result.fast_forward {
-            if ff_info.is_fast_forward && self.squash {
+            if ff_info.is_fast_forward && self.squash && !self.no_commit {
                 // Squash merge on FF-eligible branch: create a single-parent commit
                 // using their tree rather than fast-forwarding, so the branch history
                 // is collapsed into one commit.
@@ -358,7 +358,7 @@ impl MergeCmd {
                 }
                 return Ok(());
             }
-            if ff_info.is_fast_forward && (self.ff_only || !self.no_ff) {
+            if ff_info.is_fast_forward && !self.squash && (self.ff_only || !self.no_ff) {
                 // Fast-forward merge
                 if !self.quiet() {
                     println!(
@@ -546,12 +546,13 @@ impl MergeCmd {
             )
             .await
             .context("Failed to apply merge to working directory")?;
-            index.save(&repo_root)?;
             if self.squash {
                 // A squash result has one parent, so there is no merge to
-                // continue: it is saved with a plain `commit`.
+                // continue: it is saved with a plain `commit`. Removed right
+                // after the apply, so a crash does not leave a mergeable head.
                 let _ = std::fs::remove_file(storage_path.join("MERGE_HEAD"));
             }
+            index.save(&repo_root)?;
             if !self.quiet() {
                 let next = if self.squash {
                     "Run 'commit -m <message>' to save it"
