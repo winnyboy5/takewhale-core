@@ -71,6 +71,10 @@ impl ProtocolClient {
         if response.status().as_u16() == 404 {
             return Ok(EscrowedKey::Absent);
         }
+        // Typed, so the caller can say "sign in again" (G8).
+        if matches!(response.status().as_u16(), 401 | 403) {
+            return Err(crate::http_error::fail("GET", "/encryption-key", response).await);
+        }
         if !response.status().is_success() {
             anyhow::bail!(
                 "the remote refused to release this repository's encryption key (HTTP {}). \
@@ -126,16 +130,22 @@ impl ProtocolClient {
                  server, or at-rest encryption is switched off in its configuration \
                  (`[encryption] enabled`). Nothing was uploaded."
             ),
-            // The server says which check failed; an older one sends nothing.
-            409 => anyhow::bail!(
-                "the remote already holds a DIFFERENT encryption key for this repository, or \
-                 data sealed with one. Its objects are sealed under that key, so the original \
-                 key is needed. Nothing was uploaded. {}\n\
-                 \n\
-                 This usually means the local repository was re-keyed, or two repositories \
-                 of the same name are pushing to one remote.",
-                response.text().await.unwrap_or_default()
-            ),
+            401 | 403 => Err(crate::http_error::fail("PUT", "/encryption-key", response).await),
+            // The server says which check failed; an older one sends nothing,
+            // and then only another key can be the reason.
+            409 => {
+                let reason = response.text().await.unwrap_or_default();
+                let hint = if reason.is_empty() || reason.contains("another key") {
+                    "\n\nThis usually means the local repository was re-keyed, or two \
+                     repositories of the same name are pushing to one remote."
+                } else {
+                    ""
+                };
+                anyhow::bail!(
+                    "the remote did not take this repository's encryption key. Nothing was \
+                     uploaded. {reason}{hint}"
+                )
+            }
             s => anyhow::bail!("failed to escrow this repository's encryption key (HTTP {s})"),
         }
     }
