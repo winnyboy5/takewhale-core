@@ -417,7 +417,14 @@ impl DiffCmd {
         // Scan working directory, honoring .takewhaleignore the same way
         // `status` does (BUG-DES-5: diff previously listed ignored files as
         // "added" while status correctly hid them).
-        let matcher = IgnoreMatcher::new(repo_root).ok();
+        let index = Index::load(repo_root)?;
+        let tracked = head_files
+            .keys()
+            .cloned()
+            .chain(index.entries().map(|e| e.path.clone()));
+        let matcher = IgnoreMatcher::new(repo_root)
+            .ok()
+            .map(|m| m.keeping(tracked));
         let working_files = self.scan_working_directory(repo_root, &matcher)?;
 
         // Detect changes

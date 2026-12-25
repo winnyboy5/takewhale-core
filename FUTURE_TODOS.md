@@ -268,11 +268,11 @@ Known, judged minor, none loses saved data unless noted.
 - `rebase --abort` can name a file it wrote itself; `reset --hard --yes` over a locked file fails after the branch moved.
 - `fetch` replaces a local tag when the server has one with the same name. Product decision: which one wins?
 - `stash push --json` has no field for files it left out.
+- After a crash while files are written, a temporary file (`<name>.<numbers>.mgtmp`) can stay in the project folder. It is never saved into a version, but `add --force` takes it, and nothing removes it. An error message can show that name instead of the file's own.
 
 **Transfer and server**
 - `push --repair` with more than 2 GB in one piece; an interrupted small-file download starts that part again.
 - One storage request per uploaded chunk to look for broken notes: measure on a pack of small chunks in cloud storage.
-- A stale `.mgtmp` with a unique name can stay after a crash.
 
 **App**
 - Sign-in says "signed in" when saving was switched off on purpose (`TAKEWHALE_NO_KEYRING`).

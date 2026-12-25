@@ -1495,7 +1495,7 @@ impl AddCmd {
         // A missing .takewhaleignore produces a no-op matcher (no error).
         let matcher = if !self.force {
             match IgnoreMatcher::new(repo_root) {
-                Ok(m) => Some(m),
+                Ok(m) => Some(m.keeping(tracked_paths.iter().cloned())),
                 Err(e) => {
                     if !self.quiet {
                         output::warning(&format!("Could not load .takewhaleignore: {}", e));

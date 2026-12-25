@@ -222,6 +222,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   could count as done without having written anything.
 - **A branch file that cannot be read stops the command.** It counted as a
   missing branch and could be written over.
+- **A temporary file left by a crash is no longer saved into a version.** If
+  Takewhale was stopped while it wrote files, `add .` took the half-written
+  temporary files as if they were yours.
 - **Getting a file no longer writes over your file `<name>.mgtmp`.**
 - **Pushing several large files needs less memory.** At most 8 packs are held at
   once for the whole push, not for each file.

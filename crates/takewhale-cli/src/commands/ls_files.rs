@@ -101,23 +101,6 @@ impl LsFilesCmd {
         let odb = ObjectDatabase::with_smart_compression(storage, 1000);
         let index = Index::load(&repo_root)?;
 
-        // Same walk and ignore rules as `status`.
-        let mut ignored_files: HashSet<PathBuf> = HashSet::new();
-        let matcher = IgnoreMatcher::new(&repo_root).ok();
-        let walker = StatusCmd {
-            tracked: false,
-            untracked: false,
-            ignored: false,
-            short: false,
-            porcelain: false,
-            branch: false,
-            quiet: true,
-            verbose: false,
-            json: false,
-        };
-        let working_files =
-            walker.scan_working_directory(&repo_root, &matcher, &mut ignored_files)?;
-
         let mut head_files: HashMap<PathBuf, Oid> = HashMap::new();
         if let Ok(head_oid) = refdb.resolve("HEAD").await
             && let Ok(data) = odb.read(&head_oid).await
@@ -131,6 +114,29 @@ impl LsFilesCmd {
                 head_files.insert(PathBuf::from(&e.name), e.oid);
             }
         }
+
+        // Same walk and ignore rules as `status`.
+        let mut ignored_files: HashSet<PathBuf> = HashSet::new();
+        let tracked = head_files
+            .keys()
+            .cloned()
+            .chain(index.entries().map(|e| e.path.clone()));
+        let matcher = IgnoreMatcher::new(&repo_root)
+            .ok()
+            .map(|m| m.keeping(tracked));
+        let walker = StatusCmd {
+            tracked: false,
+            untracked: false,
+            ignored: false,
+            short: false,
+            porcelain: false,
+            branch: false,
+            quiet: true,
+            verbose: false,
+            json: false,
+        };
+        let working_files =
+            walker.scan_working_directory(&repo_root, &matcher, &mut ignored_files)?;
 
         // An index entry identical to HEAD is not a staged change.
         let staged: HashSet<PathBuf> = index

@@ -15,7 +15,8 @@
 
 use anyhow::Result;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 /// Wraps a compiled set of `.takewhaleignore` patterns.
 ///
@@ -23,6 +24,8 @@ use std::path::Path;
 /// the matcher is effectively a no-op (every `is_ignored` call returns `false`).
 pub struct IgnoreMatcher {
     matcher: Gitignore,
+    /// Saved or listed paths: never treated as leftover temporary files.
+    tracked: HashSet<PathBuf>,
 }
 
 impl IgnoreMatcher {
@@ -43,7 +46,22 @@ impl IgnoreMatcher {
         }
 
         let matcher = builder.build()?;
-        Ok(Self { matcher })
+        Ok(Self {
+            matcher,
+            tracked: HashSet::new(),
+        })
+    }
+
+    /// Tracked paths keep their normal treatment, whatever their name.
+    pub fn keeping(mut self, tracked: impl IntoIterator<Item = PathBuf>) -> Self {
+        // Only a path the leftover rule could hit needs to be remembered.
+        self.tracked = tracked.into_iter().filter(|p| has_tmp_name(p)).collect();
+        self
+    }
+
+    /// An untracked file a killed write left behind: never part of a version.
+    fn is_leftover(&self, path: &Path) -> bool {
+        has_tmp_name(path) && !self.tracked.contains(path)
     }
 
     /// Returns `true` if `path` (relative to repo root) matches a `.takewhaleignore`
@@ -52,13 +70,18 @@ impl IgnoreMatcher {
     /// `is_dir` should be `true` when the path refers to a directory — this allows
     /// directory-level patterns like `build/` to prune entire subtrees.
     pub fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
-        self.matcher
-            .matched_path_or_any_parents(path, is_dir)
-            .is_ignore()
+        (!is_dir && self.is_leftover(path))
+            || self
+                .matcher
+                .matched_path_or_any_parents(path, is_dir)
+                .is_ignore()
     }
 
     /// The rule that ignores the file at `path`, as written; `None` if none does.
     pub fn rule_for(&self, path: &Path) -> Option<String> {
+        if self.is_leftover(path) {
+            return Some("built in: temporary file left by an interrupted write".to_string());
+        }
         let found = self.matcher.matched_path_or_any_parents(path, false);
         found
             .is_ignore()
@@ -73,4 +96,11 @@ impl IgnoreMatcher {
     pub fn has_ignore_file(repo_root: &Path) -> bool {
         repo_root.join(".takewhaleignore").exists()
     }
+}
+
+/// Whether the file name is one a killed write leaves behind.
+pub fn has_tmp_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(takewhale_versioning::atomic_write::is_tmp_name)
 }

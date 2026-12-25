@@ -284,3 +284,67 @@ fn a_repeated_set_removes_unchanged_leftovers_only() {
         "my edit"
     );
 }
+
+// ---- leftover temporary files of an interrupted write ----
+
+const LEFTOVER: &str = "sub/f9.bin.22688.ThreadId(2).8.mgtmp";
+
+#[test]
+fn a_leftover_temp_file_is_never_included() {
+    let t = repo(&["first.txt"]);
+    let d = t.path();
+    write(d, LEFTOVER, "partial");
+    assert_eq!(status(d).trim(), "");
+    write(d, "sub/x.mgtmp", "mine");
+    write(d, "sub/x.1.mgtmp", "mine too");
+    ok(d, &["add", "--all"]);
+    ok(d, &["commit", "-m", "second"]);
+    let files = ok(d, &["ls-files"]);
+    assert!(files.contains("x.mgtmp"), "{files}");
+    assert!(files.contains("x.1.mgtmp"), "{files}");
+    assert!(!files.contains("ThreadId"), "{files}");
+    assert!(d.join(LEFTOVER).exists());
+}
+
+#[test]
+fn a_saved_file_of_that_name_stays_a_normal_file() {
+    let t = repo(&["first.txt"]);
+    let d = t.path();
+    write(d, LEFTOVER, "old");
+    ok(d, &["add", "--force", LEFTOVER]);
+    ok(d, &["commit", "-m", "second"]);
+    assert_eq!(status(d).trim(), "");
+    write(d, LEFTOVER, "changed");
+    assert!(status(d).starts_with(['M', ' ']), "{}", status(d));
+    assert!(!status(d).contains('D'), "{}", status(d));
+    ok(d, &["add", "--all"]);
+    assert_eq!(included(d), 1, "{}", status(d));
+}
+
+#[test]
+fn switch_does_not_write_over_an_untracked_file_of_that_name() {
+    let t = repo(&["first.txt"]);
+    let d = t.path();
+    ok(d, &["branch", "create", "feature"]);
+    ok(d, &["branch", "switch", "feature"]);
+    write(d, LEFTOVER, "saved on feature");
+    ok(d, &["add", "--force", LEFTOVER]);
+    ok(d, &["commit", "-m", "second"]);
+    ok(d, &["branch", "switch", "main"]);
+    write(d, LEFTOVER, "other bytes");
+    assert!(!run(d, &["branch", "switch", "feature"]).status.success());
+    assert_eq!(
+        std::fs::read_to_string(d.join(LEFTOVER)).unwrap(),
+        "other bytes"
+    );
+}
+
+#[test]
+fn diff_lists_an_included_file_of_that_name() {
+    let t = repo(&["first.txt"]);
+    let d = t.path();
+    write(d, LEFTOVER, "partial");
+    ok(d, &["add", "--force", LEFTOVER]);
+    let out = ok(d, &["diff"]);
+    assert!(out.contains("ThreadId"), "{out}");
+}

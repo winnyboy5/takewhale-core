@@ -54,6 +54,26 @@ pub fn tmp_path_for(path: &Path) -> io::Result<PathBuf> {
     Ok(path.with_file_name(tmp))
 }
 
+/// Whether `name` has exactly the form [`tmp_path_for`] builds:
+/// `<file>.<digits>.ThreadId(<digits>).<digits>.mgtmp`. A killed write leaves
+/// such a file behind.
+pub fn is_tmp_name(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some(rest) = name.strip_suffix(".mgtmp") else {
+        return false;
+    };
+    let mut parts = rest.rsplitn(4, '.');
+    let (Some(n), Some(thread), Some(pid), Some(file)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let thread = thread
+        .strip_prefix("ThreadId(")
+        .and_then(|t| t.strip_suffix(')'));
+    digits(n) && thread.is_some_and(digits) && digits(pid) && !file.is_empty()
+}
+
 /// Replace `path` with `data` atomically.
 ///
 /// Writes to a unique temp file, fsyncs it so the bytes are durable before
@@ -138,6 +158,21 @@ impl std::error::Error for RenameFailed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_temp_name_check_matches_what_is_built_and_nothing_of_the_user() {
+        for target in ["d3/f9.bin", "a.b.psd", "noext"] {
+            let tmp = tmp_path_for(Path::new(target)).unwrap();
+            assert!(
+                is_tmp_name(tmp.file_name().unwrap().to_str().unwrap()),
+                "{}",
+                tmp.display()
+            );
+        }
+        for user in ["x.mgtmp", "x.1.mgtmp", "x.1.2.3.mgtmp"] {
+            assert!(!is_tmp_name(user), "{user}");
+        }
+    }
 
     /// R-12: a rename that fails twice keeps the OS error reachable as the
     /// source, so callers can classify it. A non-empty folder at the target

@@ -650,7 +650,8 @@ pub async fn changed_by(
     changed_between(repo_root, odb, parent.as_ref(), commit).await
 }
 
-/// Working-tree files that are neither tracked nor ignored.
+/// Working-tree files that are neither tracked nor ignored, plus leftover
+/// temporary files, which are ignored but must not be written over.
 fn untracked_paths(repo_root: &Path, tracked: &HashSet<PathBuf>) -> Result<HashSet<PathBuf>> {
     let index = Index::load(repo_root)?;
     let index_files: HashSet<PathBuf> = index.entries().map(|e| e.path.clone()).collect();
@@ -671,9 +672,17 @@ fn untracked_paths(repo_root: &Path, tracked: &HashSet<PathBuf>) -> Result<HashS
     };
     let working = status_cmd.scan_working_directory(repo_root, &matcher, &mut ignored)?;
 
+    // A leftover temporary file is ignored, but it is still a file on disk:
+    // writing a saved file of that name over it must be refused.
+    let leftovers = ignored
+        .iter()
+        .filter(|p| crate::ignore_rules::has_tmp_name(p));
     Ok(working
-        .into_iter()
-        .filter(|p| !tracked.contains(p) && !index_files.contains(p) && !ignored.contains(p))
+        .iter()
+        .filter(|p| !ignored.contains(*p))
+        .chain(leftovers)
+        .filter(|p| !tracked.contains(*p) && !index_files.contains(*p))
+        .cloned()
         .collect())
 }
 

@@ -448,12 +448,6 @@ impl StatusCmd {
         // Load index for file comparison (ISS-005 fix)
         let index = Index::load(&repo_root)?;
 
-        // Scan working directory, collecting ignored files separately
-        let mut ignored_files: HashSet<PathBuf> = HashSet::new();
-        let matcher = IgnoreMatcher::new(&repo_root).ok();
-        let working_files =
-            self.scan_working_directory(&repo_root, &matcher, &mut ignored_files)?;
-
         // Get HEAD commit tree for comparison (index is cleared after commit)
         let mut head_files: HashMap<PathBuf, Oid> = HashMap::new();
         if let Ok(head_oid) = refdb.resolve("HEAD").await
@@ -469,6 +463,18 @@ impl StatusCmd {
                 head_files.insert(PathBuf::from(&entry.name), entry.oid);
             }
         }
+
+        // Scan working directory, collecting ignored files separately
+        let mut ignored_files: HashSet<PathBuf> = HashSet::new();
+        let tracked = head_files
+            .keys()
+            .cloned()
+            .chain(index.entries().map(|e| e.path.clone()));
+        let matcher = IgnoreMatcher::new(&repo_root)
+            .ok()
+            .map(|m| m.keeping(tracked));
+        let working_files =
+            self.scan_working_directory(&repo_root, &matcher, &mut ignored_files)?;
 
         // An index entry identical to HEAD is not a staged change. `reset --soft`
         // and `merge --continue` leave the whole tree in the index, so without
