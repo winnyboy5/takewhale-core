@@ -107,8 +107,11 @@ jobs:
         run: |
           if [ "${{ matrix.cross }}" = "true" ]; then
             cross build --workspace --exclude takewhale-desktop --target ${{ matrix.target }} --verbose
-          else
+          elif [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
             cargo build --workspace --exclude takewhale-desktop --target ${{ matrix.target }} --verbose
+          else
+            # Default features only have to compile here: the desktop job links them.
+            cargo check --workspace --exclude takewhale-desktop --verbose
           fi
         shell: bash
 
@@ -127,7 +130,9 @@ jobs:
       # degrading its input from another job's optimisation is how a coverage
       # number silently becomes wrong.
       - name: Run tests
-        if: ${{ !matrix.cross }}
+        # The Intel Mac job runs on an ARM machine: its tests would be the same
+        # ARM tests as in the aarch64 job.
+        if: ${{ !matrix.cross && matrix.target != 'x86_64-apple-darwin' }}
         # takewhale-desktop (Tauri) needs WebKitGTK on Linux and a staged CLI
         # sidecar everywhere; the `desktop` job below owns it.
         run: cargo test --workspace --exclude takewhale-desktop --verbose --all-features
