@@ -102,7 +102,7 @@ async function remove() {
   <AlertDialog
     v-model:open="removeOpen"
     :title="`Remove ${user}'s access to ${repoName}?`"
-    description="They can no longer open this repository. Their copies on their own computers stay, and you can give access back any time."
+    description="They can no longer open this repository. Their copies on their own computers stay, and you can give access back any time. If no one is left, only admins can open it."
     confirm-label="Remove access"
     destructive
     @confirm="remove"

@@ -110,6 +110,8 @@ test.describe('Advanced: rebase', () => {
     await page.getByRole('button', { name: 'Start rebase…' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Start rebase' }).click()
     await page.getByRole('button', { name: 'Skip this version' }).click()
+    expect(await ipcCalls(page, 'sequencer_control')).toHaveLength(0)
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Skip this version' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'sequencer_control')).map((c) => c.args.action)).toEqual(['skip'])
   })
 

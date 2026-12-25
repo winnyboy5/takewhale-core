@@ -69,6 +69,7 @@ const appendMessage = ref(false)
 
 const confirmOpen = ref(false)
 const abortOpen = ref(false)
+const skipOpen = ref(false)
 const bar = computed(() => (seq.running ? primaryBar(seq.running) : undefined))
 const noun = isRebase ? 'rebase' : 'copy'
 const targetLabel = computed(() => options.value.find((o) => o.value === target.value)?.label ?? target.value)
@@ -111,7 +112,7 @@ const targetLabel = computed(() => options.value.find((o) => o.value === target.
       </ul>
       <div class="row-actions">
         <Button variant="primary" :disabled="!seq.canContinue || seq.busy" @click="seq.control('continue')">Continue {{ noun }}</Button>
-        <Button :disabled="seq.busy" @click="seq.control('skip')">Skip this version</Button>
+        <Button :disabled="seq.busy" @click="skipOpen = true">Skip this version</Button>
         <Button variant="danger" :disabled="seq.busy" @click="abortOpen = true">Cancel {{ noun }}</Button>
       </div>
     </template>
@@ -148,6 +149,14 @@ const targetLabel = computed(() => options.value.find((o) => o.value === target.
       :description="isRebase ? 'This branch gets new versions in place of its old ones. If it clashes you decide file by file, and you can cancel.' : onto ? `${targetLabel} is copied onto ${onto} as a new version. Your files and this branch are not touched. If it would clash, nothing is changed.` : `${targetLabel} is copied onto this branch as a new version. If it clashes you decide file by file.`"
       :confirm-label="isRebase ? 'Start rebase' : 'Copy version'"
       @confirm="seq.start(target, { branch: rebaseBranch === CURRENT ? undefined : rebaseBranch, keepEmpty: keepEmpty === true, noCommit: !onto && noCommit === true, appendMessage: appendMessage === true, onto })"
+    />
+    <AlertDialog
+      v-model:open="skipOpen"
+      title="Skip this version?"
+      description="Its changes are left out, and what you decided for its files is dropped."
+      confirm-label="Skip this version"
+      destructive
+      @confirm="seq.control('skip')"
     />
     <AlertDialog
       v-model:open="abortOpen"
