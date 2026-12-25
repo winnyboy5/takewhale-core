@@ -779,13 +779,11 @@ mod tests {
     }
 
     #[test]
-    fn test_probe_server_running_false_after_listener_dropped() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+    fn test_probe_server_running_false_when_nothing_listens() {
+        // Port 1 has no listener; a freed port may go to another test's server.
         let config = ServerConfig {
             host: "127.0.0.1".to_string(),
-            port,
+            port: 1,
             ..Default::default()
         };
         assert!(!probe_server_running(&config));

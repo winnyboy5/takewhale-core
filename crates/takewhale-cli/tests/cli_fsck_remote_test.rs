@@ -170,7 +170,11 @@ async fn fsck_repair_says_so_when_the_server_cannot_be_reached() {
         only_object,
     );
     server.abort();
-    let _ = server.await;
+    // Not the stopped server's own address: another test's server may get that port.
+    run(
+        repo,
+        &["remote", "set-url", "origin", "http://127.0.0.1:1/r"],
+    );
 
     let (ok, text) = fsck(repo, &["--repair"]);
     assert!(!ok, "nothing could restore it: {text}");

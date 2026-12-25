@@ -170,7 +170,11 @@ async fn fresh_clone_of_two_branches_is_clean_then_switch_downloads_the_branch()
 async fn switch_with_server_down_refuses_plainly_and_changes_nothing() {
     let (server, _parent, clone, _source, _repos) = two_branch_clone(false).await;
     server.abort();
-    let _ = server.await;
+    // Not the stopped server's own address: another test's server may get that port.
+    run(
+        &clone,
+        &["remote", "set-url", "origin", "http://127.0.0.1:1/r"],
+    );
 
     let head_before = fs::read_to_string(clone.join(".takewhale/HEAD")).unwrap();
     let (ok, text) = run_text(&clone, &["branch", "switch", "look-dev"]);

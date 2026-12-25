@@ -82,10 +82,8 @@ async fn ping_ok_reports_status_and_version() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ping_refused_port_is_not_reachable() {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
-    drop(l);
-    let env = ping(&url).await;
+    // A fixed port nothing listens on: a freed one may go to another test.
+    let env = ping("http://127.0.0.1:1").await;
     assert_eq!(env["ok"], true, "a report, not a failure: {env}");
     assert_eq!(env["data"]["reachable"], false, "{env}");
     assert_eq!(env["data"]["reason"], "refused", "{env}");
