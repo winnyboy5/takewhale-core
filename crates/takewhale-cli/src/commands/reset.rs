@@ -102,7 +102,8 @@ impl ResetCmd {
         let storage_path = repo_root.join(".takewhale");
 
         if !self.paths.is_empty() {
-            return self.reset_paths(&repo_root).await;
+            let paths = self.all_paths(&repo_root, &storage_path).await?;
+            return self.reset_paths(&repo_root, &paths).await;
         }
 
         let mode = if self.soft {
@@ -148,7 +149,7 @@ impl ResetCmd {
                         quiet: self.quiet,
                         yes: self.yes,
                     };
-                    return path_reset.reset_paths(&repo_root).await;
+                    return path_reset.reset_paths(&repo_root, &path_reset.paths).await;
                 }
                 // Not a file either — fall through to give the original error
             }
@@ -464,11 +465,53 @@ impl ResetCmd {
         Ok(())
     }
 
-    async fn reset_paths(&self, repo_root: &Path) -> Result<()> {
+    /// With several words clap takes the first one as COMMIT. It is a file if
+    /// it is not a version; a version other than HEAD, or a word that is
+    /// neither, stops here before anything changes.
+    async fn all_paths(&self, repo_root: &Path, storage_path: &Path) -> Result<Vec<String>> {
+        let mut paths = self.paths.clone();
+        let Some(first) = self.commit.as_deref().filter(|c| *c != "HEAD") else {
+            return Ok(paths);
+        };
+        let storage = create_storage_backend(repo_root).await?;
+        let odb = ObjectDatabase::with_smart_compression(storage, 10000);
+        let refdb = RefDatabase::new(storage_path);
+        if resolve_revision(first, &refdb, &odb).await.is_ok() {
+            anyhow::bail!(
+                "reset cannot take files from another version ('{first}'). Nothing was changed. \
+                 To take files off the list use `takewhale reset HEAD -- <file>`; to get an older \
+                 file back use `takewhale restore --source {first} -- <file>`."
+            );
+        }
+        let scope = PathBuf::from(first.replace('\\', "/"));
+        let index = Index::load(repo_root)?;
+        let listed = index
+            .entries()
+            .map(|e| &e.path)
+            .chain(index.deleted_paths())
+            .any(|p| p.starts_with(&scope));
+        let mut is_file = first == "." || listed || repo_root.join(first).exists();
+        if !is_file && let Ok(head) = refdb.resolve("HEAD").await {
+            // A tracked file deleted on disk is still a file.
+            is_file = CheckoutManager::new(&odb, repo_root)
+                .tracked_files_at(&head)
+                .await?
+                .keys()
+                .any(|p| p.starts_with(&scope));
+        }
+        anyhow::ensure!(
+            is_file,
+            "'{first}' is neither a version nor a file. Nothing was changed."
+        );
+        paths.insert(0, first.to_string());
+        Ok(paths)
+    }
+
+    async fn reset_paths(&self, repo_root: &Path, paths: &[String]) -> Result<()> {
         let mut index = Index::load(repo_root)?;
         let mut unstaged_count = 0;
 
-        for path in &self.paths {
+        for path in paths {
             let all = path == ".";
             let scope = PathBuf::from(if all {
                 String::new()
