@@ -75,7 +75,13 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 
 /// Names what changed instead of dumping file contents.
 fn assert_unchanged(root: &Path, before: &BTreeMap<PathBuf, Option<Vec<u8>>>) {
-    let after = snapshot(root);
+    assert_same(before, &snapshot(root));
+}
+
+fn assert_same(
+    before: &BTreeMap<PathBuf, Option<Vec<u8>>>,
+    after: &BTreeMap<PathBuf, Option<Vec<u8>>>,
+) {
     let changed: Vec<_> = before
         .keys()
         .chain(after.keys())
@@ -133,7 +139,13 @@ async fn push_delete_dry_run_keeps_the_remote_branch() {
 
     assert!(out.contains("Would delete"), "{out}");
     assert_unchanged(repo.path(), &local);
-    assert_unchanged(server.path(), &remote);
+    // The server writes its bitmap cache in the background, also after it has
+    // answered, so the cache may appear between the two looks.
+    let (mut before, mut after) = (remote, snapshot(server.path()));
+    for files in [&mut before, &mut after] {
+        files.retain(|path, _| !path.components().any(|c| c.as_os_str() == "bitmaps"));
+    }
+    assert_same(&before, &after);
 }
 
 /// Removes the keychain entry of the test server's origin, also on a panic.
