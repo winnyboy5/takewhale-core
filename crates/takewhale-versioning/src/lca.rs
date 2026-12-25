@@ -235,35 +235,32 @@ impl LcaFinder {
     ///
     /// A commit is a lowest common ancestor if no other common ancestor
     /// is a descendant of it.
+    ///
+    /// #237: one pass. `common` is closed under parents (a parent of a common
+    /// ancestor is itself a common ancestor), so a common ancestor that is a
+    /// proper ancestor of another one is always the *direct* parent of some
+    /// common ancestor: the child on the path between them is common too. So
+    /// the answer is every common ancestor that is no common ancestor's
+    /// parent. Each commit is read once, where the old pairwise check walked
+    /// history once per pair. A commit that cannot be read counts as having
+    /// no parents, as `is_ancestor` treats it.
     async fn filter_to_lca(&self, common: &[Oid]) -> anyhow::Result<Vec<Oid>> {
         if common.len() <= 1 {
             return Ok(common.to_vec());
         }
 
-        // For each common ancestor, check if it's an ancestor of any other
-        let mut lca = Vec::new();
-
-        for candidate in common {
-            let mut is_lca = true;
-
-            for other in common {
-                if candidate == other {
-                    continue;
-                }
-
-                // If candidate is ancestor of other, it's not LCA
-                if self.is_ancestor(candidate, other).await? {
-                    is_lca = false;
-                    break;
-                }
-            }
-
-            if is_lca {
-                lca.push(*candidate);
+        let mut parents_of_common = HashSet::with_capacity(common.len());
+        for oid in common {
+            if let Ok(commit) = Commit::read(&self.odb, oid).await {
+                parents_of_common.extend(commit.parents.iter().copied());
             }
         }
 
-        Ok(lca)
+        Ok(common
+            .iter()
+            .filter(|oid| !parents_of_common.contains(*oid))
+            .copied()
+            .collect())
     }
 
     /// Find detailed merge base result with metadata
