@@ -1,0 +1,42 @@
+name: CI restart
+
+# GitHub cancels a job that gets no machine for 15 minutes; that happens often
+# with Mac. This restarts such jobs, at most three times. It does nothing if any
+# job really failed, if the run itself was cancelled, or if the branch has a
+# newer run: a restart would cancel that one.
+# GitHub reads this file from the default branch only.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  restart:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restart jobs that never got a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: repos/${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          bad=$(gh api --paginate "$REPO/actions/runs/$RUN/jobs?per_page=100" --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | if .conclusion == "cancelled" and (.runner_id // 0) == 0 then "no machine: \(.name)" else "failed: \(.name)" end')
+          echo "$bad"
+          if [ -z "$bad" ] || grep -q '^failed: ' <<< "$bad"; then
+            echo "Nothing to restart."
+            exit 0
+          fi
+          newest=$(gh api -X GET "$REPO/actions/workflows/ci.yml/runs" -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 --jq '.workflow_runs[0].id')
+          if [ "$newest" != "$RUN" ]; then
+            echo "The branch has a newer run: $newest"
+            exit 0
+          fi
+          gh api -X POST "$REPO/actions/runs/$RUN/rerun-failed-jobs"
