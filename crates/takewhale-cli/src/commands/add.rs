@@ -85,131 +85,76 @@ fn marked_refusal(marked: &[String]) -> anyhow::Error {
 ///
 /// This function performs the same staging logic as the add command, allowing
 /// other commands to stage files without reimplementing the chunking/hashing/delta logic.
+/// `commit --include`: the given files and folders are staged by `add` itself,
+/// deletions included. A path that matches nothing is refused before anything
+/// is staged.
 pub async fn stage_files_for_commit(
     paths: &[String],
     repo_root: &std::path::Path,
     quiet: bool,
 ) -> Result<u64> {
-    if paths.is_empty() {
-        return Ok(0);
-    }
-
     let repo_root =
         dunce::canonicalize(repo_root).unwrap_or_else(|_| std::path::PathBuf::from(repo_root));
-
-    // Initialize storage backend
     let storage_path = repo_root.join(".takewhale");
     let storage = create_storage_backend(&repo_root).await?;
-    let odb =
-        ObjectDatabase::with_optimizations(storage, 1000, Some(ChunkStrategy::MediaAware), true, 0);
-
-    // Load index
-    let mut index = Index::load(&repo_root)?;
-
-    // Load the base tree for unchanged detection
-    let head_files = Arc::new(base_files(&repo_root, &storage_path, &odb).await?);
-
-    let index_files: Arc<IndexStat> = {
-        let mut map = std::collections::HashMap::new();
-        for entry in index.entries() {
-            map.insert(entry.path.clone(), (entry.size, entry.mtime, entry.oid));
-        }
-        Arc::new(map)
-    };
-
-    // A staged deletion is never "unchanged": a present file there is re-staged.
-    let unresolved: HashSet<PathBuf> = index
-        .unresolved_paths()
-        .into_iter()
+    let odb = ObjectDatabase::with_smart_compression(storage, 1000);
+    let index = Index::load(&repo_root)?;
+    let tracked: HashSet<PathBuf> = base_files(&repo_root, &storage_path, &odb)
+        .await?
+        .keys()
+        .cloned()
+        .chain(index.entries().map(|e| e.path.clone()))
         .chain(index.deleted_paths().cloned())
         .collect();
-    let stat = std::sync::Mutex::new(takewhale_versioning::StatCache::load(&repo_root));
-
-    // #220: a byte bar (NDJSON with --machine) when the inputs are large, as
-    // `add` has. The tracker must outlive the loop: dropping it stops the
-    // machine sampler.
-    let total_bytes: u64 = paths
-        .iter()
-        .filter_map(|p| std::fs::metadata(p).ok())
-        .filter(|m| m.is_file())
-        .map(|m| m.len())
-        .sum();
-    let tracker = ProgressTracker::new(quiet);
-    let bar = (total_bytes >= INCLUDE_PROGRESS_MIN_BYTES)
-        .then(|| Arc::new(tracker.add_bar("Including files", total_bytes)));
-    let on_bytes: Option<Arc<dyn Fn(u64) + Send + Sync>> = bar.clone().map(|b| {
-        let f: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |n| b.inc(n));
-        f
-    });
-
-    // Checked before anything is staged.
+    // Checked here, before anything is staged.
     let clashes: HashSet<PathBuf> = index.unresolved_paths().into_iter().collect();
     let mut marked = Vec::new();
-    for path in paths.iter().map(Path::new).filter(|p| p.is_file()) {
-        let abs = dunce::canonicalize(path)?;
-        marked.extend(still_marked(&repo_root, &abs, &clashes)?);
+
+    let mut add = <AddCmd as Parser>::parse_from(["add"]);
+    add.quiet = true;
+    add.keep_tracked = true;
+    let ignore = crate::ignore_rules::IgnoreMatcher::new(&repo_root).ok();
+    for path in paths {
+        add.paths = vec![path.clone()];
+        let (files, refused) = add.expand_paths(&repo_root, &tracked)?;
+        if let Some(why) = refused.first() {
+            anyhow::bail!("{why}; nothing was included");
+        }
+        if files.is_empty()
+            && Path::new(path).is_file()
+            && let Some(rule) = AddCmd::ignore_relative_path(Path::new(path), &repo_root)
+                .and_then(|rel| ignore.as_ref()?.rule_for(&rel))
+        {
+            anyhow::bail!(
+                "'{path}' is ignored by the .takewhaleignore rule '{rule}'; nothing was included"
+            );
+        }
+        if files.is_empty() {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let scope = crate::repo::repo_scope(&repo_root, &cwd.join(path))
+                .unwrap_or_else(|| path.replace('\\', "/"));
+            let under = format!("{}/", scope.trim_end_matches('/'));
+            let is_tracked = tracked.iter().any(|t| {
+                let t = t.to_string_lossy().replace('\\', "/");
+                scope.is_empty() || t == scope || t.starts_with(&under)
+            });
+            anyhow::ensure!(is_tracked, "'{path}' matches no file; nothing was included");
+        }
+        if Path::new(path).is_file() {
+            let abs = dunce::canonicalize(path)?;
+            marked.extend(still_marked(&repo_root, &abs, &clashes)?);
+        }
     }
     if !marked.is_empty() {
         return Err(marked_refusal(&marked));
     }
 
-    // Stage each path sequentially
-    let mut added_count = 0u64;
-    for path_str in paths {
-        // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- local CLI arg
-        let path = std::path::Path::new(path_str);
-        if path.is_file() {
-            // Never skip an existing file just because it cannot be
-            // canonicalized (BUG-009): fall back to the plain absolute path.
-            let abs_path = match dunce::canonicalize(path).or_else(|_| std::path::absolute(path)) {
-                Ok(p) => p,
-                Err(e) => {
-                    crate::phash_index::flush(&repo_root).await;
-                    return Err(e.into());
-                }
-            };
-            match AddCmd::process_single_file(
-                &abs_path,
-                &repo_root,
-                &odb,
-                &head_files,
-                &index_files,
-                &unresolved,
-                &stat,
-                true,
-                on_bytes.clone(),
-            )
-            .await
-            {
-                Ok((Some(file_result), _)) => {
-                    let entry = IndexEntry::new(
-                        file_result.relative_path,
-                        file_result.oid,
-                        file_result.mode,
-                        file_result.file_size,
-                        file_result.mtime,
-                    );
-                    index.add_entry(entry);
-                    added_count += 1;
-                }
-                Ok((None, _)) => {} // unchanged, skip
-                Err(e) => {
-                    crate::phash_index::flush(&repo_root).await;
-                    return Err(e);
-                }
-            }
-        }
-    }
-    crate::phash_index::flush(&repo_root).await;
-    if let Some(b) = &bar {
-        b.finish_and_clear();
-    }
-
-    // Save index
-    index.save(&repo_root).context("Failed to save index")?;
-    let _ = stat.lock().unwrap().save();
-
-    Ok(added_count)
+    add.paths = paths.to_vec();
+    add.quiet = quiet;
+    // #220: a byte bar only when the inputs are large.
+    add.bar_min_bytes = INCLUDE_PROGRESS_MIN_BYTES;
+    let report = add.stage().await?;
+    Ok(report.added + report.modified + report.deleted)
 }
 
 /// Files of the tree the next commit builds on, for "unchanged" detection and
@@ -322,6 +267,15 @@ pub struct AddCmd {
     /// Stage a conflicted file even though it still holds conflict markers
     #[arg(long)]
     pub keep_markers: bool,
+
+    /// Set by `commit --include`: below this many bytes, draw no progress bar.
+    #[arg(skip)]
+    bar_min_bytes: u64,
+
+    /// Set by `commit --include`: a tracked file named directly is staged even
+    /// when `.takewhaleignore` matches it.
+    #[arg(skip)]
+    keep_tracked: bool,
 
     /// Ignore removal of files in the index
     #[arg(long)]
@@ -693,33 +647,35 @@ impl AddCmd {
         // front can take a while on large trees with no feedback yet, so
         // show a spinner for this scan phase (separate from the byte/file
         // progress bar created below).
-        let (total_files, total_bytes) = if !self.quiet && !files_to_add.is_empty() {
-            let scan_tracker = ProgressTracker::new(self.quiet);
-            let scan_spinner =
-                scan_tracker.spinner(&format!("scanning {} files…", files_to_add.len()));
-            let mut bytes = 0u64;
-            for f in &files_to_add {
-                if let Ok(meta) = std::fs::metadata(f) {
-                    bytes += meta.len();
+        let (total_files, total_bytes) =
+            if (!self.quiet || self.bar_min_bytes > 0) && !files_to_add.is_empty() {
+                let scan_tracker = ProgressTracker::new(self.quiet);
+                let scan_spinner =
+                    scan_tracker.spinner(&format!("scanning {} files…", files_to_add.len()));
+                let mut bytes = 0u64;
+                for f in &files_to_add {
+                    if let Ok(meta) = std::fs::metadata(f) {
+                        bytes += meta.len();
+                    }
                 }
-            }
-            scan_spinner.finish_and_clear();
-            (files_to_add.len() as u64, bytes)
-        } else {
-            (files_to_add.len() as u64, 0)
-        };
+                scan_spinner.finish_and_clear();
+                (files_to_add.len() as u64, bytes)
+            } else {
+                (files_to_add.len() as u64, 0)
+            };
 
         // Create progress bar
         // The tracker must outlive the work: dropping it stops the `--machine`
         // progress sampler.
         let tracker = ProgressTracker::new(self.quiet);
-        let (progress_bar, items_bar) = if !self.dry_run && total_files > 0 {
-            let pb = tracker.add_bar(&format!("0/{} files", total_files), total_bytes);
-            let ib = tracker.object_bar("files", total_files);
-            (Some(Arc::new(pb)), Some(Arc::new(ib)))
-        } else {
-            (None, None)
-        };
+        let (progress_bar, items_bar) =
+            if !self.dry_run && total_files > 0 && total_bytes >= self.bar_min_bytes {
+                let pb = tracker.add_bar(&format!("0/{} files", total_files), total_bytes);
+                let ib = tracker.object_bar("files", total_files);
+                (Some(Arc::new(pb)), Some(Arc::new(ib)))
+            } else {
+                (None, None)
+            };
 
         // Atomic counters for thread-safe progress
         let progress_bytes = Arc::new(AtomicU64::new(0));
@@ -853,7 +809,11 @@ impl AddCmd {
                     });
                 }
 
-                // Collect results and update index
+                // Collect results and update index. A failure closes the gate:
+                // files already being stored finish (returning at once would
+                // abort them and lose their images' pHashes), waiting ones end
+                // unstarted, their errors ignored behind the first one.
+                let mut failed = None;
                 while let Some(result) = file_tasks.join_next().await {
                     match result {
                         Ok(Ok(Some(file_result))) => {
@@ -878,15 +838,20 @@ impl AddCmd {
                             if note_untrackable(&e, &mut untrackable, self.quiet) {
                                 continue;
                             }
-                            // The stored images' pHashes outlive a failed run.
-                            crate::phash_index::flush(&repo_root).await;
-                            return Err(e);
+                            failed.get_or_insert(e);
+                            semaphore.close();
                         }
                         Err(e) => {
-                            crate::phash_index::flush(&repo_root).await;
-                            return Err(anyhow::anyhow!("Task panicked: {}", e));
+                            failed.get_or_insert(anyhow::anyhow!("Task panicked: {}", e));
+                            semaphore.close();
                         }
                     }
+                }
+
+                if let Some(e) = failed {
+                    // The stored images' pHashes outlive a failed run.
+                    crate::phash_index::flush(&repo_root).await;
+                    return Err(e);
                 }
 
                 skipped_count = skipped.load(Ordering::Relaxed);
@@ -1652,6 +1617,7 @@ impl AddCmd {
                 if let Some(ref m) = matcher
                     && let Some(rel) = Self::ignore_relative_path(path, repo_root)
                     && m.is_ignored(&rel, false)
+                    && !(self.keep_tracked && tracked_paths.contains(&rel))
                 {
                     if !self.quiet {
                         output::warning(&format!(

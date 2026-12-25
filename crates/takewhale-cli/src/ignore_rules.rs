@@ -57,6 +57,15 @@ impl IgnoreMatcher {
             .is_ignore()
     }
 
+    /// The rule that ignores the file at `path`, as written; `None` if none does.
+    pub fn rule_for(&self, path: &Path) -> Option<String> {
+        let found = self.matcher.matched_path_or_any_parents(path, false);
+        found
+            .is_ignore()
+            .then(|| found.inner().map(|glob| glob.original().to_string()))
+            .flatten()
+    }
+
     /// Returns `true` if a `.takewhaleignore` file exists in `repo_root`.
     ///
     /// Useful for producing informational messages without constructing a matcher.
