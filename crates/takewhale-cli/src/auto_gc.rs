@@ -59,6 +59,8 @@ const REPO_MARKER: &str = ".takewhale/no-autogc";
 /// background optimization and must never break the operation that triggered
 /// it (a failed gc should not fail the commit/pull/clone the user invoked).
 pub async fn maybe_run(repo_root: &Path, mode: TriggerMode) -> Result<()> {
+    // The command's own work is done: a scan must not refuse the next one.
+    crate::chunks_lock::release_command();
     // Stale upload-journal sweep runs regardless of the auto-gc enable knob
     // below — it isn't garbage collection, it's housekeeping for a resumable-
     // upload mechanism, and TAKEWHALE_NO_AUTO_GC shouldn't accidentally leave

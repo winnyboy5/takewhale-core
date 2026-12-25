@@ -116,6 +116,7 @@ impl PullCmd {
         // Validate repository
         let repo_root = find_repo_root()?;
         let storage_path = repo_root.join(".takewhale");
+        let stopped_before = super::status::in_progress_operation(&storage_path).is_some();
         let storage = create_storage_backend(&repo_root).await?;
         let refdb = RefDatabase::new(&storage_path);
 
@@ -508,10 +509,24 @@ impl PullCmd {
 
             // Integrate changes (merge or rebase) - ONLY if pulling the current branch
             // Check if we're pulling the current branch or a different one
+            // The download above ran without the project lock; merge and
+            // checkout take it, and read HEAD again under it.
+            crate::chunks_lock::command(&repo_root).await?;
+            anyhow::ensure!(
+                refdb.read("HEAD").await?.target == current_head_target,
+                "The current branch changed while downloading. Nothing was merged; run pull again."
+            );
             let is_pulling_current_branch = match &current_head_target {
                 Some(target) => target == &remote_ref,
                 None => false, // Detached HEAD - don't auto-merge
             };
+            anyhow::ensure!(
+                !is_pulling_current_branch
+                    || stopped_before
+                    || super::status::in_progress_operation(&storage_path).is_none(),
+                "Another command stopped part-way while downloading. Nothing was merged; \
+                 finish or abort it, then run pull again."
+            );
 
             // Only write the local branch ref directly here when it's NOT the
             // current branch. For the current branch, the local ref must only

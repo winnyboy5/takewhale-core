@@ -20,7 +20,7 @@
 use anyhow::{Context, Result};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long the sweep waits for writers before it skips the chunk delete.
@@ -103,6 +103,35 @@ pub const GC_WAIT: Duration = Duration::from_secs(10);
 /// Writers never take it. Order is always gc.lock, then chunks.lock.
 pub async fn gc(repo_root: &Path, wait: Duration) -> Result<Option<ChunksLock>> {
     poll_exclusive(repo_root, "gc.lock", wait).await
+}
+
+/// How long a changing command waits for another one before `project_busy`.
+pub const COMMAND_WAIT: Duration = Duration::from_secs(10);
+
+static COMMAND: Mutex<Option<ChunksLock>> = Mutex::new(None);
+
+/// `.takewhale/command.lock`: one command at a time changes a project, held
+/// until the process ends or [`release_command`]. Reading commands never take
+/// it. Order is command.lock, then gc.lock, then chunks.lock; gc never takes
+/// this one.
+pub async fn command(repo_root: &Path) -> Result<()> {
+    // A second take in one process (tests) must not wait for itself.
+    release_command();
+    let Some(lock) = poll_exclusive(repo_root, "command.lock", COMMAND_WAIT).await? else {
+        return Err(crate::output::CodedError::new(
+            "project_busy",
+            "Another takewhale command is changing this repository. \
+             Nothing was changed; wait for it to finish, then run this again.",
+        )
+        .into());
+    };
+    *COMMAND.lock().unwrap_or_else(PoisonError::into_inner) = Some(lock);
+    Ok(())
+}
+
+/// Let other commands in before the slow, optional work at the end of one.
+pub fn release_command() {
+    *COMMAND.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
 #[cfg(test)]

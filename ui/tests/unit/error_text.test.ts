@@ -9,7 +9,7 @@ import { toApiError } from '@/api'
 const CODES = [
   'server_unreachable', 'server_timeout', 'not_signed_in', 'no_access', 'remote_not_found', 'conflict',
   'request_rejected', 'server_error', 'request_failed', 'too_large', 'permission_denied', 'file_in_use', 'already_exists',
-  'disk_full', 'needs_input', 'invalid_args', 'keychain_unavailable', 'empty_commit', 'json_unsupported',
+  'disk_full', 'needs_input', 'invalid_args', 'keychain_unavailable', 'account_created_not_saved', 'project_busy', 'empty_commit', 'json_unsupported',
   'internal', 'error', 'cli_not_found', 'spawn_failed', 'protocol', 'contract_mismatch', 'invalid_argument',
   'limit', 'already_listed', 'name_taken', 'not_server_folder', 'unsafe_folder', 'running', 'not_found', 'list_unreadable',
   'cancelled', 'input_required', 'author_missing', 'setup_failed', 'start_failed', 'wrong_passphrase', 'unknown', 'E_SOMETHING_NEW',

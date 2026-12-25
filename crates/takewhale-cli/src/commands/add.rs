@@ -457,7 +457,7 @@ pub struct FileResult {
 
 impl AddCmd {
     pub async fn execute(&self) -> Result<()> {
-        let report = self.stage().await?;
+        let report = self.run_stage(true).await?;
         if crate::output::machine_mode() {
             return crate::output::emit_ok(&report);
         }
@@ -467,6 +467,10 @@ impl AddCmd {
     /// Stage the files and report what happened, without printing the
     /// `--machine` document (`commit --all` runs this, then commits).
     pub async fn stage(&self) -> Result<AddReport> {
+        self.run_stage(false).await
+    }
+
+    async fn run_stage(&self, auto_gc: bool) -> Result<AddReport> {
         use crate::output;
 
         // Validate: either --all, --update, or paths must be provided
@@ -1123,10 +1127,9 @@ impl AddCmd {
             );
         }
 
-        // Best-effort auto-gc after add. Re-staging a file before commit
-        // orphans the previous version's chunks immediately; the threshold
-        // gate (50 MiB or 100 orphans) makes trivial adds a no-op.
-        if !self.dry_run && added_count > 0 {
+        // `commit -a` / `--include` stage through here too and still hold the
+        // project lock, so only `add` itself runs auto-gc (which releases it).
+        if auto_gc && !self.dry_run && added_count > 0 {
             // Timed separately because `wall` below includes it. An `add` that
             // happened to trip the gc threshold looked like a slow `add`, which
             // is a plausible way for a perf claim to be wrong for a whole cycle.
@@ -1995,5 +1998,33 @@ mod tests {
             );
         }
         assert!(tmp.path().join(".takewhale/chunks.lock").exists());
+    }
+
+    /// `commit -a` and `--include` run `stage`: it must not let go of the
+    /// project lock, or the rest of `commit` runs without it.
+    #[allow(clippy::await_holding_lock, unsafe_code)] // test-only env::set_var needs unsafe
+    #[tokio::test]
+    async fn staging_keeps_the_project_lock() {
+        use crate::commands::utils::test_support::{REPO_ENV_LOCK, init_repo_with_commit};
+        use clap::Parser;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        init_repo_with_commit(tmp.path()).await;
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "content").unwrap();
+        let cmd = AddCmd::try_parse_from(["add".into(), file.into_os_string()]).unwrap();
+
+        let _guard = REPO_ENV_LOCK.lock().unwrap();
+        // SAFETY: serialised by REPO_ENV_LOCK, as in the other command tests.
+        unsafe { std::env::set_var("TAKEWHALE_REPO", tmp.path()) };
+        crate::chunks_lock::command(tmp.path()).await.unwrap();
+        let result = cmd.stage().await;
+        unsafe { std::env::remove_var("TAKEWHALE_REPO") };
+        result.unwrap();
+
+        let probe = std::fs::File::open(tmp.path().join(".takewhale/command.lock")).unwrap();
+        let held = probe.try_lock().is_err();
+        crate::chunks_lock::release_command();
+        assert!(held, "staging released the project lock");
     }
 }

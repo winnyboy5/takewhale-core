@@ -882,6 +882,13 @@ async fn async_main(cli: Cli) -> Result<()> {
         }
     }
 
+    // One changing command at a time; released when the process ends.
+    if cli.command.as_ref().is_some_and(changes_project)
+        && let Ok(root) = repo::find_repo_root()
+    {
+        chunks_lock::command(&root).await?;
+    }
+
     // Execute command
     match cli.command {
         Some(Commands::Init(cmd)) => cmd.execute().await,
@@ -1021,6 +1028,72 @@ fn cli_tree(cmd: &clap::Command) -> serde_json::Value {
         "args": args,
         "subcommands": cmd.get_subcommands().map(cli_tree).collect::<Vec<_>>(),
     })
+}
+
+/// Whether this command writes the list of included files, the working files,
+/// refs or settings, so that it takes `command.lock` for its whole run.
+/// `commit` and `pull` are not here: each takes it itself, after its editor or
+/// its download. `gc` has its own locks; `fetch`, `push`, `clone` and `init`
+/// touch neither the list nor the files.
+fn changes_project(command: &Commands) -> bool {
+    use commands::bisect::BisectSubcommand;
+    use commands::branch::BranchSubcommand;
+    use commands::config::ConfigSubcommand;
+    use commands::key::KeySubcommand;
+    use commands::reflog::ReflogAction;
+    use commands::remote::RemoteSubcommand;
+    use commands::sparse_checkout::SparseCheckoutSubcommand;
+    use commands::stash::StashSubcommand;
+    use commands::tag::TagSubcommand;
+
+    match command {
+        Commands::Add(cmd) => !cmd.dry_run,
+        Commands::Merge(_)
+        | Commands::Rebase(_)
+        | Commands::CherryPick(_)
+        | Commands::Revert(_)
+        | Commands::Reset(_)
+        | Commands::Restore(_) => true,
+        Commands::Fsck(cmd) => (cmd.repair && !cmd.dry_run) || cmd.purge_quarantine,
+        Commands::Stash(cmd) => !matches!(
+            cmd.command,
+            StashSubcommand::List(_) | StashSubcommand::Show(_)
+        ),
+        Commands::Branch(cmd) => !matches!(
+            cmd.subcommand,
+            BranchSubcommand::List(_) | BranchSubcommand::Show(_)
+        ),
+        Commands::Tag(cmd) => matches!(
+            cmd.subcommand,
+            TagSubcommand::Create(_) | TagSubcommand::Delete(_)
+        ),
+        Commands::SparseCheckout(cmd) => {
+            !matches!(cmd.subcommand, SparseCheckoutSubcommand::List(_))
+        }
+        Commands::Bisect(cmd) => !matches!(cmd.command, BisectSubcommand::Log(_)),
+        Commands::Config(cmd) => {
+            matches!(
+                &cmd.subcommand,
+                ConfigSubcommand::Set(o) if !o.global
+            ) || matches!(
+                &cmd.subcommand,
+                ConfigSubcommand::Unset(o) if !o.global
+            )
+        }
+        Commands::Remote(cmd) => matches!(
+            cmd.command,
+            RemoteSubcommand::Add { .. }
+                | RemoteSubcommand::Remove { .. }
+                | RemoteSubcommand::Rename { .. }
+                | RemoteSubcommand::SetUrl { .. }
+        ),
+        Commands::Key(cmd) => !matches!(cmd.subcommand, KeySubcommand::Status),
+        Commands::Reflog(cmd) => matches!(
+            cmd.action,
+            Some(ReflogAction::Delete { .. } | ReflogAction::Expire { .. })
+        ),
+        _ => false,
+    }
 }
 
 fn generate_completions(shell: Shell) -> Result<()> {

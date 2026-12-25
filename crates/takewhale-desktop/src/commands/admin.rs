@@ -145,6 +145,11 @@ pub struct FsckOptions {
     pub purge_quarantine: bool,
 }
 
+/// Whether this run changes the repository.
+fn fsck_writes(o: &FsckOptions) -> bool {
+    o.purge_quarantine || (o.repair && !o.dry_run)
+}
+
 fn fsck_argv(o: &FsckOptions) -> Result<Vec<String>, EngineError> {
     // A purge deletes for good and runs no check: it stands alone and needs the person's yes.
     if o.purge_quarantine {
@@ -598,6 +603,7 @@ pub async fn repo_gc(
 pub async fn repo_fsck(
     engine: tauri::State<'_, Engine>,
     ops: tauri::State<'_, Ops>,
+    queues: tauri::State<'_, RepoQueues>,
     repo: String,
     options: FsckOptions,
     passphrase: Option<String>,
@@ -605,11 +611,13 @@ pub async fn repo_fsck(
 ) -> Result<Value, EngineError> {
     let repo = repo_path(&repo)?;
     let cmd = with_passphrase(fsck_argv(&options)?, passphrase)?;
-    let lane = RepoQueues::default();
+    // A repair or purge waits its turn like any write; a check does not.
+    let own = RepoQueues::default();
+    let lane: &RepoQueues = if fsck_writes(&options) { &queues } else { &own };
     stream_with(
         &engine,
         &ops,
-        &lane,
+        lane,
         &repo,
         &cmd.argv,
         &cmd.secrets,
@@ -1260,6 +1268,22 @@ mod tests {
             ),
             ["gc", "--dry-run", "--repack"]
         );
+    }
+
+    #[test]
+    fn only_a_repair_or_a_purge_waits_behind_other_writes() {
+        let writes = |repair, dry_run, purge_quarantine| {
+            fsck_writes(&FsckOptions {
+                repair,
+                dry_run,
+                purge_quarantine,
+                ..Default::default()
+            })
+        };
+        assert!(writes(true, false, false));
+        assert!(writes(false, false, true));
+        assert!(!writes(true, true, false));
+        assert!(!writes(false, false, false));
     }
 
     #[test]

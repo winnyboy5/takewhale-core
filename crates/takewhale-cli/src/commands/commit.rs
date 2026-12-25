@@ -124,33 +124,7 @@ impl CommitCmd {
         // measurement covers the whole command, matching `add`'s.
         let bench_wall_start = std::time::Instant::now();
 
-        // I1: a stopped merge, rebase, cherry-pick or revert owns the index and
-        // HEAD until its own `--continue`/`--abort`. A plain commit here builds
-        // on the wrong parent and drops out on the next `--continue`.
-        // ponytail: one supported path; `merge --no-commit` also finishes
-        // through `merge --continue`.
-        let repo_dir = find_repo_root().ok().map(|r| r.join(".takewhale"));
-        if let Some(op) = repo_dir
-            .as_deref()
-            .and_then(super::status::in_progress_operation)
-        {
-            // Each hint opens with its command in backticks.
-            let cmd = |h: &str| h.split('`').nth(1).unwrap_or(h).to_string();
-            anyhow::bail!(
-                "A {} is in progress. Finish it first: `{}` or `{}`.",
-                op.label.to_lowercase(),
-                cmd(op.hints[0]),
-                cmd(op.hints[1]),
-            );
-        }
-        // Bisect keeps HEAD on the original branch while the tree holds an old
-        // version: a commit now would sit on the wrong files, and `bisect
-        // reset` would then move the branch back and drop it.
-        if repo_dir.is_some_and(|d| d.join("BISECT_STATE").exists()) {
-            anyhow::bail!(
-                "A bisect is in progress. Finish it first: `takewhale bisect reset`. Undo or copy elsewhere any edits you want to keep first."
-            );
-        }
+        refuse_while_stopped()?;
 
         // Determine the commit message with git's precedence: -m wins, then
         // -F (read from file), then -e (or no source, if a tty) opens an
@@ -158,29 +132,42 @@ impl CommitCmd {
         // is no way to obtain a message non-interactively.
         // A staged squash leaves its message in MERGE_MSG (no MERGE_HEAD: that
         // is the merge still waiting for `merge --continue`).
-        let merge_msg_path = find_repo_root()
-            .ok()
-            .map(|r| r.join(".takewhale"))
-            .filter(|d| !d.join("MERGE_HEAD").exists())
-            .map(|d| d.join("MERGE_MSG"))
-            .filter(|p| p.is_file());
-        let message: String = if let Some(m) = &self.message {
-            m.clone()
+        // `None`: the message is the one a staged squash left, read under the lock.
+        let typed: Option<String> = if let Some(m) = &self.message {
+            Some(m.clone())
         } else if let Some(file_path) = &self.file {
-            std::fs::read_to_string(file_path)
-                .with_context(|| format!("Failed to read commit message file: {}", file_path))?
-                .trim_end_matches(['\n', '\r'])
-                .to_string()
-        } else if let Some(path) = merge_msg_path.as_ref().filter(|_| !self.edit) {
-            std::fs::read_to_string(path)
-                .context("Failed to read MERGE_MSG")?
-                .trim_end_matches(['\n', '\r'])
-                .to_string()
+            Some(
+                std::fs::read_to_string(file_path)
+                    .with_context(|| format!("Failed to read commit message file: {}", file_path))?
+                    .trim_end_matches(['\n', '\r'])
+                    .to_string(),
+            )
+        } else if !self.edit && merge_msg_path().is_some() {
+            None
         } else if self.edit || std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-            edit_commit_message()?
+            Some(edit_commit_message()?)
         } else {
             output::ensure_interactive("commit message")?;
             return Err(anyhow::anyhow!("no commit message provided"));
+        };
+
+        // Find repository root (needed for config loading, signoff identity resolution)
+        let repo_root = find_repo_root()?;
+        // Taken only now, after the editor; the list is read under it.
+        if !self.dry_run {
+            crate::chunks_lock::command(&repo_root).await?;
+            // Another command may have stopped while this one waited.
+            refuse_while_stopped()?;
+        }
+        let message = match typed {
+            Some(message) => message,
+            None => {
+                let path = merge_msg_path().context("The prepared merge message is gone")?;
+                std::fs::read_to_string(path)
+                    .context("Failed to read MERGE_MSG")?
+                    .trim_end_matches(['\n', '\r'])
+                    .to_string()
+            }
         };
 
         // Validate empty message (ISS-007 fix)
@@ -189,9 +176,6 @@ impl CommitCmd {
                 "Aborting commit due to empty commit message"
             ));
         }
-
-        // Find repository root (needed for config loading, signoff identity resolution)
-        let repo_root = find_repo_root()?;
         let storage_path = repo_root.join(".takewhale");
         let refdb = RefDatabase::new(&storage_path);
         // Read before anything is staged: an unreadable branch stops here.
@@ -455,7 +439,7 @@ impl CommitCmd {
         ref_update_result?;
 
         // Any commit ends a staged squash, whether or not it used the text.
-        if let Some(path) = &merge_msg_path {
+        if let Some(path) = merge_msg_path() {
             let _ = std::fs::remove_file(path);
         }
 
@@ -532,6 +516,48 @@ impl CommitCmd {
 
         Ok(())
     }
+}
+
+/// I1: a stopped merge, rebase, cherry-pick or revert owns the index and
+/// HEAD until its own `--continue`/`--abort`. A plain commit here builds on the
+/// wrong parent and drops out on the next `--continue`.
+// ponytail: one supported path; `merge --no-commit` also finishes through
+// `merge --continue`.
+fn refuse_while_stopped() -> Result<()> {
+    let repo_dir = find_repo_root().ok().map(|r| r.join(".takewhale"));
+    if let Some(op) = repo_dir
+        .as_deref()
+        .and_then(super::status::in_progress_operation)
+    {
+        // Each hint opens with its command in backticks.
+        let cmd = |h: &str| h.split('`').nth(1).unwrap_or(h).to_string();
+        anyhow::bail!(
+            "A {} is in progress. Finish it first: `{}` or `{}`.",
+            op.label.to_lowercase(),
+            cmd(op.hints[0]),
+            cmd(op.hints[1]),
+        );
+    }
+    // Bisect keeps HEAD on the original branch while the tree holds an old
+    // version: a commit now would sit on the wrong files, and `bisect reset`
+    // would then move the branch back and drop it.
+    if repo_dir.is_some_and(|d| d.join("BISECT_STATE").exists()) {
+        anyhow::bail!(
+            "A bisect is in progress. Finish it first: `takewhale bisect reset`. Undo or copy elsewhere any edits you want to keep first."
+        );
+    }
+    Ok(())
+}
+
+/// The message a staged squash left in `MERGE_MSG` (no `MERGE_HEAD`: that is
+/// the merge still waiting for `merge --continue`).
+fn merge_msg_path() -> Option<std::path::PathBuf> {
+    find_repo_root()
+        .ok()
+        .map(|r| r.join(".takewhale"))
+        .filter(|d| !d.join("MERGE_HEAD").exists())
+        .map(|d| d.join("MERGE_MSG"))
+        .filter(|p| p.is_file())
 }
 
 /// The commit a new one builds on. `None` only for a branch with no file yet:
