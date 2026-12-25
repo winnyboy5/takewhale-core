@@ -153,6 +153,7 @@ function onKey(e: KeyboardEvent) {
         class="item"
         role="treeitem"
         :aria-selected="selected.has(key(rows[v.index]!))"
+        :aria-checked="hasCheck(rows[v.index]!) ? aria(rows[v.index]!) : undefined"
         :aria-expanded="rows[v.index]!.node.isDir ? rows[v.index]!.expanded : undefined"
         :aria-level="rows[v.index]!.node.depth + 1"
         :aria-posinset="v.index + 1"
