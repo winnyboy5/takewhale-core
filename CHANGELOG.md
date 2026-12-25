@@ -172,6 +172,9 @@ server bugs with cloud packs and adds size and load limits on the server.
   colour codes, and human-format logs drop the source-location lines (#130).
 
 ### Fixed
+- **`fsck --repair` names the right problem.** With "401" or "403" in the port
+  or in an id, it said the server refused the login when the server could not
+  be reached. Only the status of the answer counts now.
 - **Two commands at once no longer lose files.** An `add` in the terminal and a
   save in the app could undo each other's list of included files. A command that
   changes the project now waits up to 10 seconds for another one, then stops and

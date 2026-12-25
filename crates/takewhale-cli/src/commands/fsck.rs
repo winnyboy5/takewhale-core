@@ -237,7 +237,9 @@ fn note(msg: &str) {
 fn describe_remote_error(remote: &str, e: &anyhow::Error) -> String {
     let text = crate::output::scrub(&format!("{e:#}"));
     let lower = text.to_lowercase();
-    if ["401", "403", "unauthorized", "forbidden"]
+    // Only the printed status counts: a port or an object id in the URL can
+    // hold "401" or "403".
+    if ["401 unauthorized", "403 forbidden"]
         .iter()
         .any(|k| lower.contains(k))
     {
@@ -997,5 +999,27 @@ impl FsckCmd {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_status_means_a_refused_login() {
+        let text = |e: anyhow::Error| describe_remote_error("origin", &e);
+
+        let port =
+            anyhow::anyhow!("error sending request for url (http://127.0.0.1:40123/r/info/refs)");
+        assert!(text(port).contains("could not be reached"));
+
+        let oid = anyhow::anyhow!("GET /objects/ab403cd failed: 500 Internal Server Error");
+        assert!(text(oid).contains("returned an error"));
+
+        for status in [401, 403] {
+            let e = takewhale_protocol::http_error::http_error("GET", "/info/refs", status, "");
+            assert!(text(anyhow::Error::new(e)).contains("refused the login"));
+        }
     }
 }
