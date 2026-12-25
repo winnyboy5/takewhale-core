@@ -680,6 +680,11 @@ pub fn create_rate_limited_router(
     (router, cleanup_task, governor_config)
 }
 
+/// The request counter is shared by all tests of this program: the ones that
+/// send requests through the real router take turns.
+#[cfg(test)]
+static ROUTER_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The routed-request counter is diagnostic, so it has exactly one job: be
 /// accurate about whether a request reached the router. Both directions matter.
 ///
@@ -713,6 +718,7 @@ mod routed_counter_tests {
     ///   3. the idle clock resets when a request lands and never runs backwards
     #[tokio::test]
     async fn routed_counter_and_idle_clock_are_accurate_in_both_directions() {
+        let _turn = super::ROUTER_TURN.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let state = std::sync::Arc::new(AppState::new(tmp.path().to_path_buf()));
 
@@ -869,6 +875,7 @@ mod pack_body_limit_tests {
     /// does not.
     #[tokio::test]
     async fn pack_uploads_are_capped_at_the_largest_pack_a_client_builds() {
+        let _turn = super::ROUTER_TURN.lock().await;
         assert_eq!(put_pack(16).await, StatusCode::OK);
         assert_eq!(put_pack(1200).await, StatusCode::PAYLOAD_TOO_LARGE);
     }
