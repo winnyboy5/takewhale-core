@@ -15,6 +15,9 @@ fn takewhale() -> Command {
     c.env("TAKEWHALE_AUTHOR_NAME", "Test User")
         .env("TAKEWHALE_AUTHOR_EMAIL", "test@example.com")
         .env("TAKEWHALE_NO_KEYRING", "1")
+        // Fixed split points: a rare random seed cuts the file into two pieces,
+        // and then a difference saves nothing and gc rightly keeps the version.
+        .env("TAKEWHALE_CDC_SEED", "20260716")
         .env("TAKEWHALE_GC_GRACE_SECS", "0");
     c
 }

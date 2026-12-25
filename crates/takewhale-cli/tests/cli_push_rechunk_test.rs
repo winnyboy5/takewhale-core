@@ -16,6 +16,8 @@ fn takewhale() -> Command {
     c.env("TAKEWHALE_AUTHOR_NAME", "Test User")
         .env("TAKEWHALE_AUTHOR_EMAIL", "test@example.com")
         .env("TAKEWHALE_NO_KEYRING", "1")
+        // Fixed split points: with a rare random seed gc rightly converts nothing.
+        .env("TAKEWHALE_CDC_SEED", "20260716")
         .env("TAKEWHALE_GC_GRACE_SECS", "0");
     c
 }
@@ -180,6 +182,8 @@ async fn push_rechunk_uses_repo_seed_and_name() {
     let nd = |dir: &Path, args: &[&str]| {
         takewhale()
             .env("TAKEWHALE_DELTA_ENABLED", "0")
+            // The repo's own seed is what this test is about.
+            .env_remove("TAKEWHALE_CDC_SEED")
             .args(args)
             .current_dir(dir)
             .assert()
