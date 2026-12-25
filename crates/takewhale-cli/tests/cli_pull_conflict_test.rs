@@ -242,3 +242,153 @@ async fn pull_clean_merge_records_configured_author_and_short_name() {
     assert!(!log.contains("Takewhale User"), "{log}");
     assert!(log.contains("Test User"), "{log}");
 }
+
+/// A pull whose merge stops while it writes files (an untracked file `z` is in
+/// the way of `z/new.txt`) leaves a merge that `merge --abort` undoes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_pull_merge_can_be_aborted() {
+    let repos_root = TempDir::new().unwrap();
+    let base_url = start_test_server(repos_root.path().to_path_buf()).await;
+    fs::create_dir_all(repos_root.path().join("p36")).unwrap();
+    let url = format!("{base_url}/p36");
+
+    let ben = TempDir::new().unwrap();
+    let b = ben.path();
+    takewhale(b).args(["init", "-q"]).assert().success();
+    save(b, "base\n", "base");
+    takewhale(b)
+        .args(["remote", "add", "origin", &url])
+        .assert()
+        .success();
+    takewhale(b)
+        .args(["push", "-u", "origin"])
+        .assert()
+        .success();
+
+    let parent = TempDir::new().unwrap();
+    let a = parent.path().join("ana");
+    takewhale(parent.path())
+        .arg("clone")
+        .arg(&url)
+        .arg(&a)
+        .assert()
+        .success();
+
+    fs::create_dir(b.join("z")).unwrap();
+    fs::write(b.join("z/new.txt"), "n").unwrap();
+    takewhale(b).args(["add", "z/new.txt"]).assert().success();
+    save(b, "ben\n", "ben edit");
+    takewhale(b).args(["push", "origin"]).assert().success();
+    fs::write(a.join("own.txt"), "ana").unwrap();
+    takewhale(&a).args(["add", "own.txt"]).assert().success();
+    takewhale(&a)
+        .args(["commit", "-m", "ana file"])
+        .assert()
+        .success();
+    fs::write(a.join("z"), "in the way").unwrap();
+
+    takewhale(&a).args(["pull", "origin"]).assert().failure();
+    assert!(
+        a.join(".takewhale/MERGE_HEAD").exists(),
+        "no merge state after a failed write"
+    );
+    takewhale(&a).args(["merge", "--abort"]).assert().success();
+    assert_eq!(fs::read_to_string(a.join("notes.txt")).unwrap(), "base\n");
+    assert_eq!(fs::read_to_string(a.join("own.txt")).unwrap(), "ana");
+    assert_eq!(fs::read_to_string(a.join("z")).unwrap(), "in the way");
+}
+
+// ---- pull of a branch that is not the current one ----
+
+/// Ana's clone of Ben's one-version project, with Ana on branch `work`.
+/// Returns the folders to keep alive, Ben's folder and Ana's.
+async fn ana_on_work(name: &str) -> (Vec<TempDir>, std::path::PathBuf, std::path::PathBuf) {
+    let repos_root = TempDir::new().unwrap();
+    let base_url = start_test_server(repos_root.path().to_path_buf()).await;
+    fs::create_dir_all(repos_root.path().join(name)).unwrap();
+    let url = format!("{base_url}/{name}");
+
+    let ben = TempDir::new().unwrap();
+    let b = ben.path().to_path_buf();
+    takewhale(&b).args(["init", "-q"]).assert().success();
+    save(&b, "base\n", "base");
+    takewhale(&b)
+        .args(["remote", "add", "origin", &url])
+        .assert()
+        .success();
+    takewhale(&b)
+        .args(["push", "-u", "origin"])
+        .assert()
+        .success();
+
+    let parent = TempDir::new().unwrap();
+    let a = parent.path().join("ana");
+    takewhale(parent.path())
+        .arg("clone")
+        .arg(&url)
+        .arg(&a)
+        .assert()
+        .success();
+    takewhale(&a)
+        .args(["branch", "create", "work"])
+        .assert()
+        .success();
+    takewhale(&a)
+        .args(["branch", "switch", "work"])
+        .assert()
+        .success();
+    (vec![repos_root, ben, parent], b, a)
+}
+
+fn main_of(dir: &Path) -> String {
+    fs::read_to_string(dir.join(".takewhale/refs/heads/main")).unwrap()
+}
+
+fn save_on_main(dir: &Path, text: &str, msg: &str) {
+    takewhale(dir)
+        .args(["branch", "switch", "main"])
+        .assert()
+        .success();
+    save(dir, text, msg);
+    takewhale(dir)
+        .args(["branch", "switch", "work"])
+        .assert()
+        .success();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pull_of_another_branch_keeps_unpushed_versions() {
+    let (_keep, b, a) = ana_on_work("p37").await;
+    save_on_main(&a, "ana\n", "ana unpushed");
+    let mine = main_of(&a);
+
+    // Only ahead: nothing to do.
+    takewhale(&a)
+        .args(["pull", "origin", "main"])
+        .assert()
+        .success();
+    assert_eq!(main_of(&a), mine);
+
+    // Both have new versions: refused.
+    save(&b, "ben\n", "ben edit");
+    takewhale(&b).args(["push", "origin"]).assert().success();
+    takewhale(&a)
+        .args(["pull", "origin", "main"])
+        .assert()
+        .failure();
+    assert_eq!(main_of(&a), mine);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pull_of_another_branch_still_fast_forwards() {
+    let (_keep, b, a) = ana_on_work("p38").await;
+    save(&b, "ben\n", "ben edit");
+    takewhale(&b).args(["push", "origin"]).assert().success();
+    takewhale(&a)
+        .args(["pull", "origin", "main"])
+        .assert()
+        .success();
+    assert_eq!(main_of(&a), main_of(&b));
+    let log = fs::read_to_string(a.join(".takewhale/logs/refs/heads/main")).unwrap();
+    assert!(log.contains("pull"), "{log}");
+}

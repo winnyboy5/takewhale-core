@@ -534,32 +534,73 @@ impl PullCmd {
             // below, never before it -- writing it here would silently
             // clobber a divergent local commit (BUG-RM-1).
             if !is_pulling_current_branch {
-                let ref_update =
-                    takewhale_versioning::Ref::new_direct(remote_ref.clone(), remote_oid_parsed);
-                refdb.write(&ref_update).await?;
-                result = "fetched_branch";
-                new_head = Some(remote_oid.clone());
-
-                if !self.quiet() {
-                    println!(
-                        "{} Updated {} to {}",
-                        style("✓").green(),
-                        remote_ref,
-                        crate::output::short_id(&remote_oid, false)
-                    );
-                }
-
-                // Pulled a different branch - just update refs, don't merge into current
                 let branch_short = remote_ref
                     .strip_prefix("refs/heads/")
                     .unwrap_or(&remote_ref);
-                if !self.quiet() {
-                    println!(
-                        "{} Fetched branch '{}' (use: takewhale branch switch {})",
-                        style("✓").green(),
-                        branch_short,
-                        branch_short
+                // The local branch moves only forward: writing the server's
+                // tip over unpushed versions would lose them.
+                let local = if refdb.exists(&remote_ref).await? {
+                    Some(refdb.resolve(&remote_ref).await?)
+                } else {
+                    None
+                };
+                let lca = takewhale_versioning::LcaFinder::new(Arc::clone(&odb));
+                let moves = match local {
+                    None => true,
+                    Some(local) if local == remote_oid_parsed => false,
+                    Some(local) if lca.is_ancestor(&local, &remote_oid_parsed).await? => true,
+                    Some(local) if lca.is_ancestor(&remote_oid_parsed, &local).await? => false,
+                    Some(_) => anyhow::bail!(
+                        "Branch '{branch_short}' and the server both have new versions. Your \
+                         versions were not changed. Run `takewhale branch switch {branch_short}` \
+                         and pull there."
+                    ),
+                };
+                if moves {
+                    let ref_update = takewhale_versioning::Ref::new_direct(
+                        remote_ref.clone(),
+                        remote_oid_parsed,
                     );
+                    refdb.write(&ref_update).await?;
+                    if let Some(local) = local {
+                        let entry = crate::author::reflog_entry(
+                            &repo_root,
+                            local,
+                            remote_oid_parsed,
+                            &format!("pull {remote}: fast-forward"),
+                        )
+                        .await;
+                        let _ = takewhale_versioning::Reflog::new(&storage_path)
+                            .append(&remote_ref, &entry)
+                            .await;
+                    }
+                    result = "fetched_branch";
+                    new_head = Some(remote_oid.clone());
+
+                    if !self.quiet() {
+                        println!(
+                            "{} Updated {} to {}",
+                            style("✓").green(),
+                            remote_ref,
+                            crate::output::short_id(&remote_oid, false)
+                        );
+                        // Pulled a different branch - just update refs, don't
+                        // merge into current
+                        println!(
+                            "{} Fetched branch '{}' (use: takewhale branch switch {})",
+                            style("✓").green(),
+                            branch_short,
+                            branch_short
+                        );
+                    }
+                } else {
+                    result = "up_to_date";
+                    if !self.quiet() {
+                        println!(
+                            "{} Nothing to pull: '{branch_short}' already has the server's versions.",
+                            style("✓").green()
+                        );
+                    }
                 }
             } else if self.rebase {
                 // Rebase integration using the RebaseCmd
