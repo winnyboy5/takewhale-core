@@ -413,17 +413,23 @@ async fn a_clone_lists_ten_thousand_large_files() {
 
     // The walk only asks whether a manifest exists, so an empty one is enough
     // to make a file "large" without writing 10,000 large files.
+    let oid_of = |i: u32| Oid::hash(&i.to_le_bytes());
+    for start in (0..10_000u32).step_by(64) {
+        let mut writes = tokio::task::JoinSet::new();
+        for i in start..(start + 64).min(10_000) {
+            let (storage, key) = (Arc::clone(&storage), oid_of(i).to_hex());
+            writes.spawn(async move { storage.put(&format!("manifests/{key}"), b"-").await });
+        }
+        while let Some(done) = writes.join_next().await {
+            done.unwrap().unwrap();
+        }
+    }
     let mut tree = Tree::new();
     for i in 0..10_000u32 {
-        let oid = Oid::hash(&i.to_le_bytes());
-        storage
-            .put(&format!("manifests/{}", oid.to_hex()), b"-")
-            .await
-            .unwrap();
         tree.add_entry(TreeEntry::new(
             format!("f{i:05}.bin"),
             FileMode::Regular,
-            oid,
+            oid_of(i),
         ));
     }
     let tree_oid = tree.write(&db).await.unwrap();
