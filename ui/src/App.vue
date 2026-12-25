@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
-import { api } from '@/api'
+import { api, type CleanupFailed } from '@/api'
 import IdentityDialog from '@/components/IdentityDialog.vue'
 import Toast from '@/components/Toast.vue'
+import { useToast } from '@/components/useToast'
 import ActivityDrawer from '@/shell/ActivityDrawer.vue'
 import UnlockDialog from '@/shell/UnlockDialog.vue'
 import StartPrompt from '@/shell/StartPrompt.vue'
@@ -90,13 +91,26 @@ function onFocus() {
   refreshSoon()
   if (repo.path && route.meta.chrome !== 'none') { void server.refreshFor(sync.sendUrl); void server.refreshFor(sync.mainUrl) }
 }
+// The background clean-up stopped: say so, with the way to the page that can look into it.
+const toast = useToast()
+function cleanupStopped(f: CleanupFailed) {
+  const name = f.repo.split(/[\\/]/).filter(Boolean).pop() ?? f.repo
+  const open = () => {
+    // Maintenance works on the open repository, which may be another one by now.
+    if (repo.path === f.repo) void router.push('/settings/maintenance')
+    else toast.push({ kind: 'warning', title: `Open ${name} first, then Settings > Maintenance.` })
+  }
+  toast.push({ kind: 'error', title: 'Automatic clean-up stopped', description: `${name}: ${f.message}`, action: { label: 'Open Maintenance', run: open } })
+}
 let unlisten: (() => void) | undefined
+let unlistenCleanup: (() => void) | undefined
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
   window.addEventListener('focus', onFocus)
   if (repo.path && !repo.status && route.meta.chrome !== 'none') void repo.refresh()
   try {
     unlisten = await api.onRepoChanged(refreshSoon)
+    unlistenCleanup = await api.onCleanupFailed(cleanupStopped)
   } catch {
     // No event bus outside Tauri; focus refresh still works.
   }
@@ -106,6 +120,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', onFocus)
   clearTimeout(timer)
   unlisten?.()
+  unlistenCleanup?.()
 })
 </script>
 

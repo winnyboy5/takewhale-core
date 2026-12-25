@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use commands::RepoQueues;
 use engine::{Engine, EngineError, Progress};
 use serde_json::Value;
-use tauri::Manager;
 use tauri::ipc::Channel;
+use tauri::{Emitter, Manager};
 use tokio::sync::Notify;
 
 /// How long exit waits for cancelled transfers to wind down.
@@ -410,6 +410,10 @@ pub fn run() {
             log::info!("Takewhale desktop {} started", env!("CARGO_PKG_VERSION"));
             let app_data = app.path().app_data_dir()?;
             app.manage(server_manager::ServerManager::new(app_data));
+            let handle = app.handle().clone();
+            app.state::<Engine>().on_cleanup_failed(move |failed| {
+                let _ = handle.emit(engine::CLEANUP_FAILED_EVENT, failed);
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

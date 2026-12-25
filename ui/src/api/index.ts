@@ -253,6 +253,12 @@ export interface MergeOpts {
   message?: string
 }
 
+export interface CleanupFailed {
+  repo: string
+  code: string
+  message: string
+}
+
 /** `recursive` asks per file; `ours`/`theirs` settle every conflict the same way. */
 export type MergeStrategy = 'recursive' | 'ours' | 'theirs'
 
@@ -276,6 +282,8 @@ export const api = {
   cancelOp: (opId: string) => invoke<boolean>('cancel_op', { opId }),
   /** Subscribe to working-copy changes; returns the unsubscribe function. */
   onRepoChanged: (cb: () => void) => listen('repo-changed', cb),
+  /** The background clean-up of a repository stopped (sent once per repository). */
+  onCleanupFailed: (cb: (f: CleanupFailed) => void) => listen<CleanupFailed>('cleanup-failed', (e) => cb(e.payload)),
 
   /** Let the webview load files under this repository (previews). */
   allowRepo: (repo: string) => invoke<void>('repo_allow', { repo }),

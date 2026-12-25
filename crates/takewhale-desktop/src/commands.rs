@@ -600,6 +600,7 @@ fn gc_if_due(engine: &Engine, queues: &RepoQueues, repo: &Path) {
         let _turn = lane.lock_owned().await;
         if let Err(e) = engine.run(Some(&repo), &["gc", "--auto"], |_| {}).await {
             log::warn!("auto-gc in {} failed: {e}", repo.display());
+            engine.report_cleanup_failure(&repo, &e);
         }
     });
 }
@@ -1680,6 +1681,20 @@ pub mod views_b;
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    #[test]
+    fn a_failed_background_cleanup_reaches_the_listener() {
+        let engine = Engine::missing("no cli".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        engine.on_cleanup_failed(move |failed| {
+            let _ = tx.send(failed);
+        });
+        let repo = Path::new("/repo");
+        engine.mark_gc_due(repo);
+        gc_if_due(&engine, &RepoQueues::default(), repo);
+        let failed = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(failed.code, "cli_not_found");
+    }
 
     /// R-03: the last repo round-trips through a file, `None` forgets it,
     /// and a missing, half-written or foreign file reads as `None`.

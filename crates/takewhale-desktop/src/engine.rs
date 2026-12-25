@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use zeroize::Zeroizing;
 
@@ -199,6 +199,33 @@ fn repo_key(dir: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// Event the app listens for (`api.onCleanupFailed`).
+pub const CLEANUP_FAILED_EVENT: &str = "cleanup-failed";
+
+/// The [`CLEANUP_FAILED_EVENT`] payload: the background clean-up of a repo stopped.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CleanupFailed {
+    /// The repo, as the app named it.
+    pub repo: String,
+    /// The engine's error code.
+    pub code: String,
+    /// What the engine said.
+    pub message: String,
+}
+
+#[derive(Default)]
+struct CleanupReports {
+    listener: OnceLock<Box<dyn Fn(CleanupFailed) + Send + Sync>>,
+    /// Repos already reported in this session: once is enough.
+    reported: Mutex<HashSet<PathBuf>>,
+}
+
+impl std::fmt::Debug for CleanupReports {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CleanupReports")
+    }
+}
+
 /// Handle to the `takewhale` binary.
 #[derive(Debug, Clone)]
 pub struct Engine {
@@ -212,6 +239,7 @@ pub struct Engine {
     missing: Option<String>,
     /// Repos whose last command said auto-gc is due (`gc_due` in the envelope).
     gc_due: Arc<Mutex<HashSet<PathBuf>>>,
+    cleanup: Arc<CleanupReports>,
 }
 
 impl Engine {
@@ -222,6 +250,7 @@ impl Engine {
             unlocked: Arc::default(),
             missing: None,
             gc_due: Arc::default(),
+            cleanup: Arc::default(),
         }
     }
 
@@ -231,6 +260,51 @@ impl Engine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(repo)
+    }
+
+    /// Who is told when a background clean-up stops; the first caller wins.
+    pub fn on_cleanup_failed(&self, f: impl Fn(CleanupFailed) + Send + Sync + 'static) {
+        let _ = self.cleanup.listener.set(Box::new(f));
+    }
+
+    /// Tell the listener, once per repo. A passing cause (another command at
+    /// work, a file held open, a locked repository) is not reported: the
+    /// clean-up will be due again.
+    pub(crate) fn report_cleanup_failure(&self, repo: &Path, error: &EngineError) {
+        let code = error.code();
+        if matches!(
+            code,
+            "project_busy" | "gc_running" | "file_in_use" | "needs_input"
+        ) {
+            return;
+        }
+        let Some(listener) = self.cleanup.listener.get() else {
+            return;
+        };
+        let first = self
+            .cleanup
+            .reported
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(repo.to_path_buf());
+        if first {
+            listener(CleanupFailed {
+                repo: repo.to_string_lossy().into_owned(),
+                code: code.to_owned(),
+                message: match error {
+                    EngineError::Cli { message, .. } => message.clone(),
+                    other => other.to_string(),
+                },
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_gc_due(&self, repo: &Path) {
+        self.gc_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(repo.to_path_buf());
     }
 
     /// An engine with no CLI: every run fails with [`EngineError::CliNotFound`].
@@ -849,6 +923,40 @@ mod tests {
         let s = Secret::new("p@ss w0rd".into()).unwrap();
         assert!(s.is("p@ss w0rd") && s.duplicate().is("p@ss w0rd"));
         assert_eq!(format!("{s:?}"), "Secret(***)");
+    }
+
+    #[test]
+    fn a_stopped_cleanup_is_reported_once_per_repo_and_a_busy_one_never() {
+        let engine = Engine::new(PathBuf::from("takewhale"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        engine.on_cleanup_failed(move |f| sink.lock().unwrap().push(f));
+        let failed = |code: &str| EngineError::Cli {
+            code: code.into(),
+            message: "cannot read x".into(),
+            details: None,
+        };
+        // Refusals first: they must not use up the one report.
+        engine.report_cleanup_failure(Path::new("/a"), &failed("project_busy"));
+        for passing in ["gc_running", "file_in_use", "needs_input"] {
+            engine.report_cleanup_failure(Path::new("/a"), &failed(passing));
+        }
+        assert!(seen.lock().unwrap().is_empty());
+        engine.report_cleanup_failure(Path::new("/a"), &failed("error"));
+        engine
+            .clone()
+            .report_cleanup_failure(Path::new("/a"), &failed("error"));
+        engine.report_cleanup_failure(Path::new("/b"), &failed("error"));
+        let seen = seen.lock().unwrap();
+        let repos: Vec<_> = seen.iter().map(|f| f.repo.as_str()).collect();
+        assert_eq!(repos, ["/a", "/b"]);
+        assert_eq!(seen[0].message, "cannot read x");
+    }
+
+    #[test]
+    fn the_app_listens_for_the_event_that_is_sent() {
+        let api = include_str!("../../../ui/src/api/index.ts");
+        assert!(api.contains(&format!("listen<CleanupFailed>('{CLEANUP_FAILED_EVENT}'")));
     }
 
     #[test]
