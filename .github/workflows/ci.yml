@@ -24,7 +24,7 @@ jobs:
   test:
     name: Test
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -38,10 +38,8 @@ jobs:
             rust: stable
             cross: true
 
-          # macOS
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            rust: stable
+          # macOS: one job for tests, lint and the Intel build. Mac machines
+          # are scarce, and a job that gets none is cancelled.
           - os: macos-latest
             target: aarch64-apple-darwin
             rust: stable
@@ -58,7 +56,8 @@ jobs:
         uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }}${{ matrix.os == 'macos-latest' && ',x86_64-apple-darwin' || '' }}
+          components: clippy
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -104,8 +103,6 @@ jobs:
         run: |
           if [ "${{ matrix.cross }}" = "true" ]; then
             cross build --workspace --exclude takewhale-desktop --target ${{ matrix.target }} --verbose
-          elif [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
-            cargo build --workspace --exclude takewhale-desktop --target ${{ matrix.target }} --verbose
           else
             # Default features only have to compile here: the desktop job links them.
             cargo check --workspace --exclude takewhale-desktop --verbose
@@ -127,9 +124,7 @@ jobs:
       # degrading its input from another job's optimisation is how a coverage
       # number silently becomes wrong.
       - name: Run tests
-        # The Intel Mac job runs on an ARM machine: its tests would be the same
-        # ARM tests as in the aarch64 job.
-        if: ${{ !matrix.cross && matrix.target != 'x86_64-apple-darwin' }}
+        if: ${{ !matrix.cross }}
         # takewhale-desktop (Tauri) needs WebKitGTK on Linux and a staged CLI
         # sidecar everywhere; the `desktop` job below owns it.
         # Linux runs every test program even after a failure, so one run shows all of them.
@@ -139,6 +134,19 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
+      # Both also run after a failed test, so one run shows everything.
+      - name: Run clippy (Mac)
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        run: cargo clippy --workspace --exclude takewhale-desktop --all-targets --all-features -- -D warnings
+
+      # Built only: the machine is ARM, so its tests are the ARM tests above.
+      - name: Build for Intel Mac
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        run: |
+          cargo build --workspace --exclude takewhale-desktop --target x86_64-apple-darwin
+          df -h /
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
   lint:
     name: Lint (${{ matrix.os }})
@@ -146,7 +154,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest] # Mac: in the test job
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
