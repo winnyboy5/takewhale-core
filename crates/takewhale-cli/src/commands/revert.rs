@@ -824,6 +824,7 @@ impl RevertCmd {
             &head,
             &state.original_head,
             &revert_also(&odb, &state).await,
+            &revert_step(repo_root, &odb, &state).await?,
         )
         .await
         .context("Failed to restore working directory on revert abort")?;
@@ -882,6 +883,7 @@ impl RevertCmd {
                 &head_oid,
                 &head_oid,
                 &revert_also(&odb, &state).await,
+                &revert_step(repo_root, &odb, &state).await?,
             )
             .await
             .context("Failed to restore working directory on revert skip")?;
@@ -947,6 +949,21 @@ impl RevertCmd {
         }
 
         Ok(None)
+    }
+}
+
+/// What the stopped revert itself wrote: the paths of the reverted version.
+/// Empty when none is stopped (the rest was refused).
+async fn revert_step(
+    repo_root: &Path,
+    odb: &ObjectDatabase,
+    state: &RevertState,
+) -> Result<std::collections::HashSet<std::path::PathBuf>> {
+    match state.commits.get(state.current_index) {
+        Some(spec) if state.pending => {
+            crate::worktree_guard::changed_by(repo_root, odb, &Oid::from_hex(spec)?).await
+        }
+        _ => Ok(Default::default()),
     }
 }
 

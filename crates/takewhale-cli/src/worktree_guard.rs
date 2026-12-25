@@ -495,6 +495,10 @@ impl std::fmt::Display for HalfWritten {
 /// kept. Then the index and the merge files are cleared; returns how many
 /// merge files were removed. The caller moves the branch, after this.
 ///
+/// `step` lists the paths the stopped step itself changed. Anything else the
+/// person added during the stop stays on disk and in the index; if going to
+/// `target` would write over such a file, this refuses before any write.
+///
 /// `also` lists the other versions whose bytes may be on disk: one an
 /// interrupted checkout was writing, and the operation's other side (whose
 /// cleanly applied files stay on disk after `reset` takes them out of the
@@ -506,29 +510,70 @@ pub async fn drop_skipped_step(
     current: &Oid,
     target: &Oid,
     also: &[Oid],
+    step: &HashSet<PathBuf>,
 ) -> Result<usize> {
     let index = Index::load(repo_root)?;
     let current_tree = Tree::read(odb, &Commit::read(odb, current).await?.tree).await?;
     let target_tree = Tree::read(odb, &Commit::read(odb, target).await?.tree).await?;
     let norm = |p: &Path| p.to_string_lossy().replace('\\', "/");
 
-    // What the step left behind: `current` with its staged changes on top.
+    let unresolved = index.unresolved_paths();
+    let own = |p: &PathBuf| step.contains(p) || unresolved.contains(p);
+    let debris = |p: &Path| takewhale_versioning::is_stage_debris_key(&p.to_string_lossy());
+    let kept: Vec<_> = index
+        .entries()
+        .filter(|e| !own(&e.path) && !debris(&e.path))
+        .cloned()
+        .collect();
+    let kept_gone: Vec<PathBuf> = index.deleted_paths().filter(|p| !own(p)).cloned().collect();
+    let kept_paths: HashSet<String> = kept
+        .iter()
+        .map(|e| &e.path)
+        .chain(&kept_gone)
+        .map(|p| norm(p))
+        .collect();
+
+    // A file the person added that the two versions differ on would be
+    // overwritten: refuse, unless it already holds `target`'s bytes.
+    let stat = takewhale_versioning::StatCache::load(repo_root);
+    let mut in_the_way: Vec<&str> = kept_paths
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            let after = target_tree.entries.get(*name).map(|e| e.oid);
+            current_tree.entries.get(*name).map(|e| e.oid) != after
+                && match working_oid(repo_root, Path::new(name), &stat) {
+                    Working::Missing => false,
+                    Working::Unreadable => true,
+                    Working::Is(w, _) => after != Some(w),
+                }
+        })
+        .collect();
+    if !in_the_way.is_empty() {
+        in_the_way.sort_unstable();
+        anyhow::bail!(
+            "Going back would write over files you added during the stop: {}. Copy them \
+             elsewhere and put each back with `takewhale restore --yes --source {} -- <file>`, \
+             then run the command again. Nothing was changed.",
+            in_the_way.join(", "),
+            current.to_hex()
+        );
+    }
+
+    // What the step left behind: `current` with its own staged changes on top.
     let mut left = current_tree;
-    for p in index.deleted_paths() {
+    for p in index.deleted_paths().filter(|p| own(p)) {
         left.remove_entry(&norm(p));
     }
-    for e in index
-        .entries()
-        .filter(|e| !takewhale_versioning::is_stage_debris_key(&e.path.to_string_lossy()))
-    {
+    for e in index.entries().filter(|e| own(&e.path) && !debris(&e.path)) {
         let mode = FileMode::from_u32(e.mode).unwrap_or(FileMode::Regular);
         left.add_entry(TreeEntry::new(norm(&e.path), mode, e.oid));
     }
-    let stat = takewhale_versioning::StatCache::load(repo_root);
     for also in also {
         let other = Tree::read(odb, &Commit::read(odb, also).await?.tree).await?;
         for (name, e) in &other.entries {
-            if target_tree.entries.get(name).map(|t| t.oid) != Some(e.oid)
+            if !kept_paths.contains(name)
+                && target_tree.entries.get(name).map(|t| t.oid) != Some(e.oid)
                 // Unreadable is not known to be the operation's: leave it out.
                 && matches!(working_oid(repo_root, Path::new(name), &stat), Working::Is(w, _) if w == e.oid)
             {
@@ -539,9 +584,9 @@ pub async fn drop_skipped_step(
     // An unresolved path's bytes are the step's whatever its entry says:
     // leaving it out of `left` makes the diff below always rewrite it. One
     // that `target` lacks stays in, so that the diff deletes its file.
-    for p in index.unresolved_paths() {
-        if target_tree.has_entry(&norm(&p)) {
-            left.remove_entry(&norm(&p));
+    for p in &unresolved {
+        if target_tree.has_entry(&norm(p)) {
+            left.remove_entry(&norm(p));
         }
     }
 
@@ -563,8 +608,46 @@ pub async fn drop_skipped_step(
 
     let mut index = index;
     index.clear();
+    for e in kept {
+        index.add_entry(e);
+    }
+    for p in kept_gone {
+        index.mark_deleted(p);
+    }
     index.save(repo_root)?;
     takewhale_versioning::clear_merge_state(&repo_root.join(".takewhale"))
+}
+
+/// Paths that differ between version `from` (nothing, when `None`) and `to`.
+pub async fn changed_between(
+    repo_root: &Path,
+    odb: &ObjectDatabase,
+    from: Option<&Oid>,
+    to: &Oid,
+) -> Result<HashSet<PathBuf>> {
+    let checkout = CheckoutManager::new(odb, repo_root);
+    let after = checkout.tracked_files_at(to).await?;
+    let before = match from {
+        Some(from) => checkout.tracked_files_at(from).await?,
+        None => Default::default(),
+    };
+    Ok(after
+        .keys()
+        .chain(before.keys())
+        .filter(|p| after.get(*p) != before.get(*p))
+        .cloned()
+        .collect())
+}
+
+/// Paths `commit` changes compared with its first parent: what a cherry-pick,
+/// revert or rebase of it writes.
+pub async fn changed_by(
+    repo_root: &Path,
+    odb: &ObjectDatabase,
+    commit: &Oid,
+) -> Result<HashSet<PathBuf>> {
+    let parent = Commit::read(odb, commit).await?.parents.first().copied();
+    changed_between(repo_root, odb, parent.as_ref(), commit).await
 }
 
 /// Working-tree files that are neither tracked nor ignored.

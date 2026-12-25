@@ -930,8 +930,11 @@ impl CherryPickCmd {
                 .map(Oid::from_hex)
                 .transpose()?;
             let also: Vec<Oid> = writing.into_iter().chain(picked).collect();
-            crate::worktree_guard::drop_skipped_step(repo_root, &odb, &head_oid, &head_oid, &also)
-                .await?;
+            let step = step_paths(repo_root, &odb, picked).await?;
+            crate::worktree_guard::drop_skipped_step(
+                repo_root, &odb, &head_oid, &head_oid, &also, &step,
+            )
+            .await?;
         }
 
         // Continue with remaining commits (skip current)
@@ -1002,6 +1005,7 @@ impl CherryPickCmd {
                 &head_oid,
                 &original_oid,
                 &also,
+                &step_paths(repo_root, &odb, picked).await?,
             )
             .await?;
 
@@ -1091,6 +1095,18 @@ impl CherryPickCmd {
             .resolve(commit_ref)
             .await
             .context(format!("Cannot resolve commit reference: {}", commit_ref))
+    }
+}
+
+/// What the stopped pick itself wrote.
+async fn step_paths(
+    repo_root: &Path,
+    odb: &ObjectDatabase,
+    picked: Option<Oid>,
+) -> Result<std::collections::HashSet<PathBuf>> {
+    match picked {
+        Some(picked) => crate::worktree_guard::changed_by(repo_root, odb, &picked).await,
+        None => Ok(Default::default()),
     }
 }
 

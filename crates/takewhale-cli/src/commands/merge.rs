@@ -632,13 +632,71 @@ impl MergeCmd {
             .collect();
         let cleaned = if let Some(pre_merge_oid) = pre_merge_oid {
             let storage = create_storage_backend(&repo_root).await?;
-            let odb = ObjectDatabase::with_smart_compression(storage, 1000);
+            let odb = Arc::new(ObjectDatabase::with_smart_compression(storage, 1000));
+            // Stopped after the branch moved: the merge is saved, so only its
+            // leftover files go. The saved version starts at ORIG_HEAD.
+            let head = RefDatabase::new(&takewhale_dir).resolve("HEAD").await?;
+            if head != pre_merge_oid
+                && Commit::read(&odb, &head).await?.parents.first() == Some(&pre_merge_oid)
+            {
+                takewhale_versioning::clear_merge_state(&takewhale_dir)?;
+                if !self.quiet() {
+                    println!("The merge had already finished; nothing was put back.");
+                }
+                if output::machine_mode() {
+                    return output::emit_ok(&merge_report("abort", "aborted", None));
+                }
+                return Ok(());
+            }
+            // What the merge itself wrote: their changes since the common
+            // version. Without their side (a staged squash), everything
+            // included counts as the merge's.
+            let mut step = std::collections::HashSet::new();
+            if let Some(their) = theirs.first() {
+                let bases = takewhale_versioning::LcaFinder::new(Arc::clone(&odb))
+                    .find_merge_base(&pre_merge_oid, their)
+                    .await?;
+                step =
+                    crate::worktree_guard::changed_between(&repo_root, &odb, bases.first(), their)
+                        .await?;
+                // `-s theirs` also undoes what only we changed: whatever is
+                // listed exactly as their version has it is the merge's too.
+                let their_files = takewhale_versioning::CheckoutManager::new(&odb, &repo_root)
+                    .tracked_files_at(their)
+                    .await?;
+                let mut index = Index::load(&repo_root)?;
+                step.extend(
+                    index
+                        .entries()
+                        .filter(|e| their_files.get(&e.path).map(|(oid, _)| oid) == Some(&e.oid))
+                        .map(|e| e.path.clone()),
+                );
+                // A write that stopped part-way may have deleted files that
+                // nothing lists: list the missing ones, so they come back.
+                if merge_mode.exists() {
+                    let ours = takewhale_versioning::CheckoutManager::new(&odb, &repo_root)
+                        .tracked_files_at(&pre_merge_oid)
+                        .await?;
+                    for path in ours.into_keys() {
+                        if !their_files.contains_key(&path) && !repo_root.join(&path).exists() {
+                            index.mark_deleted(path.clone());
+                            step.insert(path);
+                        }
+                    }
+                    index.save(&repo_root)?;
+                }
+            } else {
+                let index = Index::load(&repo_root)?;
+                step.extend(index.entries().map(|e| e.path.clone()));
+                step.extend(index.deleted_paths().cloned());
+            }
             crate::worktree_guard::drop_skipped_step(
                 &repo_root,
                 &odb,
                 &pre_merge_oid,
                 &pre_merge_oid,
                 &theirs,
+                &step,
             )
             .await
             .context("Failed to restore working directory on merge abort")?

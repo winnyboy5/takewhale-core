@@ -15,6 +15,7 @@ use takewhale_versioning::{
 use super::super::output::{self, ConflictStop};
 use super::super::repo::{create_storage_backend, find_repo_root};
 use super::rebase_state::RebaseState;
+use crate::worktree_guard::changed_by;
 
 /// Added to the error of a rebase whose last checkout stopped part-way.
 const CHECKOUT_STOPPED: &str = "Failed to update working directory after rebase; the branch has not moved, \
@@ -793,6 +794,7 @@ impl RebaseCmd {
                 .chain(&state.current_commit)
                 .copied()
                 .collect::<Vec<_>>(),
+            &step,
         )
         .await?;
 
@@ -1135,6 +1137,16 @@ impl RebaseCmd {
         };
         step.extend(index.unresolved_paths());
         step.extend(state.conflict_files.iter().cloned());
+        // Files the person added during the stop stay: like an edit, they
+        // block the skip only if a later commit writes them.
+        edited.modified.extend(
+            index
+                .entries()
+                .map(|e| &e.path)
+                .chain(index.deleted_paths())
+                .filter(|p| !step.contains(*p))
+                .cloned(),
+        );
         let (of_step, outside): (Vec<_>, Vec<_>) = std::mem::take(&mut edited.modified)
             .into_iter()
             .partition(|p| step.contains(p));
@@ -1168,6 +1180,7 @@ impl RebaseCmd {
                 .chain(&state.current_commit)
                 .copied()
                 .collect::<Vec<_>>(),
+            &step,
         )
         .await?;
         // `checkout_diff` will not rewrite a step file that was taken out of the
@@ -1251,26 +1264,6 @@ fn way_out(base: &Oid, command: &str) -> String {
          then run `takewhale {command}` again",
         base.to_hex()
     )
-}
-
-/// Paths `commit` changes compared with its first parent.
-async fn changed_by(
-    repo_root: &std::path::Path,
-    odb: &ObjectDatabase,
-    commit: &Oid,
-) -> Result<HashSet<std::path::PathBuf>> {
-    let checkout = CheckoutManager::new(odb, repo_root);
-    let after = checkout.tracked_files_at(commit).await?;
-    let before = match Commit::read(odb, commit).await?.parents.first() {
-        Some(parent) => checkout.tracked_files_at(parent).await?,
-        None => Default::default(),
-    };
-    Ok(after
-        .keys()
-        .chain(before.keys())
-        .filter(|p| after.get(*p) != before.get(*p))
-        .cloned()
-        .collect())
 }
 
 #[cfg(test)]
