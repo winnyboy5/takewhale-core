@@ -742,6 +742,14 @@ impl PullCmd {
                                 .await?;
                         let checkout_mgr =
                             CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+                        // A stop from here on leaves a merge that
+                        // `merge --abort` can undo.
+                        takewhale_versioning::write_merge_state(
+                            &storage_path,
+                            remote_oid_parsed,
+                            head_oid,
+                            &merge_commit.message,
+                        )?;
                         let files_count = checkout_mgr.checkout_commit(&commit_oid).await?;
                         if self.verbose() {
                             println!("  Checked out {} files", files_count);
@@ -761,6 +769,7 @@ impl PullCmd {
                             );
                             refdb.write(&head_ref).await?;
                         }
+                        takewhale_versioning::clear_merge_state(&storage_path)?;
                         result = "merged";
                         new_head = Some(commit_oid.to_hex());
 

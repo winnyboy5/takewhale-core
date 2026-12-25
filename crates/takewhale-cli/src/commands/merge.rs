@@ -11,7 +11,7 @@ use std::sync::Arc;
 use takewhale_versioning::{
     CheckoutManager, Commit, ConflictType, Index, MergeEngine, MergeStrategy, ObjectDatabase,
     ObjectType, Oid, Ref, RefDatabase, Reflog, Signature, Tree, apply_merge_to_workdir,
-    resolve_revision,
+    resolve_revision, write_merge_state,
 };
 
 /// `--machine` data for `merge`, `merge --continue` and `merge --abort`.
@@ -325,6 +325,7 @@ impl MergeCmd {
                 // part-way leaves the branch unmoved and can be run again.
                 let checkout_mgr =
                     CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+                write_merge_state(&storage_path, their_oid, our_oid, &squash_commit.message)?;
                 checkout_mgr
                     .checkout_commit(&commit_oid)
                     .await
@@ -336,6 +337,7 @@ impl MergeCmd {
                     let new_ref = Ref::new_direct("HEAD".to_string(), commit_oid);
                     refdb.write(&new_ref).await?;
                 }
+                takewhale_versioning::clear_merge_state(&storage_path)?;
                 let reflog = Reflog::new(&storage_path);
                 // #186: the configured identity, not a placeholder.
                 let entry = crate::author::reflog_entry(
@@ -492,6 +494,8 @@ impl MergeCmd {
 
             // Update working directory to match the merged commit (ISS-008 fix)
             let checkout_mgr = CheckoutManager::new(&odb, &repo_root).with_tracked_paths(tracked);
+            // A stop from here on leaves a merge that `--abort` can undo.
+            write_merge_state(&storage_path, their_oid, our_oid, &merge_commit.message)?;
             checkout_mgr
                 .checkout_commit(&commit_oid)
                 .await
@@ -505,6 +509,7 @@ impl MergeCmd {
                 let new_ref = Ref::new_direct("HEAD".to_string(), commit_oid);
                 refdb.write(&new_ref).await?;
             }
+            takewhale_versioning::clear_merge_state(&storage_path)?;
 
             // Record reflog entry
             let reflog = Reflog::new(&storage_path);

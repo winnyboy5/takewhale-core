@@ -584,24 +584,7 @@ pub async fn apply_merge_to_workdir(
             index.mark_unresolved(std::path::PathBuf::from(&conflict.path));
         }
     }
-    // MERGE_HEAD right after the marker: the marker must never stand without a
-    // visible merge. Abort falls back to HEAD while ORIG_HEAD is missing.
-    // A left-over one would send an abort to the wrong commit after a crash
-    // before the new one is written.
-    match std::fs::remove_file(takewhale_dir.join("ORIG_HEAD")) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(e).context("Failed to remove the old ORIG_HEAD");
-        }
-        _ => {}
-    }
-    std::fs::write(takewhale_dir.join("MERGE_MODE"), "writing\n")
-        .context("Failed to write MERGE_MODE")?;
-    std::fs::write(takewhale_dir.join("MERGE_HEAD"), theirs_tip.to_hex())
-        .context("Failed to write MERGE_HEAD")?;
-    std::fs::write(takewhale_dir.join("MERGE_MSG"), format!("{message}\n"))
-        .context("Failed to write MERGE_MSG")?;
-    std::fs::write(takewhale_dir.join("ORIG_HEAD"), orig_head.to_hex())
-        .context("Failed to write ORIG_HEAD")?;
+    write_merge_state(&takewhale_dir, theirs_tip, orig_head, message)?;
     index.save(workdir)?;
 
     for path_str in deleted {
@@ -743,6 +726,48 @@ pub async fn apply_merge_to_workdir(
         .context("Failed to remove MERGE_MODE")?;
 
     Ok(())
+}
+
+/// Write the files of a merge that is writing the working tree: `MERGE_MODE`
+/// (removed once every file is written), `MERGE_HEAD`, `MERGE_MSG` and
+/// `ORIG_HEAD`. A stop part-way then leaves a merge that `--abort` can undo.
+pub fn write_merge_state(
+    takewhale_dir: &Path,
+    theirs_tip: Oid,
+    orig_head: Oid,
+    message: &str,
+) -> Result<()> {
+    // Left by an earlier write that stopped part-way: that state stays.
+    let earlier = takewhale_dir.join("MERGE_MODE").exists();
+    let written = (|| -> Result<()> {
+        // MERGE_HEAD right after the marker: the marker must never stand without a
+        // visible merge. Abort falls back to HEAD while ORIG_HEAD is missing.
+        // A left-over one would send an abort to the wrong commit after a crash
+        // before the new one is written.
+        match std::fs::remove_file(takewhale_dir.join("ORIG_HEAD")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).context("Failed to remove the old ORIG_HEAD");
+            }
+            _ => {}
+        }
+        std::fs::write(takewhale_dir.join("MERGE_MODE"), "writing\n")
+            .context("Failed to write MERGE_MODE")?;
+        std::fs::write(takewhale_dir.join("MERGE_HEAD"), theirs_tip.to_hex())
+            .context("Failed to write MERGE_HEAD")?;
+        std::fs::write(takewhale_dir.join("MERGE_MSG"), format!("{message}\n"))
+            .context("Failed to write MERGE_MSG")?;
+        std::fs::write(takewhale_dir.join("ORIG_HEAD"), orig_head.to_hex())
+            .context("Failed to write ORIG_HEAD")?;
+        Ok(())
+    })();
+    // No file of the working tree is written yet, so no merge file may stay:
+    // a lone `MERGE_MODE` blocks `--continue`. `MERGE_HEAD` goes first.
+    if written.is_err() && !earlier {
+        for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "ORIG_HEAD"] {
+            let _ = std::fs::remove_file(takewhale_dir.join(name));
+        }
+    }
+    written
 }
 
 /// Remove the files `apply_merge_to_workdir` leaves behind (`MERGE_HEAD`,
