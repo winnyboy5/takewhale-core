@@ -450,6 +450,50 @@ fn credential_payload(creds: &takewhale_protocol::Credentials) -> Option<String>
     }
 }
 
+/// What became of a credential handed to the OS keychain.
+#[derive(Debug)]
+pub enum Remembered {
+    Saved,
+    /// Not tried: saving is switched off, a credential variable is in effect,
+    /// or there is nothing to save.
+    Off,
+    /// The keychain refused; holds its reason.
+    Failed(String),
+}
+
+fn save_in_keychain(account: &str, creds: &takewhale_protocol::Credentials) -> Remembered {
+    let Some(payload) = credential_payload(creds) else {
+        return Remembered::Off;
+    };
+    match keyring::Entry::new(KEYRING_SERVICE, account).and_then(|e| e.set_password(&payload)) {
+        Ok(()) => Remembered::Saved,
+        Err(e) if keyring_read(account).is_some() => Remembered::Failed(format!(
+            "{e}. An earlier sign-in for this server may still be used"
+        )),
+        Err(e) => Remembered::Failed(e.to_string()),
+    }
+}
+
+/// What became of a sign-out.
+#[derive(Debug)]
+pub enum Forgotten {
+    Removed,
+    /// There was no entry.
+    Nothing,
+    /// Saving is switched off, so nothing is saved.
+    Off,
+    /// The keychain did not delete it; holds its reason.
+    Failed(String),
+}
+
+fn delete_from_keychain(account: &str) -> Forgotten {
+    match keyring::Entry::new(KEYRING_SERVICE, account).and_then(|e| e.delete_credential()) {
+        Ok(()) => Forgotten::Removed,
+        Err(keyring::Error::NoEntry) => Forgotten::Nothing,
+        Err(e) => Forgotten::Failed(e.to_string()),
+    }
+}
+
 /// Write-through: persist `creds` into the OS keychain after the server has
 /// accepted a request made with them, so the next command for this remote
 /// resolves straight from the keychain tier when env/config don't provide
@@ -458,9 +502,8 @@ fn credential_payload(creds: &takewhale_protocol::Credentials) -> Option<String>
 /// fixed `config.toml`/env value).
 ///
 /// Call only after a successful (non-error) response — never speculatively.
-/// No-op if `TAKEWHALE_NO_KEYRING` is set, `creds` is `Credentials::None`, or
-/// the keychain write fails (best-effort, same "never break a working
-/// command" rule as the read side).
+/// Best-effort, the same "never break a working command" rule as the read
+/// side: only `auth login`/`register` look at the answer.
 ///
 /// ponytail: re-writing a value that was itself just read from the keychain
 /// is a harmless idempotent no-op, so every call site can call this
@@ -469,19 +512,14 @@ pub fn remember_credentials(
     config: &takewhale_config::Config,
     remote_name: &str,
     creds: &takewhale_protocol::Credentials,
-) {
+) -> Remembered {
     // Env credentials are per-process (a CI job, a script). Env outranks every
     // other tier, so if one is set it is what `creds` came from: caching it
     // would overwrite the user's own sign-in for this server.
     if keyring_disabled() || env_credentials().is_some() {
-        return;
+        return Remembered::Off;
     }
-    let Some(payload) = credential_payload(creds) else {
-        return;
-    };
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_account(config, remote_name)) {
-        let _ = entry.set_password(&payload);
-    }
+    save_in_keychain(&keyring_account(config, remote_name), creds)
 }
 
 /// Store credentials directly under an explicit server origin, bypassing
@@ -490,16 +528,14 @@ pub fn remember_credentials(
 /// config — exists). Once a repo is later cloned from that same origin,
 /// [`remember_credentials`]'s normal per-remote path reads back from this
 /// same keychain entry, since both key by origin (I11).
-pub fn remember_credentials_for_origin(origin: &str, creds: &takewhale_protocol::Credentials) {
+pub fn remember_credentials_for_origin(
+    origin: &str,
+    creds: &takewhale_protocol::Credentials,
+) -> Remembered {
     if keyring_disabled() {
-        return;
+        return Remembered::Off;
     }
-    let Some(payload) = credential_payload(creds) else {
-        return;
-    };
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, origin) {
-        let _ = entry.set_password(&payload);
-    }
+    save_in_keychain(origin, creds)
 }
 
 /// Store an explicit remote bearer token in the OS keychain (never in
@@ -557,39 +593,31 @@ pub fn resolve_credentials_for_origin(
 
 /// Delete the keychain entry stored under `origin` directly (`takewhale auth
 /// logout` with no local repo/remote context, or an explicit `--server`).
-/// Returns `true` if an entry was actually removed.
-pub fn forget_credentials_for_origin(origin: &str) -> bool {
+pub fn forget_credentials_for_origin(origin: &str) -> Forgotten {
     if keyring_disabled() {
-        return false;
+        return Forgotten::Off;
     }
-    keyring::Entry::new(KEYRING_SERVICE, origin)
-        .ok()
-        .and_then(|e| e.delete_credential().ok())
-        .is_some()
+    delete_from_keychain(origin)
 }
 
 /// Delete both the origin-keyed and (if different) legacy full-URL-keyed
 /// keychain entries for `remote_name` (`takewhale auth logout` run inside a
-/// repo). Returns `true` if either was removed.
-pub fn forget_credentials(config: &takewhale_config::Config, remote_name: &str) -> bool {
+/// repo). Both are tried; a failure of either is the answer.
+pub fn forget_credentials(config: &takewhale_config::Config, remote_name: &str) -> Forgotten {
     if keyring_disabled() {
-        return false;
+        return Forgotten::Off;
     }
     let origin_account = keyring_account(config, remote_name);
-    let origin_removed = keyring::Entry::new(KEYRING_SERVICE, &origin_account)
-        .ok()
-        .and_then(|e| e.delete_credential().ok())
-        .is_some();
+    let origin = delete_from_keychain(&origin_account);
     let legacy_account = legacy_keyring_account(config, remote_name);
-    let legacy_removed = if legacy_account != origin_account {
-        keyring::Entry::new(KEYRING_SERVICE, &legacy_account)
-            .ok()
-            .and_then(|e| e.delete_credential().ok())
-            .is_some()
-    } else {
-        false
-    };
-    origin_removed || legacy_removed
+    if legacy_account == origin_account {
+        return origin;
+    }
+    match (origin, delete_from_keychain(&legacy_account)) {
+        (Forgotten::Failed(why), _) | (_, Forgotten::Failed(why)) => Forgotten::Failed(why),
+        (Forgotten::Removed, _) | (_, Forgotten::Removed) => Forgotten::Removed,
+        _ => Forgotten::Nothing,
+    }
 }
 
 /// True if the server answered 401 Unauthorized (a typed `HttpError` anywhere

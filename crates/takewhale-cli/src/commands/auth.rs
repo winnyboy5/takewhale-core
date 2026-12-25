@@ -30,7 +30,7 @@
 //! surfacing a raw HTTP error.
 
 use crate::output;
-use crate::repo::{CredentialSource, find_repo_root};
+use crate::repo::{CredentialSource, Forgotten, Remembered, find_repo_root};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use dialoguer::{Input, Password};
@@ -551,7 +551,7 @@ impl ServerTarget {
         }
     }
 
-    fn remember(&self, creds: &Credentials) {
+    fn remember(&self, creds: &Credentials) -> Remembered {
         match self {
             ServerTarget::Explicit { origin } => {
                 crate::repo::remember_credentials_for_origin(origin, creds)
@@ -562,8 +562,7 @@ impl ServerTarget {
         }
     }
 
-    /// Returns `true` if a stored credential was actually removed.
-    fn forget(&self) -> bool {
+    fn forget(&self) -> Forgotten {
         match self {
             ServerTarget::Explicit { origin } => crate::repo::forget_credentials_for_origin(origin),
             ServerTarget::FromRepo { config, remote, .. } => {
@@ -893,12 +892,14 @@ async fn login(opts: &LoginOpts) -> Result<()> {
     let client = auth_http_client();
 
     if let Some(creds) = direct_credentials(opts.token.as_deref(), opts.api_key.as_deref()) {
-        target.remember(&creds);
-        output::success(&format!("Stored credential for {}", target.origin()));
+        match not_saved(&target.remember(&creds)) {
+            None => output::success(&format!("Stored credential for {}", target.origin())),
+            Some(why) => output::warning(&why),
+        }
         match fetch_and_print_whoami(&client, target.origin(), &creds).await {
             Ok(Some(who)) => set_login_author(&who.username, &who.email).await,
             Ok(None) => {}
-            Err(e) => output::warning(&format!("stored, but could not verify identity: {e:#}")),
+            Err(e) => output::warning(&format!("could not verify identity: {e:#}")),
         }
         return Ok(());
     }
@@ -944,9 +945,17 @@ async fn login(opts: &LoginOpts) -> Result<()> {
         .await
         .context("failed to parse login response")?;
     let creds = Credentials::Bearer(auth.tokens.access_token.clone());
-    target.remember(&creds);
+    let saved = target.remember(&creds);
 
     if output::machine_mode() {
+        // The app would show "signed in" and the next command would not be.
+        if let Remembered::Failed(why) = &saved {
+            return Err(output::CodedError::new(
+                "keychain_unavailable",
+                format!("signed in, but the sign-in was not saved: {why}"),
+            )
+            .into());
+        }
         set_login_author(&auth.user.username, &auth.user.email).await;
         return output::emit_ok(&AuthReport {
             logged_in: true,
@@ -961,6 +970,9 @@ async fn login(opts: &LoginOpts) -> Result<()> {
     }
 
     output::success(&format!("Logged in as {}", auth.user.username));
+    if let Some(why) = not_saved(&saved) {
+        output::warning(&why);
+    }
     output::detail("Server", target.origin());
     output::detail("Role", &format!("{:?}", auth.user.role));
     output::detail(
@@ -969,6 +981,18 @@ async fn login(opts: &LoginOpts) -> Result<()> {
     );
     set_login_author(&auth.user.username, &auth.user.email).await;
     Ok(())
+}
+
+/// Why the next command will not find this sign-in; `None` when it was saved.
+fn not_saved(saved: &Remembered) -> Option<String> {
+    let why = match saved {
+        Remembered::Saved => return None,
+        Remembered::Off => {
+            "saving is switched off (TAKEWHALE_NO_KEYRING) or a credential variable is set"
+        }
+        Remembered::Failed(why) => why,
+    };
+    Some(format!("The sign-in was not saved on this computer: {why}"))
 }
 
 fn direct_credentials(token: Option<&str>, api_key: Option<&str>) -> Option<Credentials> {
@@ -1036,9 +1060,17 @@ async fn register(opts: &RegisterOpts) -> Result<()> {
         .await
         .context("failed to parse registration response")?;
     let creds = Credentials::Bearer(auth.tokens.access_token.clone());
-    target.remember(&creds);
+    let saved = target.remember(&creds);
 
     if output::machine_mode() {
+        // Its own code: registering again would fail, signing in will not.
+        if let Remembered::Failed(why) = &saved {
+            return Err(output::CodedError::new(
+                "account_created_not_saved",
+                format!("account created, but the sign-in was not saved: {why}. Sign in."),
+            )
+            .into());
+        }
         set_login_author(&auth.user.username, &auth.user.email).await;
         return output::emit_ok(&AuthReport {
             logged_in: true,
@@ -1055,6 +1087,9 @@ async fn register(opts: &RegisterOpts) -> Result<()> {
         "Registered and logged in as {}",
         auth.user.username
     ));
+    if let Some(why) = not_saved(&saved) {
+        output::warning(&why);
+    }
     output::detail("Server", target.origin());
     output::detail("Role", &format!("{:?}", auth.user.role));
     output::detail(
@@ -1148,17 +1183,13 @@ async fn whoami(opts: &ServerOpts) -> Result<()> {
 }
 
 async fn logout(opts: &LogoutOpts) -> Result<()> {
-    let mut removed = 0usize;
+    let mut results = Vec::new();
 
     // A single-server logout needs a target; `--all` is a best-effort sweep and
     // must not require a repo or --server (it's the escape hatch for clearing a
     // stale credential from anywhere).
     match resolve_server_target(&opts.server).await {
-        Ok(target) => {
-            if target.forget() {
-                removed += 1;
-            }
-        }
+        Ok(target) => results.push(target.forget()),
         Err(e) => {
             if !opts.all {
                 return Err(e);
@@ -1177,11 +1208,36 @@ async fn logout(opts: &LogoutOpts) -> Result<()> {
             && let Ok(config) = takewhale_config::Config::load(&repo_root).await
         {
             for name in config.list_remotes() {
-                if crate::repo::forget_credentials(&config, &name) {
-                    removed += 1;
-                }
+                results.push(crate::repo::forget_credentials(&config, &name));
             }
         }
+    }
+
+    // Every entry was tried; one that is still there is not "signed out".
+    let failed: Vec<&str> = results
+        .iter()
+        .filter_map(|r| match r {
+            Forgotten::Failed(why) => Some(why.as_str()),
+            _ => None,
+        })
+        .collect();
+    let removed = results
+        .iter()
+        .filter(|r| matches!(r, Forgotten::Removed))
+        .count();
+    if !failed.is_empty() {
+        let also = match removed {
+            0 => String::new(),
+            n => format!(" ({n} stored sign-in(s) removed)"),
+        };
+        return Err(output::CodedError::new(
+            "keychain_unavailable",
+            format!(
+                "not signed out: the password store did not delete the sign-in: {}{also}",
+                failed.join("; ")
+            ),
+        )
+        .into());
     }
 
     if output::machine_mode() {
@@ -1190,7 +1246,9 @@ async fn logout(opts: &LogoutOpts) -> Result<()> {
             ..auth_report("logout", None)
         });
     }
-    if removed == 0 {
+    if results.iter().any(|r| matches!(r, Forgotten::Off)) {
+        output::info("Nothing is saved on this computer: saving sign-ins is switched off");
+    } else if removed == 0 {
         output::info("No stored credential found");
     } else {
         output::success(&format!("Removed {removed} stored credential(s)"));

@@ -479,8 +479,9 @@ impl ConfigCmd {
 
             ConfigSubcommand::Unset(opts) => {
                 let (spec, segs) = lookup(&opts.key)?;
-                clear_value(&cfg, &mut doc, spec, &segs);
+                let cleared = clear_value(&cfg, &mut doc, spec, &segs);
                 commit_doc(&path, &doc).with_context(|| format!("Failed to save {}", opts.key))?;
+                cleared?;
                 if output::machine_mode() {
                     return output::emit_ok(&ConfigReport {
                         action: "unset".into(),
@@ -862,11 +863,25 @@ fn store_value(
 }
 
 /// The one place a `config unset` is applied; see [`store_value`].
-fn clear_value(cfg: &Config, doc: &mut DocumentMut, _spec: &KeySpec, segs: &[String]) {
-    if let Some(name) = remote_token_name(segs) {
-        crate::repo::forget_credentials(cfg, name);
-    }
+/// The config copy is removed also when the keychain refuses: save `doc`
+/// first, then report the error.
+fn clear_value(
+    cfg: &Config,
+    doc: &mut DocumentMut,
+    _spec: &KeySpec,
+    segs: &[String],
+) -> Result<()> {
     remove_item(doc, segs);
+    if let Some(name) = remote_token_name(segs)
+        && let crate::repo::Forgotten::Failed(why) = crate::repo::forget_credentials(cfg, name)
+    {
+        return Err(crate::output::CodedError::new(
+            "keychain_unavailable",
+            format!("the password store did not delete the token: {why}"),
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn set_item(doc: &mut DocumentMut, segs: &[String], item: Item) -> Result<()> {
@@ -1266,11 +1281,12 @@ mod tests {
         let (spec, segs) = lookup("remotes.origin.token").unwrap();
         let item = coerce(spec, "s3cret").unwrap();
         let r = store_value(&cfg, &mut d, spec, &segs, item, "s3cret");
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("TAKEWHALE_NO_KEYRING") };
         assert!(r.is_err(), "token must not fall back to plaintext");
         assert!(!d.to_string().contains("s3cret"));
-        clear_value(&cfg, &mut d, spec, &segs);
+        let cleared = clear_value(&cfg, &mut d, spec, &segs);
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::remove_var("TAKEWHALE_NO_KEYRING") };
+        cleared.unwrap();
         assert!(!d.to_string().contains("old"));
     }
 
