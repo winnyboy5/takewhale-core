@@ -2,7 +2,7 @@
 # Generalizes dev-tests\standalone-deep-v11\scripts\run_remote.ps1 onto the qa-suite contract.
 # For each backend in $QA.Backends: start a per-run takewhale-server (scripts\lib\remote.ps1),
 # push a mixed fixture set, clone, hash-parity, fetch, pull, single-file download, branch
-# delete on remote, tag push/pull, partial clone (#154, #180). Missing credentials -> backend recorded as SKIP, phase
+# delete on remote, tag push/pull, partial clone (#154, #180), timed small-file push. Missing credentials -> backend recorded as SKIP, phase
 # still passes; any parity/op failure on a non-skipped backend fails the phase.
 #
 # Output: $QA.Logs\remote_results.tsv (backend, op, sizeMB, sec, MBps, parity, detail)
@@ -75,6 +75,46 @@ function New-QaEditedCopy([string]$Src, [string]$Dst, [int]$N) {
     $fs.Position = [int64]$N * 1000
     $fs.Write($b, 0, $b.Length)
   } finally { $fs.Dispose() }
+}
+
+# Severe slowdowns only: v0.9 pushed small files to Google 15-18x slower than v0.8, unnoticed.
+# 40s for all backends, 300 files, 2026-12-26: AWS 3.5s, Azure 1.0s, Google 7.2s in this gate,
+# so Google must slow about 5.6x to fail. Slow build: stopped at the 90s push timeout (about
+# 150s estimated from 60-file runs).
+function Test-QaSmallFilePush([string]$Backend) {
+  $limit = 40
+  $files = 300
+  $fsrv = $null
+  try {
+    $fsrv = Start-QaServer -Backend $Backend -Phase $Phase
+    $src = New-SandboxRepo "remote-small-$Backend" $Phase
+    # one seeded stream, so every file is a different object
+    $rnd = New-Object System.Random(61200)
+    $bytes = New-Object byte[] 900
+    foreach ($i in 1..$files) {
+      $rnd.NextBytes($bytes)
+      [IO.File]::WriteAllBytes((Join-Path $src "small_$i.bin"), $bytes)
+    }
+    $a = Invoke-TW $src @("add", ".") $Phase
+    $c = Invoke-TW $src @("commit", "-m", "small files") $Phase
+    $m = Invoke-TW $src @("remote", "add", "origin", $fsrv.Url) $Phase
+    if (($a.Exit -ne 0) -or ($c.Exit -ne 0) -or ($m.Exit -ne 0)) {
+      Rec $Backend "small-file-push" "" "" $false "setup failed: add=$($a.Exit) commit=$($c.Exit) remote=$($m.Exit)"
+      return
+    }
+    $r = Invoke-TW $src @("push", "origin") $Phase -TimeoutSec 90
+    # the CLI count is what the client collected to send, not what the server confirmed;
+    # fewer than $files means nothing was measured, unparseable counts as -1
+    $objects = -1
+    if ($r.Out -match '(\d+)\s+objects\s+sent') { $objects = [int]$Matches[1] }
+    Rec $Backend "small-file-push" 0.26 $r.Sec (($r.Exit -eq 0) -and ($r.Sec -le $limit) -and ($objects -ge $files)) `
+      "files=$files objects=$objects sec=$($r.Sec) limit=$limit exit=$($r.Exit)"
+  } catch {
+    if ("$_" -match "^SKIP:") { Rec $Backend "small-file-push" "" "" "SKIP" "$_" }
+    else { Rec $Backend "small-file-push" "" "" $false "unexpected error: $_" }
+  } finally {
+    Stop-QaServer $fsrv
+  }
 }
 
 # The --machine envelope (or $null) out of Invoke-TW output that also carries progress lines.
@@ -355,6 +395,8 @@ foreach ($backend in $QA.Backends) {
     Stop-QaServer $srv
   }
 }
+
+foreach ($backend in $QA.Backends) { Test-QaSmallFilePush $backend }
 
 }  # end if (-not $Only): backend matrix
 
