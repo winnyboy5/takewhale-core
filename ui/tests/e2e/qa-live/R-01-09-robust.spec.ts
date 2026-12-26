@@ -39,16 +39,16 @@ test('R-01 Cancel mid-add, then retry', async () => {
   rec.note(`changes: ${JSON.stringify(await changes(page))}`)
   for (const at of [30, 80]) {
     let seen = 0
+    let clicked = false
     const t0 = Date.now()
     await rec.step(`Include all, then Cancel at about ${at}%`, async () => {
       await page.getByRole('button', { name: 'Include all', exact: true }).click()
       for (let i = 0; i < 400; i++) { await page.waitForTimeout(150); const s = await sampleProgress(page, t0); const pct = Number(s.bar); if (!Number.isNaN(pct)) seen = pct; if (seen >= at) break; if (i > 20 && !s.pill) break }
       await rec.shot(`at ${seen}%`)
-      const cancel = page.getByRole('button', { name: /^Cancel/ }).first()
+      const cancel = page.getByRole('button', { name: 'Stop including', exact: true })
       rec.note(`cancel control: visible=${await cancel.isVisible().catch(() => false)} at bar=${seen} after ${Date.now() - t0} ms`)
       const t1 = Date.now()
-      if (!(await cancel.isVisible().catch(() => false))) await page.locator('[data-activity-pill]').click().catch(() => {})
-      await page.getByRole('button', { name: /^Cancel/ }).first().click({ timeout: 5000 }).catch(() => rec.note('no Cancel button could be clicked'))
+      clicked = await cancel.click({ timeout: 5000 }).then(() => true, () => false)
       for (let i = 0; i < 100 && pidsOf('takewhale.exe').length; i++) await page.waitForTimeout(100)
       rec.note(`after Cancel: the CLI process ended within ${Date.now() - t1} ms; still running: ${pidsOf('takewhale.exe').length}`)
       await page.waitForTimeout(2500)
@@ -57,6 +57,8 @@ test('R-01 Cancel mid-add, then retry', async () => {
     const al = await alerts(page)
     rec.note(`after cancel at ${seen}%: ${JSON.stringify(c)} | ${al} | leftovers ${leftovers(dir).join(', ') || 'none'}`)
     rec.check(seen >= at - 15 && seen < 100, `BUG-038: staging can be cancelled; the add was really cancelled mid-way (bar at ${seen}%)`)
+    rec.check(clicked, 'the "Stop including" button could be clicked')
+    rec.check(c.staged < files.length, 'the cancel stopped the add before all files were included', JSON.stringify(c))
     rec.check(pidsOf('takewhale.exe').length === 0, 'no CLI process is left running')
     rec.check(!raw(al), 'the cancel is reported in plain words', al)
     rec.check(c.total === files.length, 'all files are still listed as changes', JSON.stringify(c))
