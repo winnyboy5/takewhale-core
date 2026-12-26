@@ -129,6 +129,7 @@ A pack bundles many chunks into one stored file.
 | `TAKEWHALE_CLOUD_PACKS` | Send chunks in packs. `0` sends them one by one. | `1` (on) |
 | `TAKEWHALE_PACK_BYTES` | Largest pack, in bytes | `67108864` (64 MiB) |
 | `TAKEWHALE_PACK_CHUNKS` | Most chunks in one pack | `1024` |
+| `TAKEWHALE_METADATA_PACK_BYTES` | Most object content in one pack of versions, folder lists and small files that `push` sends, in bytes. A larger object goes in a pack of its own. Keep it below 2 GiB: the server refuses larger requests | `1073741824` (1 GiB) |
 | `TAKEWHALE_PACK_UPLOAD_CONCURRENCY` | Packs uploaded at once | `8` |
 | `TAKEWHALE_PACK_BUILDER_CONCURRENCY` | Packs built at once | `2` |
 | `TAKEWHALE_REPACK_CHUNKS` | `gc --repack` bundles loose chunks into packs. `0` turns it off. | `1` (on) |

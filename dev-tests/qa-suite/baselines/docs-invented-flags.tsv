@@ -1,5 +1,5 @@
 metric	value
-invented_flags	17
+invented_flags	19
 # 108 -> 4 over the 2026-08-25 docs truth-up.
 # All 4 remaining are FALSE POSITIVES of a per-page lexical gate, verified
 # individually against --help:
@@ -24,3 +24,6 @@ invented_flags	17
 #   `pull --continue`, `merge --abort`, `clone --partial`, `merge --strategy`
 #   push cites `clone --partial`; rebase cites `push --force-with-lease`
 #   tag cites `push --tags`
+#
+# 17 -> 19 on 2026-12-26: rebase cites `restore --yes --source <commit>`, both
+# checked against `restore --help`. Same kind of false positive.

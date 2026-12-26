@@ -166,6 +166,7 @@ faster on cloud storage.
 | `TAKEWHALE_CLOUD_PACKS` | `1` (on) | Uses packs for push and pull. `0` sends chunks one by one. |
 | `TAKEWHALE_PACK_BYTES` | `67108864` (64 MiB) | Largest size of one pack. |
 | `TAKEWHALE_PACK_CHUNKS` | `1024` | Most chunks in one pack. |
+| `TAKEWHALE_METADATA_PACK_BYTES` | `1073741824` (1 GiB) | Most object content in one pack of versions, folder lists and small files that `push` sends to the server. A larger object goes in a pack of its own. The server refuses a request over 2 GiB. |
 | `TAKEWHALE_PACK_BUILDER_CONCURRENCY` | `2` | Packs built at once on the client. |
 | `TAKEWHALE_PACK_UPLOAD_CONCURRENCY` | `8` | Packs uploaded at once from the client. |
 | `TAKEWHALE_PACK_PROXY_BATCH` | `1` (on) | Fetches small chunks in batches through the server. `0` turns it off. |
