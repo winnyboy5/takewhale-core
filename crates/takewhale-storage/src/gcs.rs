@@ -25,8 +25,12 @@
 //!
 //! ## Retry
 //!
-//! `Storage` (data plane: put/get) uses `AlwaysRetry.with_attempt_limit(max_retries)`
-//! so upload/download failures are retried up to `GcsConfig::max_retries` times.
+//! `Storage` (data plane: put/get) uses
+//! `AnswerPermanent.with_attempt_limit(max_retries)` (see [`AnswerPermanent`]),
+//! so upload/download failures are retried up to `GcsConfig::max_retries`
+//! times. "Not found" (and a write-once 412) is an answer and is never retried:
+//! every new object is preceded by reads of keys that do not exist yet, and
+//! backing off on each one made small-file pushes over 10x slower.
 //!
 //! `StorageControl` (gRPC control plane: exists/delete/list) uses
 //! [`ControlPlaneRetry`], a policy written for this exact call pattern.
@@ -227,6 +231,15 @@ impl GcsBackend {
         format!("projects/_/buckets/{}", self.config.bucket_name)
     }
 
+    /// The data-plane client builder, retry policy included.
+    fn storage_builder(
+        config: &GcsConfig,
+    ) -> google_cloud_storage::builder::storage::ClientBuilder {
+        Storage::builder()
+            .with_resumable_upload_threshold(config.resumable_threshold)
+            .with_retry_policy(AnswerPermanent.with_attempt_limit(config.max_retries))
+    }
+
     /// Build both clients with the current `GcsConfig` retry / threshold settings.
     ///
     /// When `creds` is `Some`, it is passed explicitly to both builders via
@@ -237,9 +250,7 @@ impl GcsBackend {
         config: &GcsConfig,
         creds: Option<google_cloud_auth::credentials::Credentials>,
     ) -> anyhow::Result<(Storage, StorageControl)> {
-        let mut storage_builder = Storage::builder()
-            .with_resumable_upload_threshold(config.resumable_threshold)
-            .with_retry_policy(AlwaysRetry.with_attempt_limit(config.max_retries));
+        let mut storage_builder = Self::storage_builder(config);
 
         // StorageControl (gRPC control plane: exists/delete/list). NOT AlwaysRetry
         // - that retries NOT_FOUND, which exists() relies on as a fast "absent"
@@ -627,18 +638,22 @@ impl RetryPolicy for ControlPlaneRetry {
     }
 }
 
-/// Wraps a policy so an HTTP 412 is permanent: a write-once
-/// (`ifGenerationMatch=0`) write that finds the object already there is
-/// answered 412, which is a final answer, not a failure to back off from.
+/// Data-plane retry policy: `AlwaysRetry`, except that a final answer is
+/// permanent, not a failure to back off from: "not found" (a missing object on
+/// a read, a missing bucket on a write), and the HTTP 412 a write-once
+/// (`ifGenerationMatch=0`) write gets when the object is already there.
+///
+/// Decorate with `.with_attempt_limit(...)`; this type does not bound attempts
+/// itself.
 #[derive(Clone, Debug)]
-struct PreconditionPermanent<P>(P);
+struct AnswerPermanent;
 
-impl<P: RetryPolicy> RetryPolicy for PreconditionPermanent<P> {
+impl RetryPolicy for AnswerPermanent {
     fn on_error(&self, state: &RetryState, error: GaxError) -> RetryResult {
-        if error.http_status_code() == Some(412) {
+        if GcsBackend::is_not_found(&error) || error.http_status_code() == Some(412) {
             return RetryResult::Permanent(error);
         }
-        self.0.on_error(state, error)
+        AlwaysRetry.on_error(state, error)
     }
 }
 
@@ -768,11 +783,7 @@ impl GcsBackend {
 
         let mut req = self.storage.write_object(&bucket_path, key, payload);
         if write_once {
-            req = req
-                .set_if_generation_match(0)
-                .with_retry_policy(PreconditionPermanent(
-                    AlwaysRetry.with_attempt_limit(self.config.max_retries),
-                ));
+            req = req.set_if_generation_match(0);
         }
         match req.send_buffered().await {
             Ok(_) => {}
@@ -959,8 +970,8 @@ impl StorageBackend for GcsBackend {
     /// copy. The SDK selects simple vs resumable upload based on
     /// `resumable_threshold` (set on the client builder).
     ///
-    /// Retry is handled by the SDK's built-in retry policy (capped via
-    /// `AlwaysRetry.with_attempt_limit`).
+    /// Retry is handled by the SDK, with the client's [`AnswerPermanent`] policy
+    /// (capped via `with_attempt_limit`).
     async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
         self.write(key, data, false).await?;
         Ok(())
@@ -1785,11 +1796,13 @@ mod tests {
         );
     }
 
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     /// Throwaway test key shared with `tests/gcs_emulator_tests.rs`; it signs
     /// locally and is never sent anywhere.
     const TEST_SA_JSON: &str = include_str!("../tests/fixtures/gcs_test_service_account.json");
 
-    // ---- PreconditionPermanent --------------------------------------------
+    // ---- AnswerPermanent ---------------------------------------------------
 
     /// A write-once `ifGenerationMatch=0` write that lands on an existing object
     /// is answered 412. That is the answer, not a failure: retrying it only
@@ -1799,7 +1812,7 @@ mod tests {
         use google_cloud_gax::error::Error as GaxError;
         use google_cloud_gax::retry_policy::RetryPolicy;
         use google_cloud_gax::retry_state::RetryState;
-        let policy = PreconditionPermanent(AlwaysRetry);
+        let policy = AnswerPermanent;
         let http = |code| GaxError::http(code, Default::default(), Default::default());
         assert!(
             policy
@@ -1810,6 +1823,113 @@ mod tests {
             policy.on_error(&RetryState::new(true), http(503)),
             RetryResult::Continue(_)
         ));
+    }
+
+    #[test]
+    fn not_found_is_permanent_and_the_attempt_limit_still_applies() {
+        use google_cloud_gax::error::Error as GaxError;
+        use google_cloud_gax::error::rpc::Status;
+        use google_cloud_gax::retry_state::RetryState;
+        let policy = AnswerPermanent.with_attempt_limit(3);
+        let http = |code| GaxError::http(code, Default::default(), Default::default());
+        let first = RetryState::new(true).set_attempt_count(1_u32);
+        let last = RetryState::new(true).set_attempt_count(3_u32);
+        assert!(policy.on_error(&first, http(404)).is_permanent());
+        let status = GaxError::service(Status::default().set_code(Code::NotFound));
+        assert!(policy.on_error(&first, status).is_permanent());
+        assert!(matches!(
+            policy.on_error(&first, http(503)),
+            RetryResult::Continue(_)
+        ));
+        assert!(matches!(
+            policy.on_error(&last, http(503)),
+            RetryResult::Exhausted(_)
+        ));
+    }
+
+    /// A local HTTP server answering `statuses` in order (the last one repeats),
+    /// and a backend whose data-plane client is the production builder aimed at
+    /// it. The counter is the number of requests received.
+    async fn stub_gcs(statuses: &'static [u16]) -> (GcsBackend, Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let n = seen.fetch_add(1, Ordering::SeqCst);
+                let status = statuses[n.min(statuses.len() - 1)];
+                let mut req = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => req.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                let body = if status == 200 { "hello" } else { "" };
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nx-goog-generation: 1\r\n\
+                     connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                // Drain an upload body: closing on unread bytes resets the
+                // connection before the client has read the answer.
+                tokio::spawn(
+                    async move { while sock.read(&mut chunk).await.is_ok_and(|n| n > 0) {} },
+                );
+            }
+        });
+        let creds = google_cloud_auth::credentials::anonymous::Builder::new().build();
+        let config = GcsConfig::new("project", "bucket");
+        let storage = GcsBackend::storage_builder(&config)
+            .with_endpoint(&endpoint)
+            .with_credentials(creds.clone())
+            .build()
+            .await
+            .unwrap();
+        let control = StorageControl::builder()
+            .with_endpoint(&endpoint)
+            .with_credentials(creds)
+            .build()
+            .await
+            .unwrap();
+        let backend = GcsBackend {
+            storage: Arc::new(storage),
+            control: Arc::new(control),
+            config,
+            upload_semaphore: GcsBackend::build_upload_semaphore(),
+            attested_objects: Default::default(),
+            signer: None,
+        };
+        (backend, hits)
+    }
+
+    #[tokio::test]
+    async fn get_of_a_missing_key_is_one_request() {
+        let (backend, hits) = stub_gcs(&[404]).await;
+        let err = backend.get("deltas/new.meta").await.unwrap_err();
+        assert!(err.to_string().contains("object not found"), "{err}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn get_still_retries_a_503() {
+        let (backend, hits) = stub_gcs(&[503, 200]).await;
+        assert_eq!(backend.get("key").await.unwrap(), b"hello");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn put_new_answered_412_is_one_request_and_already_there() {
+        let (backend, hits) = stub_gcs(&[412]).await;
+        let outcome = backend.put_new("key", b"data").await.unwrap();
+        assert_eq!(outcome, crate::PutOutcome::AlreadyThere);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     // ---- ControlPlaneRetry -------------------------------------------------
