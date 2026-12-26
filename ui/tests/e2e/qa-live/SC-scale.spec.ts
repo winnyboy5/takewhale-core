@@ -10,6 +10,8 @@ import { startServer } from './server'
 // Reduced Scale tier, CLI only: SC-01 file-count curve, SC-03 history length, SC-05 concurrent clients.
 const NOKEY = { TAKEWHALE_NO_KEYRING: '1' }
 const row = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `${k}=${v}`).join(' ')
+// An empty list gives NaN, so a check on it fails.
+const median = (a: number[]) => { const s = [...a].sort((x, y) => x - y); return (s[(s.length - 1) >> 1]! + s[s.length >> 1]!) / 2 }
 
 test('SC-01 File-count curve: 1k, 10k, 50k files', async () => {
   const rec = await Recorder.start('SC-01', 'file-count-curve')
@@ -53,14 +55,23 @@ test('SC-03 History length: 1,000 versions', async () => {
   const run = (...a: string[]) => rec.cli(dir, a, { quietFrame: true })
   await run('init')
   const t0 = Date.now(); const marks: string[] = []
+  // add + commit are 2 clean-up triggers and a scan runs every 100 (auto_gc.rs), so every 50th save is a scan save.
+  const plain: number[] = []; const scans: { i: number; ms: number }[] = []
+  // The counter file is set to 0 by a scan and grows by 1 per trigger, so any other value means a scan moved.
+  const counter = join(dir, '.takewhale', 'auto-gc-counter'); const offScan: string[] = []
   for (let i = 1; i <= 1000; i++) {
     writeFileSync(join(dir, 'notes.txt'), `version ${i}\n`)
     if (i % 100 === 1) cpSync(join(CORPUS, `creative-pairs/ai/banner_v${1 + (Math.floor(i / 100) % 4)}.ai`), join(dir, 'art/banner.ai'))
     const a = await run('add', '--all'); const c = await run('commit', '-m', `v${i}`)
     if (c.code !== 0) { rec.check(false, `commit ${i} works`, flat(c.stdout + c.stderr).slice(-200)); break }
+    const count = existsSync(counter) ? readFileSync(counter, 'utf8').trim() : 'no file'
+    if (count !== String((i % 50) * 2)) offScan.push(`${i} (counter ${count})`)
+    if (i % 50 === 0) scans.push({ i, ms: c.ms }); else plain.push(c.ms)
     if (i === 10 || i % 250 === 0) marks.push(`at ${i}: add ${a.ms} ms, commit ${c.ms} ms`)
   }
-  rec.note(`1,000 versions made in ${((Date.now() - t0) / 1000).toFixed(0)} s | ${marks.join(' | ')}`)
+  const first = median(plain.slice(0, 100)); const last = median(plain.slice(-100)); const scan = median(scans.filter((s) => s.i > 750).map((s) => s.ms))
+  const medians = `median commit: ordinary first 100 ${first} ms, last 100 ${last} ms, scan saves in the last 250 ${scan} ms`
+  rec.note(`1,000 versions made in ${((Date.now() - t0) / 1000).toFixed(0)} s | ${marks.join(' | ')} | ${medians}`)
   const log = await run('log', '--machine'); const log10 = await run('log', '-n', '10'); const reflog = await run('reflog'); const fsck = await run('fsck', '--full'); const gc = await run('gc')
   const n = (log.stdout.match(/"oid":/g) ?? []).length
   rec.note(`log (all): ${log.ms} ms, ${n} entries in one page, peak ${Math.round(log.peakMb)} MB | log -n 10: ${log10.ms} ms | reflog: ${reflog.ms} ms | fsck --full: ${fsck.ms} ms | gc: ${gc.ms} ms, exit ${gc.code}`)
@@ -68,8 +79,9 @@ test('SC-03 History length: 1,000 versions', async () => {
   rec.check(old.stdout.includes('version 1'), 'the first of 1,000 versions is still readable', flat(old.stdout + old.stderr).slice(0, 120))
   const store = walk(join(dir, '.takewhale'), () => false)
   rec.note(`store: ${store.length} files, ${(store.reduce((s, f) => s + statSync(f).size, 0) / 1e6).toFixed(1)} MB for 1,000 versions of a 1-line file plus 10 banner changes`)
-  const m = marks.map((x) => Number(x.match(/commit (\d+) ms/)![1]))
-  rec.check(m[m.length - 1]! <= Math.max(m[0]! * 4, 400), 'commit time at version 1,000 is not much slower than at version 10', marks.join(' | '))
+  rec.check(last <= Math.max(first * 2, 250), 'ordinary commits near version 1,000 are not much slower than the first ones', medians)
+  rec.check(scan <= 3000, 'commits that run the clean-up scan stay within 3 s near version 1,000', medians)
+  rec.check(offScan.length === 0, 'the clean-up scan runs on every 50th commit and nowhere else', `${offScan.length} saves off: ${offScan.slice(0, 20).join(', ')}`)
   rec.check(fsck.code === 0 && gc.code === 0, 'fsck --full and gc pass on 1,000 versions')
   rmSync(dir, { recursive: true, force: true })
   await rec.finish(); await closeTerm()

@@ -15,6 +15,12 @@ const NOISE = /panicked at|thread '.*' panicked|RUST_BACKTRACE|called `(Option|R
 const esc = (s: string) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)
 const pad = (n: number) => String(n).padStart(3, '0')
 
+// command.lock, chunks.lock, gc.lock (crates/takewhale-cli/src/chunks_lock.rs), lazy-refs.lock
+// (crates/takewhale-versioning/src/lazy_refs.rs) and promised.lock (crates/takewhale-versioning/src/partial.rs)
+// are OS file locks that the product opens with create(true) and never removes; deleting a lock file would
+// race with its waiters. They are not leftovers.
+export const PERSISTENT_LOCKS = new Set(['command.lock', 'chunks.lock', 'gc.lock', 'lazy-refs.lock', 'promised.lock'])
+
 let term: { browser: Browser; page: Page } | null = null
 async function termPage(): Promise<Page> {
   if (!term) {
@@ -277,12 +283,9 @@ killed by the harness after ${opts.timeoutMs} ms`; killTree(p.pid!) }, opts.time
         out = `${x.stdout ?? ''}${x.stderr ?? ''}`
       }
       a.push({ ok: code === 0, what: `ambient: fsck --quick ${repo}`, detail: code === 0 ? undefined : out.slice(-400) })
-      // command.lock, chunks.lock and gc.lock are persistent OS file locks that the CLI opens with create(true)
-      // and never removes (crates/takewhale-cli/src/chunks_lock.rs); deleting a lock file would race with its
-      // waiters. They are not leftovers. Any other *.lock still fails; add_releases_its_locks (add.rs) checks
-      // that add leaves no chunks.lock or gc.lock guard held. It does not check command.lock, which a command
-      // holds until it exits or calls release_command.
-      const PERSISTENT_LOCKS = new Set(['command.lock', 'chunks.lock', 'gc.lock'])
+      // The files in PERSISTENT_LOCKS stay on purpose. Any other *.lock still fails; add_releases_its_locks (add.rs)
+      // checks that add leaves no chunks.lock or gc.lock guard held. It does not check command.lock, which a
+      // command holds until it exits or calls release_command.
       const junk = readdirSync(join(repo, '.takewhale')).filter((f) => /\.(tmp|partial)$|\.lock$/.test(f) && !PERSISTENT_LOCKS.has(f))
       a.push({ ok: junk.length === 0, what: `ambient: no leftover temp or lock files in ${repo}\\.takewhale`, detail: junk.join(',') })
     }

@@ -1,10 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { test, type Page } from '@playwright/test'
 import { CLI, CLI_ENV, CORPUS, DESKTOP, SERVER, WORK, CDP_PORT, cdpUp, killApp, launchApp, pidsOf, readState, waitFor } from './env'
 import { ensureBig } from './big'
-import { Recorder, closeTerm, workDir } from './rec'
+import { PERSISTENT_LOCKS, Recorder, closeTerm, workDir } from './rec'
 import { flat, go, openRepo, sampleProgress, store, toWelcome, visibleErrors } from './gui'
 import { intCheck, sha256, walk } from './integrity'
 
@@ -14,8 +14,8 @@ const raw = (s: string) => /os error|panicked|exit code|stderr|\bErr\(|protocol|
 const put = (dir: string, file: string, body: string | { from: string }) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); if (typeof body === 'string') writeFileSync(join(dir, file), body); else cpSync(join(CORPUS, body.from), join(dir, file)) }
 async function open(page: Page, dir: string, route: string) { await toWelcome(page); await openRepo(page, dir); await go(page, route); await page.waitForTimeout(2500) }
 const changes = (page: Page) => store<{ total: number; staged: number; unstaged: number }>(page, 'changes', 's.counts')
-// command.lock, chunks.lock and gc.lock are persistent OS file locks (crates/takewhale-cli/src/chunks_lock.rs), not leftovers.
-const leftovers = (dir: string) => walk(join(dir, '.takewhale'), () => false).filter((f) => /\.lock$|\.tmp$|index\.lock|\.partial$/i.test(f) && !/(^|[\\/])(command|chunks|gc)\.lock$/i.test(f)).map((f) => f.slice(dir.length + 1))
+// The persistent lock files (PERSISTENT_LOCKS in rec.ts) are not leftovers.
+const leftovers = (dir: string) => walk(join(dir, '.takewhale'), () => false).filter((f) => /\.lock$|\.tmp$|index\.lock|\.partial$/i.test(f) && !PERSISTENT_LOCKS.has(basename(f))).map((f) => f.slice(dir.length + 1))
 /** A repository holding the large video files of work/big as NEW, unsaved files. */
 function bigRepo(rec: Recorder, name: string): { dir: string; files: { rel: string; n: number }[] } {
   const dir = workDir(name)
