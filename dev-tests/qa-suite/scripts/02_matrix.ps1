@@ -230,6 +230,11 @@ foreach ($item in $selected) {
     $argv += $filtered
   }
   if ($r.cmd -eq "init") { $argv += "init-sub-$i" }
+  # `download` refuses an existing output file without --force. The --force row keeps
+  # f1.svg so it tests a real replace; every other download row starts without its output.
+  if ($r.cmd -eq "download" -and $flagTok -ne "--force") {
+    Remove-Item -Force (Join-Path $sb "f1.svg"), (Join-Path $QA.Work "mx-out.bin") -EA SilentlyContinue
+  }
 
   Write-QaLog $Phase "ROW $i : takewhale $($argv -join ' ')"
   # `auth` prompts interactively (dialoguer Input/Password); so does a bare `key

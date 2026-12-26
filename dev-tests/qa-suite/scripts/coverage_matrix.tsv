@@ -27,6 +27,7 @@ add	--no-chunking	no	OK
 add	--no-delta	no	OK
 add	--no-parallel	no	OK
 add	-j,--jobs	yes	OK
+add	--keep-markers	no	OK
 commit	-(bare invocation)	no	ERROR
 commit	-m,--message	yes	ERROR
 commit	-e,--edit	no	ERROR
@@ -60,6 +61,7 @@ fetch	-p,--prune	no	EXPECTED-ERR
 download	-(bare invocation)	no	OK
 download	--ref	yes	OK
 download	-o,--output	yes	OK
+download	--force	no	OK
 media	-(bare invocation)	no	USAGE
 media info	-(bare invocation)	no	OK
 media info	--json	no	OK
