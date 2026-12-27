@@ -85,6 +85,19 @@
 #   1.97.1), so the affected backend is never compiled. Remove when
 #   ed25519-dalek moves to curve25519-dalek 5.1, or if a nightly build appears.
 #
+# RUSTSEC-2026-0724: zbus 5.18.0, a message header field with an unknown code
+#   makes zbus stop reading the connection (D-Bus denial of service). Ignored
+#   2026-12-27. Fixed only in zbus >= 6.9.0. zbus 5 enters through two Linux-only
+#   paths: keyring 4.2 -> zbus-secret-service-keyring-store 1.x -> zbus ^5
+#   (CLI credential storage) and tauri-plugin-single-instance 2.5.5 -> zbus ^5
+#   (desktop app). No stable release of either moves to zbus 6: keyring 5 is
+#   alpha only, and tauri-plugin-single-instance 3.0 alphas still require
+#   zbus ^5 (and tauri 3). Exposure is small: both use the per-user session bus,
+#   so only a process already running as the same user can send the message,
+#   and the effect is that this one process loses D-Bus (keychain lookups or
+#   single-instance focus fail) until restarted. Windows and macOS never load
+#   zbus. Recheck when keyring 5 or tauri-plugin-single-instance moves to zbus 6.
+#
 # Review date: 2026-12-01
 ignore = [
     "RUSTSEC-2026-0387",
@@ -97,4 +110,5 @@ ignore = [
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
     "RUSTSEC-2026-0620",
+    "RUSTSEC-2026-0724",
 ]
