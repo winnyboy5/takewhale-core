@@ -631,6 +631,17 @@ url = "{}"
                         Some(takewhale_protocol::FILTER_LARGE),
                     )
                     .await?
+            } else if resuming
+                && remote_refs
+                    .capabilities
+                    .iter()
+                    .any(|c| c == takewhale_protocol::CAPABILITY_STRUCTURE)
+            {
+                // #236: ask only for what the interrupted attempt did not
+                // store (or stored damaged), not for everything again.
+                let tip = takewhale_versioning::Oid::from_hex(&remote_ref.oid)
+                    .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
+                client.resume_clone_objects(&odb, &tip).await?
             } else {
                 client
                     .pull_streaming(&odb, &remote_ref_name, vec![])

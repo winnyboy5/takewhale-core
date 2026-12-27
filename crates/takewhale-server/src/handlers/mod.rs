@@ -1174,6 +1174,8 @@ async fn collect_objects_bfs(
     roots: impl IntoIterator<Item = Oid>,
     stop_at: &std::collections::HashSet<Oid>,
     skip_large_except: Option<&std::collections::HashSet<Oid>>,
+    // #236: follow only tree entries that are folders, so no file is read.
+    structure_only: bool,
 ) -> Result<Collected, CollectError> {
     use futures::stream::StreamExt;
 
@@ -1290,6 +1292,11 @@ async fn collect_objects_bfs(
                 ObjectType::Tree => {
                     if let Ok(tree) = Tree::deserialize(&obj_data) {
                         for entry in tree.iter() {
+                            if structure_only
+                                && entry.mode != takewhale_versioning::FileMode::Directory
+                            {
+                                continue;
+                            }
                             if !stop_at.contains(&entry.oid) && visited.insert(entry.oid) {
                                 frontier.push(entry.oid);
                             }

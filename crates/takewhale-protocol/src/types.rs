@@ -46,6 +46,16 @@ pub const HEADER_BATCH_GET_SLOTS: &str = "x-takewhale-batch-get-slots";
 /// read a left-out blob at all.
 pub const FILTER_LARGE: &str = "large";
 
+/// Capability a server advertises when `POST /objects/want` takes
+/// [`FILTER_STRUCTURE`] (#236).
+pub const CAPABILITY_STRUCTURE: &str = "structure-v1";
+
+/// Filter for a resumed clone (#236): send only commits and trees (and tags),
+/// no file contents. The client then works out which files it still lacks and
+/// asks for them by id. The server follows only tree entries that are
+/// folders, so it never reads a file to answer.
+pub const FILTER_STRUCTURE: &str = "structure";
+
 /// Request for POST /objects/want
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct WantRequest {

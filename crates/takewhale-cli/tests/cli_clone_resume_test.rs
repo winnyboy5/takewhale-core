@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (C) 2025-2026 Aswin Krishnamoorthy
+
+//! #236: a clone cut off during the small files resumes with only what is
+//! still missing, instead of downloading every small file again.
+//!
+//! A real cut, with no hook in the product: a proxy between the CLI and an
+//! in-process server closes the connection part way through the
+//! `GET /objects/pack` answer. It also counts the bytes each run receives.
+
+use assert_cmd::Command;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+#[allow(deprecated)]
+fn takewhale(dir: &Path) -> Command {
+    let mut c = Command::cargo_bin("takewhale").unwrap();
+    c.env("TAKEWHALE_AUTHOR_NAME", "Test User")
+        .env("TAKEWHALE_AUTHOR_EMAIL", "test@example.com")
+        .current_dir(dir);
+    c
+}
+
+fn run(dir: &Path, args: &[&str]) {
+    takewhale(dir).args(args).assert().success();
+}
+
+async fn start_test_server(repos_dir: PathBuf) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = Arc::new(takewhale_server::AppState::new(repos_dir));
+    let app = takewhale_server::create_router(state);
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+    format!("http://{addr}")
+}
+
+/// Bytes no codec can shrink and no two files share.
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+/// A proxy in front of the server. `received` counts every byte the client
+/// gets back. While `cut_after` is non-zero, the first connection that asks
+/// for `/objects/pack` is closed once that many bytes of its answer have gone
+/// through, and `cut_after` is reset to zero. While `old_server` is set, the
+/// structure capability is hidden from the client, as an older server would.
+struct Proxy {
+    url: String,
+    received: Arc<AtomicU64>,
+    cut_after: Arc<AtomicU64>,
+    cut_done: Arc<AtomicBool>,
+    old_server: Arc<AtomicBool>,
+}
+
+async fn start_proxy(server: &str) -> Proxy {
+    let upstream = server.trim_start_matches("http://").to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let received = Arc::new(AtomicU64::new(0));
+    let cut_after = Arc::new(AtomicU64::new(0));
+    let cut_done = Arc::new(AtomicBool::new(false));
+    let old_server = Arc::new(AtomicBool::new(false));
+    let (rx, cut, done, old) = (
+        received.clone(),
+        cut_after.clone(),
+        cut_done.clone(),
+        old_server.clone(),
+    );
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let Ok(server) = TcpStream::connect(&upstream).await else {
+                continue;
+            };
+            let (rx, cut, done, old) = (rx.clone(), cut.clone(), done.clone(), old.clone());
+            tokio::spawn(async move {
+                let (mut cr, mut cw) = client.into_split();
+                let (mut sr, mut sw) = server.into_split();
+                // Set once this connection has asked for the pack.
+                let asked = Arc::new(AtomicBool::new(false));
+                let asked_up = asked.clone();
+                let up = tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    loop {
+                        let n = match cr.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        if String::from_utf8_lossy(&buf[..n]).contains("/objects/pack ") {
+                            asked_up.store(true, Ordering::SeqCst);
+                        }
+                        if sw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut after_ask = 0u64;
+                loop {
+                    let n = match sr.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    rx.fetch_add(n as u64, Ordering::SeqCst);
+                    if old.load(Ordering::SeqCst) {
+                        // Same length, so Content-Length still holds.
+                        let cap = takewhale_protocol::CAPABILITY_STRUCTURE.as_bytes();
+                        let mut i = 0;
+                        while i + cap.len() <= n {
+                            if &buf[i..i + cap.len()] == cap {
+                                buf[i + cap.len() - 1] = b'x';
+                            }
+                            i += 1;
+                        }
+                    }
+                    if cw.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                    if asked.load(Ordering::SeqCst) {
+                        after_ask += n as u64;
+                        let limit = cut.load(Ordering::SeqCst);
+                        if limit > 0 && after_ask >= limit {
+                            cut.store(0, Ordering::SeqCst);
+                            done.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                }
+                up.abort();
+            });
+        }
+    });
+    Proxy {
+        url,
+        received,
+        cut_after,
+        cut_done,
+        old_server,
+    }
+}
+
+/// Every file under `dir` outside `.takewhale`, with its bytes.
+fn tree_files(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == ".takewhale") {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.insert(
+                    p.strip_prefix(dir).unwrap().to_path_buf(),
+                    fs::read(&p).unwrap(),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// A pushed repository: 3 versions of 120 small files in 6 folders (each
+/// version changes a third of them), and one large file if `large`.
+async fn pushed_repo(large: bool) -> (String, TempDir) {
+    let repos = TempDir::new().unwrap();
+    fs::create_dir_all(repos.path().join("media")).unwrap();
+    let server = start_test_server(repos.path().to_path_buf()).await;
+    let src = TempDir::new().unwrap();
+    run(src.path(), &["init", "-q"]);
+    for v in 0..3u64 {
+        for i in 0..120u64 {
+            if v > 0 && i % 3 != v {
+                continue;
+            }
+            let dir = src.path().join(format!("shots/s{}", i % 6));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("f{i}.bin")), noise(6000, v * 1000 + i)).unwrap();
+        }
+        if v == 0 && large {
+            fs::write(src.path().join("plate.exr"), noise(12 << 20, 77)).unwrap();
+        }
+        run(src.path(), &["add", "."]);
+        run(src.path(), &["commit", "-m", &format!("v{v}")]);
+    }
+    run(
+        src.path(),
+        &["remote", "add", "origin", &format!("{server}/media")],
+    );
+    run(src.path(), &["push", "origin", "--all"]);
+    (server, repos)
+}
+
+/// The object files a clone stored (named by their 64-hex id), sorted.
+fn object_files(repo: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![repo.join(".takewhale")];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+                && p.components().any(|c| c.as_os_str() == "objects")
+            {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_clone_resumes_with_only_what_is_missing() {
+    let (server, _repos) = pushed_repo(false).await;
+    let proxy = start_proxy(&server).await;
+    let url = format!("{}/media", proxy.url);
+    let parent = TempDir::new().unwrap();
+
+    // An uninterrupted clone, for the bytes and the files to compare with.
+    let full = parent.path().join("full");
+    run(parent.path(), &["clone", &url, full.to_str().unwrap()]);
+    let full_bytes = proxy.received.swap(0, Ordering::SeqCst);
+
+    // Cut half way through the pack answer.
+    let cut = parent.path().join("cut");
+    proxy.cut_after.store(full_bytes / 2, Ordering::SeqCst);
+    takewhale(parent.path())
+        .args(["clone", &url, cut.to_str().unwrap()])
+        .assert()
+        .failure();
+    assert!(
+        proxy.cut_done.load(Ordering::SeqCst),
+        "the proxy cut the pack"
+    );
+    let cut_bytes = proxy.received.swap(0, Ordering::SeqCst);
+    assert!(
+        cut.join(".takewhale").exists(),
+        "the interrupted clone is kept"
+    );
+
+    assert!(
+        cut.join(".takewhale/CLONE_IN_PROGRESS").exists(),
+        "the cut clone can be resumed"
+    );
+
+    // Damage the tip version (always stored first) and two other objects
+    // the first attempt stored, so none of them may be trusted on resume.
+    let stored = object_files(&cut);
+    assert!(
+        stored.len() > 10,
+        "{} objects stored before the cut",
+        stored.len()
+    );
+    let tip = fs::read_to_string(full.join(".takewhale/refs/heads/main")).unwrap();
+    let mut damage: Vec<&PathBuf> = vec![
+        stored
+            .iter()
+            .find(|p| p.ends_with(tip.trim()))
+            .expect("the tip version was stored before the cut"),
+    ];
+    for p in [&stored[stored.len() / 3], &stored[2 * stored.len() / 3]] {
+        if !damage.contains(&p) {
+            damage.push(p);
+        }
+    }
+    for p in &damage {
+        let mut bytes = fs::read(p).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xff;
+        fs::write(p, bytes).unwrap();
+    }
+
+    // Resume.
+    let out = takewhale(parent.path())
+        .env("RUST_LOG", "takewhale_protocol=info,takewhale_cli=info")
+        .args(["clone", &url, cut.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let log =
+        String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+    for l in log.lines().filter(|l| l.contains("resume:")) {
+        println!("{l}");
+    }
+    assert!(out.status.success(), "{log}");
+    let damaged = format!("damaged={} ", damage.len());
+    assert!(
+        log.lines()
+            .any(|l| l.contains("resume: asking only") && l.contains(&damaged)),
+        "{damaged}: {log}"
+    );
+    let resume_bytes = proxy.received.swap(0, Ordering::SeqCst);
+
+    run(&cut, &["fsck"]);
+    assert_eq!(
+        tree_files(&cut),
+        tree_files(&full),
+        "same files as an uninterrupted clone"
+    );
+    println!("full clone {full_bytes} B, cut after {cut_bytes} B, resume {resume_bytes} B");
+    // Before #236 the resume received everything again (at least the full
+    // clone's bytes). Now about what the cut left out, plus the versions and
+    // folders if any were missing, plus two damaged objects.
+    assert!(
+        resume_bytes < full_bytes * 3 / 4,
+        "resume received {resume_bytes} B of a {full_bytes} B clone"
+    );
+}
+
+/// #236 with a large file whose manifest is there but one of whose pieces is
+/// not (a manifest can land before the last pieces of a clone that is cut):
+/// the resumed clone must not take the file as complete. The interrupted
+/// state is made by hand from a finished clone: marker back, branch refs and
+/// working tree gone, some small files and one piece of the large file gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resume_completes_a_large_file_whose_manifest_landed_first() {
+    let (server, _repos) = pushed_repo(true).await;
+    let url = format!("{server}/media");
+    let parent = TempDir::new().unwrap();
+    let reference = parent.path().join("reference");
+    run(parent.path(), &["clone", &url, reference.to_str().unwrap()]);
+    let cut = parent.path().join("cut");
+    run(parent.path(), &["clone", &url, cut.to_str().unwrap()]);
+
+    let meta = cut.join(".takewhale");
+    fs::write(
+        meta.join("CLONE_IN_PROGRESS"),
+        format!("url={url}\nbranch=main\n"),
+    )
+    .unwrap();
+    for e in fs::read_dir(&cut).unwrap().flatten() {
+        if e.file_name() != ".takewhale" {
+            let p = e.path();
+            if p.is_dir() {
+                fs::remove_dir_all(&p).unwrap();
+            } else {
+                fs::remove_file(&p).unwrap();
+            }
+        }
+    }
+    let _ = fs::remove_file(meta.join("refs/heads/main"));
+    let _ = fs::remove_dir_all(meta.join("refs/remotes/origin"));
+    let storage = takewhale_cli::repo::create_storage_backend(&cut)
+        .await
+        .unwrap();
+    assert!(
+        !storage.list_objects("manifests/").await.unwrap().is_empty(),
+        "the large file is stored in pieces"
+    );
+    let chunks = storage.list_objects("chunks/").await.unwrap();
+    storage.delete(&chunks[chunks.len() / 2]).await.unwrap();
+    drop(storage);
+    // Damage a chain of three versions (v2, v1, v0): each is found only once
+    // the one after it is fetched again, so this takes three structure
+    // fetches.
+    let chain = {
+        let storage = takewhale_cli::repo::create_storage_backend(&reference)
+            .await
+            .unwrap();
+        let odb = takewhale_versioning::ObjectDatabase::with_smart_compression(storage, 100);
+        let parent_of = |oid| {
+            let odb = &odb;
+            async move {
+                takewhale_versioning::Commit::read(odb, &oid)
+                    .await
+                    .unwrap()
+                    .parents[0]
+            }
+        };
+        let v2 = takewhale_versioning::Oid::from_hex(
+            fs::read_to_string(reference.join(".takewhale/refs/heads/main"))
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        let v1 = parent_of(v2).await;
+        let v0 = parent_of(v1).await;
+        [v2, v1, v0].map(|oid| oid.to_hex())
+    };
+    let objects = object_files(&cut);
+    for hex in &chain {
+        let p = objects
+            .iter()
+            .find(|p| p.ends_with(hex))
+            .expect("every version is stored");
+        let mut bytes = fs::read(p).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xff;
+        fs::write(p, bytes).unwrap();
+    }
+    for p in objects
+        .iter()
+        .filter(|p| !chain.iter().any(|h| p.ends_with(h)))
+        .step_by(5)
+    {
+        fs::remove_file(p).unwrap();
+    }
+    let storage = takewhale_cli::repo::create_storage_backend(&cut)
+        .await
+        .unwrap();
+    assert!(
+        !storage.list_objects("manifests/").await.unwrap().is_empty(),
+        "the large file's manifest is kept"
+    );
+    drop(storage);
+
+    let out = takewhale(parent.path())
+        .env("RUST_LOG", "takewhale_protocol=info")
+        .args(["clone", &url, cut.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let log =
+        String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{log}");
+    // The three damaged versions are found and the large file is fetched
+    // again even though its manifest was kept.
+    assert!(
+        log.lines().any(|l| l.contains("resume: asking only")
+            && l.contains("damaged=3 ")
+            && l.trim_end().ends_with("large=1")),
+        "{log}"
+    );
+    run(&cut, &["fsck"]);
+    assert_eq!(tree_files(&cut), tree_files(&reference));
+}
+
+/// #236: against a server without the structure mode, a resumed clone still
+/// completes the old way, fetching everything again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_clone_resumes_from_an_older_server() {
+    let (server, _repos) = pushed_repo(false).await;
+    let proxy = start_proxy(&server).await;
+    proxy.old_server.store(true, Ordering::SeqCst);
+    let url = format!("{}/media", proxy.url);
+    let parent = TempDir::new().unwrap();
+    let full = parent.path().join("full");
+    run(parent.path(), &["clone", &url, full.to_str().unwrap()]);
+    let full_bytes = proxy.received.swap(0, Ordering::SeqCst);
+
+    let cut = parent.path().join("cut");
+    proxy.cut_after.store(full_bytes / 2, Ordering::SeqCst);
+    takewhale(parent.path())
+        .args(["clone", &url, cut.to_str().unwrap()])
+        .assert()
+        .failure();
+    assert!(
+        proxy.cut_done.load(Ordering::SeqCst),
+        "the proxy cut the pack"
+    );
+    assert!(
+        cut.join(".takewhale/CLONE_IN_PROGRESS").exists(),
+        "the cut clone can be resumed"
+    );
+
+    let out = takewhale(parent.path())
+        .env("RUST_LOG", "takewhale_protocol=info")
+        .args(["clone", &url, cut.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let log =
+        String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{log}");
+    assert!(
+        !log.contains("resume:"),
+        "the older server has no structure mode: {log}"
+    );
+    run(&cut, &["fsck"]);
+    assert_eq!(tree_files(&cut), tree_files(&full));
+}

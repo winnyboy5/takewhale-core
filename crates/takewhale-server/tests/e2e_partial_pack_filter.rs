@@ -460,3 +460,45 @@ async fn filtered_pack_refuses_a_damaged_large_want_up_front() {
         "the refusal names the damaged object: {err:#}"
     );
 }
+
+/// #236: a structure pack carries commits and trees only, so a resumed
+/// clone can walk the history locally and ask for each missing file by id.
+#[tokio::test]
+async fn structure_pack_sends_only_commits_and_trees() {
+    let f = fixture().await;
+    let client = ProtocolClient::new(f.base_url.clone());
+    let refs = client.get_refs().await.expect("refs");
+    assert!(
+        refs.capabilities
+            .iter()
+            .any(|c| c == takewhale_protocol::CAPABILITY_STRUCTURE),
+        "capabilities: {:?}",
+        refs.capabilities
+    );
+
+    let client_dir = TempDir::new().unwrap();
+    let odb = open_client_odb(client_dir.path()).await;
+    let chunked = client
+        .download_pack_streaming_filtered(
+            &odb,
+            vec![f.commit.to_hex()],
+            vec![],
+            Some(takewhale_protocol::FILTER_STRUCTURE),
+        )
+        .await
+        .expect("structure download");
+
+    assert!(chunked.is_empty(), "no chunked blob listed: {chunked:?}");
+    assert!(odb.exists(&f.commit).await.unwrap(), "commit");
+    assert!(odb.exists(&f.tree).await.unwrap(), "tree");
+    for (oid, name) in [
+        (f.small, "small"),
+        (f.chunked, "chunked"),
+        (f.sized_delta, "sized delta"),
+    ] {
+        assert!(
+            !odb.exists(&oid).await.unwrap(),
+            "{name} blob must be left out"
+        );
+    }
+}

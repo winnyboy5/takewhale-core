@@ -35,6 +35,124 @@ const CHUNK_GET_MAX_RETRIES: u32 = 3;
 /// data of `TAKEWHALE_PULL_DEADLINE_SECS` (#235) that still bounds the download.
 const CHUNK_GET_SEND_MAX_RETRIES: u32 = 8;
 
+/// #236: missing files a resumed clone asks for in one request. Large
+/// enough that 100,000 files take 100 requests, small enough that one
+/// request body (the ids as hex) stays near 70 KB.
+pub const RESUME_GROUP: usize = 1000;
+
+/// Upper bound on structure fetches while a resumed clone keeps finding
+/// damaged versions or folders, one level deeper each time.
+const MAX_STRUCTURE_FETCHES: usize = 64;
+
+/// What an interrupted clone holds of `tip`'s history (#236).
+struct CloneScan {
+    /// Every version and folder is there and reads back intact.
+    structure_complete: bool,
+    /// Small files (and large ones not there at all) to ask for by id.
+    missing: Vec<Oid>,
+    /// Large files with a manifest here; the large-file download completes
+    /// them.
+    large: Vec<Oid>,
+    /// Objects found damaged and deleted.
+    damaged: Vec<Oid>,
+}
+
+/// Walk `tip`'s history as far as this clone holds it (#236). Types come from
+/// where an object is referenced (a version's folder, a folder entry's
+/// mode), never from guessing at its bytes. Reading an object checks its
+/// hash; one that is there but does not read back is deleted, so it can be
+/// written again. With `blobs` false only versions and folders are checked,
+/// so held file data is read once, in the final full pass. Memory: one set of
+/// the ids seen, and the missing ids.
+async fn scan_clone(odb: &ObjectDatabase, tip: &Oid, blobs: bool) -> Result<CloneScan> {
+    #[derive(Clone, Copy)]
+    enum Kind {
+        Commit,
+        Tree,
+        Blob,
+    }
+    let mut scan = CloneScan {
+        structure_complete: true,
+        missing: Vec::new(),
+        large: Vec::new(),
+        damaged: Vec::new(),
+    };
+    // Check what is on disk, not a copy the cache kept from a fetch: a
+    // damaged stored copy survives a fetch (a write keeps an existing copy),
+    // and a cached good copy would hide it.
+    odb.clear_cache().await;
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![(*tip, Kind::Commit)];
+    while let Some((oid, kind)) = stack.pop() {
+        if !seen.insert(oid) {
+            continue;
+        }
+        crate::client::note_progress();
+        let present = odb
+            .exists(&oid)
+            .await
+            .with_context(|| format!("checking for {oid}"))?;
+        match kind {
+            Kind::Commit | Kind::Tree => {
+                if !present {
+                    scan.structure_complete = false;
+                    continue;
+                }
+                let read = match kind {
+                    Kind::Commit => takewhale_versioning::Commit::read(odb, &oid)
+                        .await
+                        .map(|c| {
+                            stack.push((c.tree, Kind::Tree));
+                            stack.extend(c.parents.iter().map(|p| (*p, Kind::Commit)));
+                        }),
+                    _ => takewhale_versioning::Tree::read(odb, &oid).await.map(|t| {
+                        stack.extend(t.iter().filter_map(|e| {
+                            if e.mode == takewhale_versioning::FileMode::Directory {
+                                Some((e.oid, Kind::Tree))
+                            } else {
+                                blobs.then_some((e.oid, Kind::Blob))
+                            }
+                        }))
+                    }),
+                };
+                if let Err(e) = read {
+                    tracing::warn!(%oid, err = %e, "resume: unreadable or damaged version or folder; fetching it again");
+                    odb.delete_object(&oid).await?;
+                    scan.damaged.push(oid);
+                    scan.structure_complete = false;
+                }
+            }
+            Kind::Blob => {
+                if !present {
+                    scan.missing.push(oid);
+                    continue;
+                }
+                if odb.is_chunked(&oid).await? {
+                    scan.large.push(oid);
+                    continue;
+                }
+                // One pass: kept out of the cache, read once to check it.
+                match ObjectDatabase::one_pass(odb.read_unless_large(&oid)).await {
+                    // Read back intact.
+                    Ok(Some(_)) => {}
+                    // A large file stored as a difference. A clone only
+                    // writes loose objects, so this can't happen here; if it
+                    // ever does, reading it whole to check it would cost its
+                    // full size in memory, so it is left as it is.
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::warn!(%oid, err = %e, "resume: unreadable or damaged file; fetching it again");
+                        odb.delete_object(&oid).await?;
+                        scan.damaged.push(oid);
+                        scan.missing.push(oid);
+                    }
+                }
+            }
+        }
+    }
+    Ok(scan)
+}
+
 /// Most ids [`read_chunked_prefix`] accepts.
 const MAX_CHUNKED_OBJECTS: u32 = 10_000_000;
 
@@ -648,6 +766,93 @@ impl ProtocolClient {
             }
         }
         Ok(())
+    }
+
+    /// Fetch what an interrupted clone of `tip` still lacks (#236), and
+    /// return the large files still to download (as [`Self::pull_streaming`]
+    /// does), for a server that advertises [`crate::CAPABILITY_STRUCTURE`].
+    ///
+    /// Asking again for the tip would send every object again: the server
+    /// takes a `have` as its whole history, and an interrupted clone holds an
+    /// incomplete one. So the clone looks at what it holds instead. Every
+    /// version and folder it holds is read (which checks its hash); when one
+    /// is missing or damaged, the versions and folders are fetched again
+    /// without file contents ([`crate::FILTER_STRUCTURE`]). Then every small
+    /// file it holds is read, which checks its hash; a damaged copy is
+    /// deleted, since a write keeps an existing copy. The missing files are
+    /// asked for by id, [`RESUME_GROUP`] at a time; each object is stored
+    /// (atomically) as it arrives, so a second interruption resumes again
+    /// from there. A large file is never taken as complete because its
+    /// manifest is there: it goes to the large-file download, which fetches
+    /// only the pieces still missing. Pieces already here are taken as they
+    /// are; checking them is a separate gap, shared with a normal clone.
+    pub async fn resume_clone_objects(&self, odb: &ObjectDatabase, tip: &Oid) -> Result<Vec<Oid>> {
+        // Versions and folders first: a cut almost always leaves some out,
+        // and fetching them before checking file data means that data is
+        // read only once.
+        let mut scan = scan_clone(odb, tip, false).await?;
+        // Every object deleted as damaged. One found damaged again after it
+        // was deleted and fetched can't be repaired here (it is stored in a
+        // form a delete doesn't remove), so stop at once rather than fetch
+        // over and over.
+        let mut deleted = std::collections::HashSet::new();
+        let mut note_damage = |found: &[Oid]| -> Result<()> {
+            for oid in found {
+                anyhow::ensure!(
+                    deleted.insert(*oid),
+                    "{oid} is still damaged after it was fetched again; run \
+                     `takewhale fsck` here"
+                );
+            }
+            Ok(())
+        };
+        note_damage(&scan.damaged)?;
+        let mut structure_fetches = 0;
+        while !scan.structure_complete {
+            // A pass can't look below a version or folder it had to delete,
+            // so damage nested several levels deep takes one fetch a level.
+            // Fetch again while the last pass still found damage here; with
+            // none, a third fetch would only repeat the second.
+            anyhow::ensure!(
+                structure_fetches < 2
+                    || (!scan.damaged.is_empty() && structure_fetches < MAX_STRUCTURE_FETCHES),
+                "after {structure_fetches} fetches, versions or folders of {tip} are still \
+                 missing or damaged; run `takewhale fsck` here and on the server"
+            );
+            structure_fetches += 1;
+            tracing::info!("resume: fetching versions and folders again (no file contents)");
+            self.download_pack_streaming_filtered(
+                odb,
+                vec![tip.to_hex()],
+                Vec::new(),
+                Some(crate::FILTER_STRUCTURE),
+            )
+            .await?;
+            scan = scan_clone(odb, tip, false).await?;
+            note_damage(&scan.damaged)?;
+        }
+        // One full pass to check every file already here.
+        scan = scan_clone(odb, tip, true).await?;
+        note_damage(&scan.damaged)?;
+        anyhow::ensure!(
+            scan.structure_complete,
+            "a version or folder of {tip} was damaged after it was fetched again"
+        );
+        tracing::info!(
+            missing = scan.missing.len(),
+            damaged = deleted.len(),
+            large = scan.large.len(),
+            "resume: asking only for what is missing"
+        );
+        let mut large = scan.large;
+        for group in scan.missing.chunks(RESUME_GROUP) {
+            let want = group.iter().map(Oid::to_hex).collect();
+            large.extend(
+                self.download_pack_streaming_filtered(odb, want, Vec::new(), None)
+                    .await?,
+            );
+        }
+        Ok(large)
     }
 
     /// Whether the server can leave large files out of a clone (#154).
