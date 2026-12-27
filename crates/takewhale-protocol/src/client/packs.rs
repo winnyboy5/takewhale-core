@@ -1037,7 +1037,10 @@ async fn fetch_pack_slices_presigned(
                             ),
                         }
                     } else {
-                        match resp.bytes().await.map_err(crate::http_error::redact) {
+                        match crate::client::read_body(resp)
+                            .await
+                            .map_err(crate::http_error::redact)
+                        {
                             Ok(b) if b.len() >= expected_len => break b,
                             Ok(b) => {
                                 format!("short body: got {} of {} bytes", b.len(), expected_len)
@@ -1177,7 +1180,9 @@ async fn fetch_pack_slices_batch(
         return Err(crate::http_error::fail("POST", "/packs/batch-get", resp).await);
     }
 
-    let body = resp.bytes().await.context("read batch-get body")?;
+    let body = crate::client::read_body(resp)
+        .await
+        .context("read batch-get body")?;
     let frames = parse_batch_get_frames(&body, pack_oid);
 
     for (oid, data) in frames {

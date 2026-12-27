@@ -135,7 +135,7 @@ These change how `takewhale add` splits, compresses and stores files.
 | `TAKEWHALE_RANGE_PARALLEL_THRESHOLD` | `4194304` (4 MiB) | Chunk size above which parallel range requests start. |
 | `TAKEWHALE_DOWNLOAD_DIRECT_DISABLE` | `0` (off) | `1` sends every download through the server instead of straight from storage. |
 | `TAKEWHALE_404_FALLBACK_DELAY_MS` | `500` | Wait, in ms, before using the server after a storage link answers 404. |
-| `TAKEWHALE_PULL_DEADLINE_SECS` | `3600` | Longest time each download phase may take, in seconds. The error names the phase. |
+| `TAKEWHALE_PULL_DEADLINE_SECS` | `600` | Longest time a download may go without receiving any data, in seconds. A slow download that keeps receiving data is not stopped. The error names the phase. |
 | `TAKEWHALE_BITMAP` | `1` (on) | Uses a bitmap index to find which objects to send. `0`, `false` or `off` walks history instead. |
 
 ## Network timeouts and retries

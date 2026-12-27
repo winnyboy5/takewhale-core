@@ -76,7 +76,7 @@ See [Configuration](./config.md#storage-where-objects-are-kept) for the `[storag
 | `TAKEWHALE_PULL_MANIFEST_CONCURRENCY` | Manifests fetched at once | `8` |
 | `TAKEWHALE_FETCH_BRANCH_CONCURRENCY` | Branches fetched at once by `fetch --all` | `4` |
 | `TAKEWHALE_PUSH_DEADLINE_SECS` | Longest time one `push` may take | `3600` |
-| `TAKEWHALE_PULL_DEADLINE_SECS` | Longest time one `pull`, `fetch` or `clone` may take, for each of its two phases | `3600` |
+| `TAKEWHALE_PULL_DEADLINE_SECS` | Longest time a `pull`, `fetch` or `clone` may go without receiving any data; a slow download that keeps receiving is not stopped | `600` |
 | `TAKEWHALE_DOWNLOAD_DIRECT_DISABLE` | `1` sends all downloads through the server instead of straight from storage | `0` (off) |
 | `TAKEWHALE_STRONG_VERIFY` | `1` re-hashes every pushed chunk after the transfer | `0` (off) |
 

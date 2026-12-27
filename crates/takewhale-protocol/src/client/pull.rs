@@ -31,8 +31,8 @@ const CHUNK_GET_MAX_RETRIES: u32 = 3;
 /// wrong; we failed because we stopped asking. The first chunk to exhaust kills
 /// the whole clone (`buffer_unordered` + `result?` is fail-fast).
 ///
-/// 8 with the capped floor below is ~40s per chunk, against the 3600s
-/// `TAKEWHALE_PULL_DEADLINE_SECS` that still bounds the download as a whole.
+/// 8 with the capped floor below is ~40s per chunk, against the 600s without
+/// data of `TAKEWHALE_PULL_DEADLINE_SECS` (#235) that still bounds the download.
 const CHUNK_GET_SEND_MAX_RETRIES: u32 = 8;
 
 /// Most ids [`read_chunked_prefix`] accepts.
@@ -294,7 +294,10 @@ async fn read_chunk_body_with_retry(
     let mut response = first;
     let mut attempt = 0u32;
     loop {
-        match response.bytes().await.map_err(crate::http_error::redact) {
+        match crate::client::read_body(response)
+            .await
+            .map_err(crate::http_error::redact)
+        {
             Ok(b) => return Ok(b),
             Err(e) => {
                 if attempt >= max {
@@ -381,6 +384,7 @@ async fn stream_chunk_body_to_file_with_retry(
         while let Some(ch) = byte_stream.next().await {
             match ch {
                 Ok(b) => {
+                    crate::client::note_progress();
                     f.write_all(&b)
                         .await
                         .map_err(|e| anyhow::anyhow!("Write temp chunk: {}", e))?;
@@ -495,7 +499,9 @@ impl ProtocolClient {
         // insert sweeps it, admin delete_repo answers 409 repo_busy (server state.rs mentions_repo has no expiry check).
         let response = self.request_pack(&want_url, &want_req).await?;
 
-        let body = response.bytes().await.context("Failed to read pack data")?;
+        let body = crate::client::read_body(response)
+            .await
+            .context("Failed to read pack data")?;
         let mut pack = &body[..];
         let chunked_oids = read_chunked_prefix(&mut pack).await?;
 
@@ -751,7 +757,10 @@ impl ProtocolClient {
         use futures::stream::TryStreamExt;
         use tokio_util::io::StreamReader;
 
-        let stream = response.bytes_stream().map_err(std::io::Error::other);
+        let stream = response
+            .bytes_stream()
+            .inspect_ok(|_| crate::client::note_progress())
+            .map_err(std::io::Error::other);
 
         let mut stream_reader = StreamReader::new(stream);
 
@@ -983,7 +992,8 @@ impl ProtocolClient {
         // size, and a five-minute ceiling would kill legitimate large transfers.
         // The read timeout in the shared builder is what bounds a stall here —
         // previously nothing did, leaving one silent GET to hold the clone until
-        // the absolute 3600s TAKEWHALE_PULL_DEADLINE_SECS.
+        // TAKEWHALE_PULL_DEADLINE_SECS (then an absolute 3600s; since #235,
+        // 600s without data).
         let direct_client = super::data_plane_client_builder()
             .build()
             // Fallback must be credential-free: self.client carries auth
@@ -1048,7 +1058,7 @@ impl ProtocolClient {
                             )
                             .await);
                         }
-                        let data = resp.bytes().await?;
+                        let data = crate::client::read_body(resp).await?;
                         let manifest = ChunkManifest::from_bytes(&data)
                             .context("Failed to deserialize manifest")?;
 
@@ -1413,7 +1423,7 @@ impl ProtocolClient {
                                         .await
                                         {
                                             Ok(dr) if dr.status().is_success() => {
-                                                let delta_bytes = dr.bytes().await?.to_vec();
+                                                let delta_bytes = crate::client::read_body(dr).await?.to_vec();
                                                 let net = delta_bytes.len() as u64;
                                                 if odb
                                                     .write_chunk_delta(
@@ -1530,13 +1540,14 @@ impl ProtocolClient {
                                     )
                                     .await);
                                 }
-                                let data = response.bytes().await.map_err(|e| {
-                                    anyhow::anyhow!(
-                                        "Failed to read chunk-delta {}: {}",
-                                        chunk_id,
-                                        e
-                                    )
-                                })?;
+                                let data =
+                                    crate::client::read_body(response).await.map_err(|e| {
+                                        anyhow::anyhow!(
+                                            "Failed to read chunk-delta {}: {}",
+                                            chunk_id,
+                                            e
+                                        )
+                                    })?;
                                 let base = delta_map.get(&chunk_id).copied().ok_or_else(|| {
                                     anyhow::anyhow!(
                                         "Internal: chunk {} missing from delta_map",

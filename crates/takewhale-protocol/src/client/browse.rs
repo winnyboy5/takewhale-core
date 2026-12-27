@@ -166,6 +166,7 @@ impl ProtocolClient {
             let mut stream = response.bytes_stream();
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.context("Error while streaming file download")?;
+                crate::client::note_progress();
                 out.write_all(&chunk)
                     .await
                     .context("Failed to write downloaded file to disk")?;

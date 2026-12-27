@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Slow downloads are no longer stopped after an hour (#235).** `pull`, `fetch`
+  and `clone` now stop only when no data has arrived for
+  `TAKEWHALE_PULL_DEADLINE_SECS` (now 600 s), and the message says so and names
+  the setting. A slow download that keeps receiving data runs to the end.
+
 ## [v0.9.0-rc.1] - unreleased (release candidate)
 
 This release renames MediaGit to Takewhale. It adds partial clones, a user-wide

@@ -113,7 +113,7 @@ async fn a_data_plane_get_gives_up_on_a_silent_peer() {
     let resolved = outcome.expect(
         "a presigned GET against a peer that accepts and goes silent must give up. \
          It did not — the download client has no per-socket bound and the only thing \
-         left is the ABSOLUTE 3600s TAKEWHALE_PULL_DEADLINE_SECS.",
+         left is TAKEWHALE_PULL_DEADLINE_SECS (600s without data since #235).",
     );
     assert!(
         resolved.is_err(),

@@ -54,6 +54,8 @@ takewhale-versioning = { path = "../takewhale-versioning" }
 takewhale-storage = { path = "../takewhale-storage" }
 
 [dev-dependencies]
+# #235: paused time for the download-deadline tests (as takewhale-server).
+tokio = { workspace = true, features = ["test-util"] }
 # Synthesising responses for the 429-backoff tests without a live server.
 http = "1"
 # A real ObjectDatabase for the pack-fetch tests: since fetches write through

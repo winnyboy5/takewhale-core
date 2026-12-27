@@ -288,39 +288,145 @@ pub struct ProtocolClient {
     promised_root: Option<std::path::PathBuf>,
 }
 
-/// OP-2: absolute wall-clock budget for a download (pull / fetch / clone).
+/// OP-2: how long a download (pull / fetch / clone) may go without receiving
+/// any data.
 ///
-/// `push` has had one since A7; the download side had none, so a backend that
-/// accepted the connection and then stopped sending left `next_object()`
-/// awaiting forever with no output and no way to tell a stall from a slow
-/// large transfer. The failure mode was a clone that never returns.
-///
-/// Absolute rather than stall-based, matching push: the default is generous
-/// enough that a real large clone will not trip it, and lowering
-/// `TAKEWHALE_PULL_DEADLINE_SECS` is how you fail fast against a dead backend.
-///
-/// ponytail: absolute deadline, upgrade to a progress-reset stall deadline if
-/// multi-hour legitimate clones ever false-trip it — same note as push.
+/// A backend that accepted the connection and then stopped sending left
+/// `next_object()` awaiting forever, so downloads need a bound. #235: it
+/// counts time WITHOUT PROGRESS, not total time. The old absolute hour
+/// stopped a slow transfer that was still receiving data, and blamed the
+/// backend for it. A transfer that keeps receiving now runs as long as it
+/// needs; one that receives nothing for this long stops.
+/// `TAKEWHALE_PULL_DEADLINE_SECS` sets it (default 600).
 pub(crate) fn pull_deadline_secs() -> u64 {
     std::env::var("TAKEWHALE_PULL_DEADLINE_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&s| s > 0)
-        .unwrap_or(3600)
+        .unwrap_or(600)
 }
 
-/// Wrap a download future in [`pull_deadline_secs`], naming the phase that ran out.
+/// When the running transfer last moved data (#235). Shared by every await
+/// inside one [`with_pull_deadline`] call, nested calls included.
+pub(crate) struct TransferProgress {
+    start: tokio::time::Instant,
+    /// Milliseconds after `start`.
+    last_ms: std::sync::atomic::AtomicU64,
+}
+
+impl TransferProgress {
+    fn new() -> Self {
+        Self {
+            start: tokio::time::Instant::now(),
+            last_ms: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn note(&self) {
+        let ms = self.start.elapsed().as_millis() as u64;
+        self.last_ms
+            .fetch_max(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn last(&self) -> tokio::time::Instant {
+        self.start
+            + std::time::Duration::from_millis(
+                self.last_ms.load(std::sync::atomic::Ordering::Relaxed),
+            )
+    }
+}
+
+tokio::task_local! {
+    static TRANSFER_PROGRESS: std::sync::Arc<TransferProgress>;
+}
+
+/// Record that the running transfer moved data (#235). Does nothing outside
+/// [`with_pull_deadline`].
+pub(crate) fn note_progress() {
+    let _ = TRANSFER_PROGRESS.try_with(|p| p.note());
+}
+
+/// Read a whole response body, noting progress as each piece arrives (#235).
+/// Same result and errors as `Response::bytes`, which notes nothing until the
+/// last byte, so a large body on a slow line would look idle.
+pub(crate) async fn read_body(mut response: reqwest::Response) -> reqwest::Result<bytes::Bytes> {
+    // Kept as received and joined once at the end, as `bytes()` does: one
+    // exact allocation, none at all for a body that came in one piece, and
+    // no trust in a `Content-Length` the server sent.
+    let mut pieces = Vec::new();
+    let mut total = 0usize;
+    while let Some(piece) = response.chunk().await? {
+        note_progress();
+        total += piece.len();
+        pieces.push(piece);
+    }
+    if pieces.len() <= 1 {
+        return Ok(pieces.pop().unwrap_or_default());
+    }
+    let mut body = bytes::BytesMut::with_capacity(total);
+    for piece in pieces {
+        body.extend_from_slice(&piece);
+    }
+    Ok(body.freeze())
+}
+
+/// Run a download, stopping it once no data has arrived for
+/// [`pull_deadline_secs`] (#235). `phase` names it in the error.
 pub(crate) async fn with_pull_deadline<T>(
     phase: &str,
     fut: impl std::future::Future<Output = anyhow::Result<T>>,
 ) -> anyhow::Result<T> {
     let secs = pull_deadline_secs();
-    match tokio::time::timeout(std::time::Duration::from_secs(secs), fut).await {
-        Ok(res) => res,
-        Err(_) => anyhow::bail!(
-            "{phase} aborted: exceeded TAKEWHALE_PULL_DEADLINE_SECS ({secs}s); \
-             the remote or its storage backend may be unavailable"
-        ),
+    with_idle_deadline(secs, fut, || {
+        anyhow::anyhow!(
+            "{phase} stopped: no data arrived for {secs}s. The remote or its \
+             storage backend may be unavailable; to wait longer, set \
+             TAKEWHALE_PULL_DEADLINE_SECS to more seconds"
+        )
+    })
+    .await
+}
+
+/// Run `fut`, failing with `idle()` once no progress was noted for `secs`.
+async fn with_idle_deadline<T>(
+    secs: u64,
+    fut: impl std::future::Future<Output = anyhow::Result<T>>,
+    idle: impl Fn() -> anyhow::Error,
+) -> anyhow::Result<T> {
+    // A nested call shares the outer tracker, so progress inside it also
+    // counts for the outer one.
+    match TRANSFER_PROGRESS.try_with(std::sync::Arc::clone) {
+        Ok(progress) => watch_idle(secs, progress, fut, idle).await,
+        Err(_) => {
+            let progress = std::sync::Arc::new(TransferProgress::new());
+            TRANSFER_PROGRESS
+                .scope(
+                    std::sync::Arc::clone(&progress),
+                    watch_idle(secs, progress, fut, idle),
+                )
+                .await
+        }
+    }
+}
+
+async fn watch_idle<T>(
+    secs: u64,
+    progress: std::sync::Arc<TransferProgress>,
+    fut: impl std::future::Future<Output = anyhow::Result<T>>,
+    idle: impl Fn() -> anyhow::Error,
+) -> anyhow::Result<T> {
+    let limit = std::time::Duration::from_secs(secs);
+    tokio::pin!(fut);
+    loop {
+        let idle_until = progress.last() + limit;
+        tokio::select! {
+            res = &mut fut => return res,
+            _ = tokio::time::sleep_until(idle_until) => {
+                if progress.last() + limit <= tokio::time::Instant::now() {
+                    return Err(idle());
+                }
+            }
+        }
     }
 }
 
@@ -3410,5 +3516,132 @@ mod get_retry_tests {
             .await
             .expect("retried: the closure re-opens the file");
         assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+}
+
+/// #235: downloads stop after a time without data, not after a total time.
+#[cfg(test)]
+mod pull_deadline_tests {
+    use super::*;
+    use std::time::Duration;
+
+    async fn with_pull<T>(
+        secs: u64,
+        fut: impl std::future::Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        with_idle_deadline(secs, fut, || {
+            anyhow::anyhow!(
+                "download stopped: no data arrived for {secs}s. TAKEWHALE_PULL_DEADLINE_SECS"
+            )
+        })
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_download_that_keeps_receiving_runs_past_the_limit() {
+        // 25 minutes in all, with data every 5 minutes, under a 10-minute limit.
+        let got = with_pull(600, async {
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_secs(300)).await;
+                note_progress();
+            }
+            Ok(42)
+        })
+        .await;
+        assert_eq!(got.unwrap(), 42);
+    }
+
+    /// The real deadline, at its default (no test sets the variable in this
+    /// binary).
+    #[tokio::test(start_paused = true)]
+    async fn a_download_that_receives_nothing_stops_and_says_why() {
+        let start = tokio::time::Instant::now();
+        let err = with_pull_deadline("download", async {
+            // Data for a while, then silence.
+            tokio::time::sleep(Duration::from_secs(100)).await;
+            note_progress();
+            std::future::pending::<anyhow::Result<()>>().await
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert_eq!(start.elapsed(), Duration::from_secs(700));
+        assert!(err.contains("no data arrived for 600s"), "{err}");
+        assert!(err.contains("TAKEWHALE_PULL_DEADLINE_SECS"), "{err}");
+        assert!(!err.contains("exceeded"), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn progress_in_a_nested_download_counts_for_the_outer_one() {
+        let got = with_pull(600, async {
+            // At most 500 s without data at a time, 2,200 s in all: the outer
+            // limit only holds if the inner progress counts for it.
+            tokio::time::sleep(Duration::from_secs(100)).await;
+            with_pull(600, async {
+                for _ in 0..4 {
+                    tokio::time::sleep(Duration::from_secs(400)).await;
+                    note_progress();
+                }
+                Ok(())
+            })
+            .await?;
+            tokio::time::sleep(Duration::from_secs(500)).await;
+            Ok(7)
+        })
+        .await;
+        assert_eq!(got.unwrap(), 7);
+    }
+
+    #[test]
+    fn note_outside_a_download_does_nothing() {
+        note_progress();
+    }
+
+    /// A server that sends a 3-part body with a pause before each part.
+    async fn slow_body_server(gap: Duration) -> String {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n")
+                        .await;
+                    for part in [b"abcd", b"efgh", b"ijkl"] {
+                        tokio::time::sleep(gap).await;
+                        let _ = sock.write_all(part).await;
+                        let _ = sock.flush().await;
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    /// Real time: a body whose parts arrive 0.6 s apart, under a 1 s limit
+    /// it would exceed as a whole.
+    #[tokio::test]
+    async fn read_body_counts_each_part_as_progress() {
+        crate::ensure_crypto_provider();
+        let url = slow_body_server(Duration::from_millis(600)).await;
+        let body = with_pull(1, async {
+            let resp = reqwest::get(&url).await?;
+            Ok(read_body(resp).await?)
+        })
+        .await
+        .unwrap();
+        assert_eq!(&body[..], b"abcdefghijkl");
+
+        // The same body read whole notes nothing, so it looks idle.
+        let err = with_pull(1, async {
+            let resp = reqwest::get(&url).await?;
+            Ok(resp.bytes().await?)
+        })
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("no data arrived"), "{err}");
     }
 }
