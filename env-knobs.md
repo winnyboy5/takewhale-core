@@ -115,7 +115,7 @@ These change how `takewhale add` splits, compresses and stores files.
 | `TAKEWHALE_MPU_THRESHOLD_BYTES` | `16777216` (16 MiB) | Smallest chunk or pack that uses multipart upload. |
 | `TAKEWHALE_MPU_PART_SIZE` | worked out from the size, between 5 MiB and 5 GiB | Part size for multipart upload. Values outside 5 MiB to 5 GiB are ignored. |
 | `TAKEWHALE_STRONG_VERIFY` | `0` (off) | `1` re-hashes every pushed chunk after upload. `push --repair` always does this. |
-| `TAKEWHALE_PUSH_DEADLINE_SECS` | `3600` | Longest time one push may take, in seconds. |
+| `TAKEWHALE_PUSH_DEADLINE_SECS` | `600` | Longest time a push may go without sending any data, in seconds. A slow push that keeps sending is not stopped. |
 | `TAKEWHALE_PRESIGN_BATCH` | `512` | Chunk IDs per request when asking the server for upload links. |
 
 ## Pull, fetch and clone: get versions from a server

@@ -269,17 +269,14 @@ pub async fn upload_and_register(
         for attempt in 0..MAX_PACK_PUT_ATTEMPTS {
             // Rebuilt per attempt: `send()` consumes the builder, and `body` is
             // a `Bytes` clone (refcount bump, not a copy of the pack) per B5.
-            let mut req = direct_client.put(&put_url).body(pack_data.clone());
-            if let Some(headers) = purl_val["required_headers"].as_array() {
-                for h in headers {
-                    if let (Some(name), Some(val)) = (
-                        h.get(0).and_then(|v| v.as_str()),
-                        h.get(1).and_then(|v| v.as_str()),
-                    ) {
-                        req = req.header(name, val);
-                    }
-                }
-            }
+            // #235: one content-length, from the body; see `presigned_put`.
+            let headers = purl_val["required_headers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|h| Some((h.get(0)?.as_str()?, h.get(1)?.as_str()?)));
+            let req =
+                crate::client::presigned_put(direct_client, &put_url, headers, pack_data.clone());
             // A TRANSPORT failure never produces a response, so it can never
             // reach the status classifier below. Retried here, or the whole
             // status-based loop is unreachable on exactly the errors a WAN link
@@ -474,7 +471,7 @@ pub async fn upload_and_register(
         // re-sending is idempotent, and this IS the fallback -- letting one
         // transport blip here fail it drops the push to per-chunk.
         let resp = send_control("PUT /packs/<oid> (proxy)", Retry::Safe, || {
-            http_client.put(&proxy_url).body(pack_data.clone()).send()
+            crate::client::upload_body(http_client.put(&proxy_url), pack_data.clone()).send()
         })
         .await
         .context("proxy PUT of pack")?;

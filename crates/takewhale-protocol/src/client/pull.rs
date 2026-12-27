@@ -895,7 +895,7 @@ impl ProtocolClient {
             );
         }
 
-        let data = response.bytes().await?;
+        let data = crate::client::read_body(response).await?;
         takewhale_versioning::ChunkManifest::from_bytes(&data)
             .context("Failed to deserialize manifest")
     }
@@ -1067,6 +1067,8 @@ impl ProtocolClient {
                         let missing: Vec<Oid> =
                             futures::stream::iter(manifest.chunks.iter().map(|c| c.id))
                                 .map(|id| async move {
+                                    // #235: local work counts as progress too.
+                                    crate::client::note_progress();
                                     if odb.chunk_readable(&id).await.unwrap_or(false) {
                                         None
                                     } else {
@@ -1110,6 +1112,8 @@ impl ProtocolClient {
                 // O(n) sequential filesystem stats on Windows (3ms × 4000 = 12s per object).
                 let missing: Vec<Oid> = futures::stream::iter(manifest.chunks.iter().map(|c| c.id))
                     .map(|id| async move {
+                        // #235: local work counts as progress too.
+                        crate::client::note_progress();
                         if odb.chunk_readable(&id).await.unwrap_or(false) {
                             None
                         } else {
@@ -1644,6 +1648,7 @@ async fn write_deferred_deltas(
         let mut still = Vec::new();
         let mut last: Option<(Oid, Oid, anyhow::Error)> = None;
         for (chunk_id, base_id, bytes) in pending {
+            crate::client::note_progress();
             if let Err(e) = odb.write_chunk_delta(&chunk_id, &base_id, &bytes).await {
                 last = Some((chunk_id, base_id, e));
                 still.push((chunk_id, base_id, bytes));

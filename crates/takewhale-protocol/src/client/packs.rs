@@ -229,6 +229,8 @@ impl ProtocolClient {
         // failure mid-stream can roll back the numerator credits before propagating.
         let outcome: Result<()> = async {
             for chunk_id in full_chunks {
+                // #235: packing runs inside the push deadline; local work counts.
+                crate::client::note_progress();
                 let data = odb
                     .get_compressed_chunk(chunk_id)
                     .await

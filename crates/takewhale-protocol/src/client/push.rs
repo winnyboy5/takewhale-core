@@ -5,33 +5,6 @@ use super::*;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
-/// Does this presigned URL's signed header set already carry `content-length`?
-///
-/// SigV4 signs `content-length` — it is NOT in aws-sigv4's `excluded_headers`
-/// (only Authorization, User-Agent, X-Ray-Trace-Id and Transfer-Encoding are) —
-/// so whenever the server presigns with a concrete length, `content-length`
-/// lands in `required_headers` and forms part of `SignedHeaders`.
-///
-/// Adding our own on top is not a harmless overwrite:
-/// `reqwest::RequestBuilder::header` calls `HeaderMap::append`, not `insert`, so
-/// it emits a SECOND `content-length` line. A duplicated signed header does not
-/// canonicalize back to the single value that was signed, and S3/MinIO answer
-/// `SignatureDoesNotMatch` — 976 and 748 of them in campaigns 20260803-scale and
-/// 20260804-scale-verify2, all on this per-chunk fallback path. The pack path
-/// (`pack_builder.rs`) never had the bug because it only ever replays
-/// `required_headers`, and it logged none.
-///
-/// `tests/presigned_put_headers.rs` pins this at the socket: hyper does not
-/// collapse the duplicate, so the second instance really does reach the peer.
-///
-/// The server still legitimately presigns unbound URLs (`content_length == 0`),
-/// which carry no signed `content-length`; those DO need one supplied.
-fn signs_content_length(required_headers: &[[String; 2]]) -> bool {
-    required_headers
-        .iter()
-        .any(|h| h[0].eq_ignore_ascii_case("content-length"))
-}
-
 /// Did a presigned PUT of a content-addressed object land? Success, or 412
 /// (the signed `if-none-match: *` found it already stored). Azure says the
 /// same as 409 + `x-ms-error-code: BlobAlreadyExists`; a bare 409 (S3
@@ -100,13 +73,6 @@ impl OpenPack {
             content_bytes: 0,
         })
     }
-}
-
-fn deadline_error(secs: u64) -> anyhow::Error {
-    anyhow::anyhow!(
-        "push aborted: exceeded TAKEWHALE_PUSH_DEADLINE_SECS ({secs}s) \
-         uploading to remote; the storage backend may be unavailable"
-    )
 }
 
 impl ProtocolClient {
@@ -224,7 +190,7 @@ impl ProtocolClient {
                 let total_objects = objects.len();
                 let (rest, chunked_oids, rechunked) = self.sort_objects(odb, objects, true).await?;
                 stats.bytes_uploaded = self
-                    .send_packs(odb, rest, total_objects, None, &|_| {})
+                    .send_packs(odb, rest, total_objects, false, &|_| {})
                     .await? as usize;
 
                 if let Some(r) = &rechunked {
@@ -343,21 +309,13 @@ impl ProtocolClient {
             message: format!("Found {} objects", stats.objects_count),
         });
 
-        // A7: bound the total wall time spent on network uploads so a mid-push
-        // backend outage fails fast with a clear error instead of hanging on
-        // retries forever. Absolute deadline (not stall-based): the default is
-        // generous enough that a real large push won't trip it; lower
-        // TAKEWHALE_PUSH_DEADLINE_SECS to fail faster on a dead backend.
-        // ponytail: absolute deadline, upgrade to a progress-reset stall
-        // deadline if multi-hour legit pushes ever false-trip it.
-        let push_deadline_secs = std::env::var("TAKEWHALE_PUSH_DEADLINE_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&s| s > 0)
-            .unwrap_or(3600);
-        let push_deadline =
-            tokio::time::Instant::now() + std::time::Duration::from_secs(push_deadline_secs);
-        let deadline_err = || deadline_error(push_deadline_secs);
+        // A7, #235: each network phase of the push (the packs, the large
+        // files, the ref update) stops once it has sent no data for
+        // TAKEWHALE_PUSH_DEADLINE_SECS, so a backend outage fails with a clear
+        // error instead of hanging on retries forever. Time without progress,
+        // not total time: a slow upload that keeps sending is never stopped.
+        // Local work inside a phase (packing large files, reading chunks) counts
+        // as progress; the limit is for a remote that has gone silent.
 
         if !objects.is_empty() {
             // Phase 2: Generate pack with progress
@@ -374,13 +332,7 @@ impl ProtocolClient {
 
             // Phase 3: Upload the packs with progress
             stats.bytes_uploaded = self
-                .send_packs(
-                    odb,
-                    rest,
-                    total,
-                    Some((push_deadline, push_deadline_secs)),
-                    &on_progress,
-                )
+                .send_packs(odb, rest, total, true, &on_progress)
                 .await? as usize;
 
             // Phase 4: Upload chunked objects (large files)
@@ -397,9 +349,7 @@ impl ProtocolClient {
                 // RP-1: the `??` discarded the upload's own byte count, so
                 // `bytes_uploaded` kept only the metadata pack size assigned
                 // above and the summary under-reported by orders of magnitude.
-                let (_chunks, chunk_bytes) = tokio::time::timeout_at(push_deadline, upload)
-                    .await
-                    .map_err(|_| deadline_err())??;
+                let (_chunks, chunk_bytes) = crate::client::with_push_deadline(upload).await?;
                 stats.bytes_uploaded += chunk_bytes as usize;
             }
 
@@ -413,9 +363,7 @@ impl ProtocolClient {
                             message: String::new(),
                         });
                     });
-                let (_chunks, chunk_bytes) = tokio::time::timeout_at(push_deadline, upload)
-                    .await
-                    .map_err(|_| deadline_err())??;
+                let (_chunks, chunk_bytes) = crate::client::with_push_deadline(upload).await?;
                 stats.bytes_uploaded += chunk_bytes as usize;
             }
         } else {
@@ -428,9 +376,7 @@ impl ProtocolClient {
             force,
             force_with_lease,
         };
-        let response = tokio::time::timeout_at(push_deadline, self.update_refs(request))
-            .await
-            .map_err(|_| deadline_err())??;
+        let response = crate::client::with_push_deadline(self.update_refs(request)).await?;
         Ok((response, stats))
     }
 
@@ -449,11 +395,11 @@ impl ProtocolClient {
         // idempotent: server writes through odb write-once, idempotent.
         let response =
             crate::client::send_control("POST /objects/pack", crate::client::Retry::Safe, || {
-                self.client
+                let req = self
+                    .client
                     .post(&url)
-                    .header("Content-Type", "application/octet-stream")
-                    .body(pack_data.clone())
-                    .send()
+                    .header("Content-Type", "application/octet-stream");
+                crate::client::upload_body(req, pack_data.clone()).send()
             })
             .await
             .context("Failed to upload pack file")?;
@@ -490,6 +436,9 @@ impl ProtocolClient {
                 use futures::stream::TryStreamExt;
 
                 let path = pack_path.to_path_buf();
+                // #235: hyper reads the body from its own task, so the push's
+                // progress tracker is taken here and ticked per piece read.
+                let progress = crate::client::progress_handle();
                 // File is opened lazily inside the stream so a failed open
                 // surfaces as a body error on `send()` rather than needing its
                 // own `reqwest::Result` conversion here.
@@ -498,7 +447,12 @@ impl ProtocolClient {
                         .await
                         .map(tokio_util::io::ReaderStream::new)
                 })
-                .try_flatten();
+                .try_flatten()
+                .inspect_ok(move |_| {
+                    if let Some(p) = &progress {
+                        p.note();
+                    }
+                });
 
                 client
                     .post(&url)
@@ -753,14 +707,15 @@ impl ProtocolClient {
     /// the current one past the limit, because the server refuses a request
     /// over 2 GiB.
     ///
-    /// `total_objects` is the whole push, for progress; `deadline` is the
-    /// instant and the configured seconds. Returns the bytes really sent.
+    /// `total_objects` is the whole push, for progress; with `deadline`, each
+    /// pack's upload runs under [`crate::client::with_push_deadline`].
+    /// Returns the bytes really sent.
     async fn send_packs<F>(
         &self,
         odb: &ObjectDatabase,
         objects: Vec<(Oid, ObjectType)>,
         total_objects: usize,
-        deadline: Option<(tokio::time::Instant, u64)>,
+        deadline: bool,
         on_progress: &F,
     ) -> Result<u64>
     where
@@ -838,7 +793,7 @@ impl ProtocolClient {
         finished: u64,
         done: usize,
         total_objects: usize,
-        deadline: Option<(tokio::time::Instant, u64)>,
+        deadline: bool,
         on_progress: &F,
     ) -> Result<(u64, u64)>
     where
@@ -896,11 +851,10 @@ impl ProtocolClient {
             self.upload_pack_file(&path, len).await?;
             Ok(len)
         };
-        let uploaded = match deadline {
-            Some((at, secs)) => tokio::time::timeout_at(at, send)
-                .await
-                .map_err(|_| deadline_error(secs))??,
-            None => send.await?,
+        let uploaded = if deadline {
+            crate::client::with_push_deadline(send).await?
+        } else {
+            send.await?
         };
 
         on_progress(PushProgress {
@@ -961,11 +915,11 @@ impl ProtocolClient {
         // `make`, and `Fn` cannot move an owned body out.
         let response =
             crate::client::send_control("PUT /chunk-deltas", crate::client::Retry::Safe, || {
-                self.client
+                let req = self
+                    .client
                     .put(&url)
-                    .header("x-takewhale-delta-base", base_id.to_hex())
-                    .body(compressed_delta_bytes.clone())
-                    .send()
+                    .header("x-takewhale-delta-base", base_id.to_hex());
+                crate::client::upload_body(req, compressed_delta_bytes.clone()).send()
             })
             .await
             .context(format!("Failed to PUT /chunk-deltas/{}", chunk_id))?;
@@ -1033,7 +987,7 @@ impl ProtocolClient {
 
         let response =
             crate::client::send_control("PUT /manifests", crate::client::Retry::Safe, || {
-                self.client.put(&url).body(data.clone()).send()
+                crate::client::upload_body(self.client.put(&url), data.clone()).send()
             })
             .await
             .context(format!("Failed to PUT /manifests/{}", oid))?;
@@ -1391,21 +1345,15 @@ impl ProtocolClient {
                                         .await;
                                     }
 
-                                    // Only supply content-length when the signature
-                                    // does not already commit to one — see
-                                    // `signs_content_length`.
-                                    let mut req = direct_client.put(&current_url);
-                                    if !signs_content_length(&current_headers) {
-                                        req = req.header(
-                                            reqwest::header::CONTENT_LENGTH,
-                                            chunk_data.len(),
-                                        );
-                                    }
-                                    for [k, v] in &current_headers {
-                                        req = req.header(k.as_str(), v.as_str());
-                                    }
+                                    // #235: one content-length, from the body; see `presigned_put`.
+                                    let req = crate::client::presigned_put(
+                                        &direct_client,
+                                        &current_url,
+                                        current_headers.iter().map(|[k, v]| (k.as_str(), v.as_str())),
+                                        chunk_data.clone(),
+                                    );
 
-                                    match req.body(chunk_data.clone()).send().await.map_err(crate::http_error::redact) {
+                                    match req.send().await.map_err(crate::http_error::redact) {
                                         Ok(r) if put_landed(r.status(), r.headers()) => {
                                             direct_succeeded = true;
                                             break 'direct;
@@ -2280,21 +2228,15 @@ impl ProtocolClient {
                                             .await;
                                         }
 
-                                        // Only supply content-length when the
-                                        // signature does not already commit to one
-                                        // — see `signs_content_length`.
-                                        let mut req = direct_client.put(&current_url);
-                                        if !signs_content_length(&current_headers) {
-                                            req = req.header(
-                                                reqwest::header::CONTENT_LENGTH,
-                                                chunk_data.len(),
-                                            );
-                                        }
-                                        for [k, v] in &current_headers {
-                                            req = req.header(k.as_str(), v.as_str());
-                                        }
+                                        // #235: one content-length, from the body; see `presigned_put`.
+                                        let req = crate::client::presigned_put(
+                                            &direct_client,
+                                            &current_url,
+                                            current_headers.iter().map(|[k, v]| (k.as_str(), v.as_str())),
+                                            chunk_data.clone(),
+                                        );
 
-                                        match req.body(chunk_data.clone()).send().await.map_err(crate::http_error::redact) {
+                                        match req.send().await.map_err(crate::http_error::redact) {
                                             Ok(r) if put_landed(r.status(), r.headers()) => {
                                                 direct_succeeded = true;
                                                 break 'direct;
@@ -2844,7 +2786,7 @@ impl ProtocolClient {
             }
             let (rest, _, _) = self.sort_objects(odb, to_reupload, false).await?;
             let total = rest.len();
-            if let Err(e) = self.send_packs(odb, rest, total, None, &|_| {}).await {
+            if let Err(e) = self.send_packs(odb, rest, total, false, &|_| {}).await {
                 // A fault on this computer ends the command with its own
                 // message; only a failed upload lets the repair go on.
                 let upload_failed = e
@@ -2967,7 +2909,7 @@ async fn detect_object_type(odb: &ObjectDatabase, oid: &Oid) -> ObjectType {
 
 #[cfg(test)]
 mod tests {
-    use super::{put_landed, signs_content_length};
+    use super::put_landed;
 
     /// A write-once presigned PUT answers 412 when the object is already stored
     /// (a retry after a lost response): the bytes are the same, so it counts.
@@ -2997,31 +2939,6 @@ mod tests {
         let mut h = reqwest::header::HeaderMap::new();
         h.insert("x-ms-error-code", "BlobAlreadyExists".parse().unwrap());
         assert!(!put_landed(reqwest::StatusCode::INTERNAL_SERVER_ERROR, &h));
-    }
-
-    #[test]
-    fn detects_server_signed_content_length() {
-        let headers = [["content-length".to_string(), "1234".to_string()]];
-        assert!(signs_content_length(&headers));
-    }
-
-    /// HTTP header names are case-insensitive and neither the SDK nor the wire
-    /// guarantees a casing. Matching only the lowercase spelling would let a
-    /// `Content-Length` through and re-introduce the duplicate.
-    #[test]
-    fn header_match_is_case_insensitive() {
-        let headers = [["Content-Length".to_string(), "1234".to_string()]];
-        assert!(signs_content_length(&headers));
-    }
-
-    /// Unbound presigned URLs (server passed `content_length == 0`) sign no
-    /// length, so the client must still supply one — returning true here would
-    /// send a body with no content-length at all.
-    #[test]
-    fn unbound_url_still_needs_an_explicit_length() {
-        let headers = [["x-amz-checksum-crc32".to_string(), "abcd".to_string()]];
-        assert!(!signs_content_length(&headers));
-        assert!(!signs_content_length(&[]));
     }
 }
 

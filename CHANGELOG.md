@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `clone` now stop only when no data has arrived for
   `TAKEWHALE_PULL_DEADLINE_SECS` (now 600 s), and the message says so and names
   the setting. A slow download that keeps receiving data runs to the end.
+  `push` works the same way with `TAKEWHALE_PUSH_DEADLINE_SECS` (now 600 s
+  without data sent).
 
 ## [v0.9.0-rc.1] - unreleased (release candidate)
 

@@ -307,7 +307,8 @@ pub(crate) fn pull_deadline_secs() -> u64 {
 }
 
 /// When the running transfer last moved data (#235). Shared by every await
-/// inside one [`with_pull_deadline`] call, nested calls included.
+/// inside one [`with_pull_deadline`] or [`with_push_deadline`] call, nested
+/// calls included.
 pub(crate) struct TransferProgress {
     start: tokio::time::Instant,
     /// Milliseconds after `start`.
@@ -322,7 +323,7 @@ impl TransferProgress {
         }
     }
 
-    fn note(&self) {
+    pub(crate) fn note(&self) {
         let ms = self.start.elapsed().as_millis() as u64;
         self.last_ms
             .fetch_max(ms, std::sync::atomic::Ordering::Relaxed);
@@ -341,7 +342,7 @@ tokio::task_local! {
 }
 
 /// Record that the running transfer moved data (#235). Does nothing outside
-/// [`with_pull_deadline`].
+/// [`with_pull_deadline`] and [`with_push_deadline`].
 pub(crate) fn note_progress() {
     let _ = TRANSFER_PROGRESS.try_with(|p| p.note());
 }
@@ -370,6 +371,64 @@ pub(crate) async fn read_body(mut response: reqwest::Response) -> reqwest::Resul
     Ok(body.freeze())
 }
 
+/// Set `data` as the body of an upload, noting progress as it is sent (#235).
+///
+/// Inside [`with_push_deadline`] the body goes out in 64 KiB pieces with an
+/// explicit `Content-Length`, so the request on the wire is the same as with
+/// `.body(data)`: one length-delimited body, never chunked (buckets refuse
+/// chunked uploads). The pieces are slices of `data`, so nothing is copied.
+/// Hyper sends the body from its own task, so the tracker is taken here,
+/// where the transfer's task-local is in scope. Outside a push deadline this
+/// is exactly `.body(data)`. Do not set `Content-Length` on `req` as well.
+pub(crate) fn upload_body(
+    req: reqwest::RequestBuilder,
+    data: bytes::Bytes,
+) -> reqwest::RequestBuilder {
+    const PIECE: usize = 64 * 1024;
+    let Some(progress) = progress_handle() else {
+        return req.body(data);
+    };
+    let len = data.len();
+    let pieces = futures::stream::unfold(data, move |mut rest| {
+        // Asked for the next piece: the previous one is on its way.
+        progress.note();
+        let piece = (!rest.is_empty()).then(|| rest.split_to(rest.len().min(PIECE)));
+        async move { piece.map(|piece| (Ok::<_, std::io::Error>(piece), rest)) }
+    });
+    req.header(reqwest::header::CONTENT_LENGTH, len)
+        .body(reqwest::Body::wrap_stream(pieces))
+}
+
+/// A presigned PUT of `data` with the headers the signature requires (#235).
+///
+/// The one `Content-Length` comes from [`upload_body`] and is the body's
+/// length, which is what a signed one commits to; a `content-length` among
+/// `headers` (any casing) is therefore skipped, never sent twice.
+/// `RequestBuilder::header` appends, hyper sends both lines, and SigV4 then
+/// answers `SignatureDoesNotMatch` (976 and 748 of them in campaigns
+/// 20260803-scale and 20260804-scale-verify2; `tests/presigned_put_headers.rs`
+/// pins this at the socket). An unbound URL signs no length and still gets one.
+pub(crate) fn presigned_put<'a>(
+    client: &reqwest::Client,
+    url: &str,
+    headers: impl IntoIterator<Item = (&'a str, &'a str)>,
+    data: bytes::Bytes,
+) -> reqwest::RequestBuilder {
+    let mut req = client.put(url);
+    for (name, value) in headers {
+        if !name.eq_ignore_ascii_case("content-length") {
+            req = req.header(name, value);
+        }
+    }
+    upload_body(req, data)
+}
+
+/// The running transfer's tracker, for a body that is sent from another task
+/// (#235). `None` outside [`with_pull_deadline`] and [`with_push_deadline`].
+pub(crate) fn progress_handle() -> Option<std::sync::Arc<TransferProgress>> {
+    TRANSFER_PROGRESS.try_with(std::sync::Arc::clone).ok()
+}
+
 /// Run a download, stopping it once no data has arrived for
 /// [`pull_deadline_secs`] (#235). `phase` names it in the error.
 pub(crate) async fn with_pull_deadline<T>(
@@ -382,6 +441,32 @@ pub(crate) async fn with_pull_deadline<T>(
             "{phase} stopped: no data arrived for {secs}s. The remote or its \
              storage backend may be unavailable; to wait longer, set \
              TAKEWHALE_PULL_DEADLINE_SECS to more seconds"
+        )
+    })
+    .await
+}
+
+/// How long a push may go without sending any data (#235), from
+/// `TAKEWHALE_PUSH_DEADLINE_SECS` (default 600).
+pub(crate) fn push_deadline_secs() -> u64 {
+    std::env::var("TAKEWHALE_PUSH_DEADLINE_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&s| s > 0)
+        .unwrap_or(600)
+}
+
+/// Run a push, stopping it once no data has been sent for
+/// [`push_deadline_secs`] (#235).
+pub(crate) async fn with_push_deadline<T>(
+    fut: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    let secs = push_deadline_secs();
+    with_idle_deadline(secs, fut, || {
+        anyhow::anyhow!(
+            "push stopped: no data was sent or received for {secs}s. The remote or its storage \
+             backend may be unavailable; to wait longer, set \
+             TAKEWHALE_PUSH_DEADLINE_SECS to more seconds"
         )
     })
     .await
@@ -1039,7 +1124,7 @@ pub(crate) async fn put_chunk(
     data: &bytes::Bytes,
 ) -> reqwest::Result<reqwest::Response> {
     send_control("PUT /chunks", Retry::Safe, || {
-        client.put(url).body(data.clone()).send()
+        upload_body(client.put(url), data.clone()).send()
     })
     .await
 }
@@ -1070,7 +1155,11 @@ where
     let (mut limited, mut attempt) = (0u32, 0u32);
     loop {
         let resp = match make().await {
-            Ok(resp) => resp,
+            Ok(resp) => {
+                // #235: an answer, even a busy one, is the remote speaking.
+                note_progress();
+                resp
+            }
             Err(e) => {
                 let e = crate::http_error::redact(e);
                 let wait = pack_put_backoff_ms(attempt);
@@ -1900,10 +1989,8 @@ pub(crate) async fn upload_object_mpu(
             // (measured against real S3, 2026-09-16). The attestation instead
             // travels in the Complete report, which the SERVER signs with its
             // own credentials and can therefore carry freely.
-            let result = direct_client
-                .put(&part.url)
-                .header(reqwest::header::CONTENT_LENGTH, part_data.len())
-                .body(part_data.clone())
+            // #235: `upload_body` sets the Content-Length, as this did.
+            let result = upload_body(direct_client.put(&part.url), part_data.clone())
                 .send()
                 .await
                 .map_err(crate::http_error::redact);
@@ -3572,6 +3659,21 @@ mod pull_deadline_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_push_that_sends_nothing_stops_and_says_why() {
+        let start = tokio::time::Instant::now();
+        let err = with_push_deadline(std::future::pending::<anyhow::Result<()>>())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(start.elapsed(), Duration::from_secs(600));
+        assert!(
+            err.contains("no data was sent or received for 600s"),
+            "{err}"
+        );
+        assert!(err.contains("TAKEWHALE_PUSH_DEADLINE_SECS"), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn progress_in_a_nested_download_counts_for_the_outer_one() {
         let got = with_pull(600, async {
             // At most 500 s without data at a time, 2,200 s in all: the outer
@@ -3595,6 +3697,151 @@ mod pull_deadline_tests {
     #[test]
     fn note_outside_a_download_does_nothing() {
         note_progress();
+    }
+
+    /// Accept one request; return its head (lower-cased) and body. Reads the
+    /// body `step` bytes at a time with `pause` between reads, then answers 200.
+    async fn capture_server(
+        step: usize,
+        pause: Duration,
+    ) -> (String, tokio::task::JoinHandle<(String, Vec<u8>)>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/up", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut buf = vec![0u8; step];
+            let head_end = loop {
+                let n = sock.read(&mut buf).await.unwrap();
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break i + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..head_end]).to_lowercase();
+            let len: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let mut body = raw[head_end..].to_vec();
+            while body.len() < len {
+                tokio::time::sleep(pause).await;
+                let n = sock.read(&mut buf).await.unwrap();
+                assert!(n > 0, "body cut short");
+                body.extend_from_slice(&buf[..n]);
+            }
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            (head, body)
+        });
+        (url, handle)
+    }
+
+    fn payload(n: usize) -> bytes::Bytes {
+        (0..n)
+            .map(|i| (i * 31 % 251) as u8)
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    /// #235: inside a push deadline the body is sent in pieces, but the
+    /// request is the same on the wire: one Content-Length, never chunked,
+    /// the same bytes.
+    #[tokio::test]
+    async fn upload_body_sends_the_same_request_as_a_plain_body() {
+        crate::ensure_crypto_provider();
+        let client = reqwest::Client::new();
+        let data = payload(300_000);
+
+        let (url, server) = capture_server(64 * 1024, Duration::ZERO).await;
+        client.put(&url).body(data.clone()).send().await.unwrap();
+        let (plain_head, plain_body) = server.await.unwrap();
+
+        let (url, server) = capture_server(64 * 1024, Duration::ZERO).await;
+        with_push_deadline(async { Ok(upload_body(client.put(&url), data.clone()).send().await?) })
+            .await
+            .unwrap();
+        let (head, body) = server.await.unwrap();
+
+        for h in [&plain_head, &head] {
+            assert_eq!(h.matches("content-length: 300000").count(), 1, "{h}");
+            assert!(!h.contains("transfer-encoding"), "{h}");
+        }
+        assert_eq!(plain_body, &data[..]);
+        assert_eq!(body, &data[..]);
+    }
+
+    /// #235: a presigned PUT sends exactly one Content-Length, whether the
+    /// signature carries one (any casing) or not, inside a push and outside.
+    #[tokio::test]
+    async fn presigned_put_sends_one_content_length() {
+        crate::ensure_crypto_provider();
+        let client = reqwest::Client::new();
+        let data = payload(70_000);
+        let signed = [
+            ("Content-Length", "70000"),
+            ("if-none-match", "*"),
+            ("x-amz-checksum-crc32", "abcd"),
+        ];
+        for in_push in [false, true] {
+            for headers in [&signed[..], &signed[1..]] {
+                let (url, server) = capture_server(64 * 1024, Duration::ZERO).await;
+                let send = presigned_put(&client, &url, headers.iter().copied(), data.clone());
+                if in_push {
+                    with_push_deadline(async { Ok(send.send().await?) })
+                        .await
+                        .unwrap();
+                } else {
+                    send.send().await.unwrap();
+                }
+                let (head, body) = server.await.unwrap();
+                assert_eq!(head.matches("content-length:").count(), 1, "{head}");
+                assert!(head.contains("content-length: 70000"), "{head}");
+                assert!(!head.contains("transfer-encoding"), "{head}");
+                assert!(head.contains("if-none-match: *"), "{head}");
+                assert!(head.contains("x-amz-checksum-crc32: abcd"), "{head}");
+                assert_eq!(body, &data[..]);
+            }
+        }
+    }
+
+    /// #235, real time: an upload the server reads slowly (32 MiB at 512 KiB
+    /// per 100 ms, about 6.5 s) passes a 2 s limit, because each piece sent
+    /// counts. The same upload as a plain body notes nothing and fails it.
+    /// (The limit leaves room for the last pieces, which wait in the socket
+    /// buffers after the client has handed them over.)
+    #[tokio::test]
+    async fn a_slow_upload_that_keeps_sending_runs_past_the_limit() {
+        crate::ensure_crypto_provider();
+        let client = reqwest::Client::new();
+        let data = payload(32 << 20);
+        let limited = |fut| async {
+            with_idle_deadline(2, fut, || anyhow::anyhow!("no data was sent")).await
+        };
+
+        let (url, server) = capture_server(512 * 1024, Duration::from_millis(100)).await;
+        let req = client.put(&url);
+        let sent = with_idle_deadline(
+            2,
+            async { Ok(upload_body(req, data.clone()).send().await?.status()) },
+            || anyhow::anyhow!("no data was sent"),
+        )
+        .await;
+        assert_eq!(sent.unwrap(), 200);
+        assert_eq!(server.await.unwrap().1, &data[..]);
+
+        let (url, server) = capture_server(512 * 1024, Duration::from_millis(100)).await;
+        let plain = client.put(&url).body(data.clone());
+        let err = limited(async { Ok(plain.send().await?.status()) })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no data was sent"), "{err}");
+        server.abort();
     }
 
     /// A server that sends a 3-part body with a pause before each part.
