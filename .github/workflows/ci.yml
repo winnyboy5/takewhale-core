@@ -471,7 +471,9 @@ jobs:
         include:
           - os: ubuntu-latest
             bundles: deb appimage
-            bundle-glob: target/release/bundle/*/*
+            bundle-glob: |
+              target/release/bundle/deb/*.deb
+              target/release/bundle/appimage/*.AppImage
           - os: macos-latest
             bundles: dmg
             bundle-glob: target/release/bundle/dmg/*.dmg
