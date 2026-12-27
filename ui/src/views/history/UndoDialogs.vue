@@ -10,9 +10,10 @@ import MoreOptions from '@/components/MoreOptions.vue'
 import OptionCheck from '@/components/OptionCheck.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import TextField from '@/components/TextField.vue'
-import { formatBytes } from '@/components/format'
+import { firstNames as names, formatBytes } from '@/components/format'
 import { errorAction } from '@/lib/errorActions'
 import { shortOid } from '@/lib/history'
+import { unreadableFiles } from '@/lib/staging'
 import { useHistoryStore } from '@/stores/history'
 import { primaryBar } from '@/stores/ops'
 import { useRepoStore } from '@/stores/repo'
@@ -47,9 +48,12 @@ const discardTitle = computed(() => {
 const size = (n: number | null) => (n == null ? '' : formatBytes(n))
 
 const s = computed(() => repo.status?.summary)
+const mayBeLost = computed(() => {
+  const u = unreadableFiles(repo.status)
+  return u ? `${u.said}. Changes in ${u.them} may be lost.` : ''
+})
 const unsaved = computed(() => (s.value ? s.value.staged + s.value.modified + s.value.deleted : 0))
 // A new file that was included has no earlier copy: going back deletes it. Say which ones.
-const SHOWN = 8
 const newFiles = computed(() => repo.status?.staged.filter((f) => f.kind === 'added').map((f) => f.path) ?? [])
 const changedFiles = computed(() => {
   const st = repo.status
@@ -58,14 +62,35 @@ const changedFiles = computed(() => {
   return [...new Set([...st.staged.map((f) => f.path), ...st.modified, ...st.deleted])].filter((f) => !gone.has(f))
 })
 const kept = computed(() => repo.status?.untracked.length ?? 0)
-const names = (l: string[]) => l.slice(0, SHOWN).join(', ') + (l.length > SHOWN ? ` and ${l.length - SHOWN} more` : '')
+// Skip and Abandon throw away what was edited by hand, so both ask first.
+const ending = ref<'skip' | 'abort'>('abort')
+const endingOpen = ref(false)
+function askEnd(action: 'skip' | 'abort') {
+  ending.value = action
+  endingOpen.value = true
+}
+watch(() => repo.path, () => (endingOpen.value = false))
+// What the engine throws away, named from the status. Skip and Abandon both put the index back,
+// so a ticked new file goes too; only files never included stay.
+const endText = computed(() => {
+  const skip = ending.value === 'skip'
+  const st = repo.status
+  const unresolved = st?.unresolved ?? []
+  const ticked = (st?.staged ?? []).map((f) => f.path)
+  const lost = [...new Set([...unresolved, ...ticked, ...(skip ? [] : [...(st?.modified ?? []), ...(st?.deleted ?? [])])])]
+  const what = skip
+    ? 'This version is left as it is and the undo goes on with the rest. Your changes to the files of this version are lost, whether you ticked them or not'
+    : 'The undo is cancelled. All changes since it started are lost, new files from the undo included, also to files that did not clash, and also to files you already repaired and ticked'
+  const files = lost.length ? `: ${lost.length} ${lost.length === 1 ? 'file' : 'files'} (${names(lost)})` : ''
+  return [`${what}${files}. Files you never included are kept.`, mayBeLost.value].filter(Boolean).join(' ')
+})
 const understood = ref<boolean | 'indeterminate'>(false)
 watch(hardOpen, (o) => o && (understood.value = false))
 
 const resetText = computed(() =>
   p.value?.kind === 'reset' && p.value.mode === 'soft'
     ? 'The branch moves back and later versions leave it. Their changes stay ready to save, and your files are not touched.'
-    : 'The branch moves back and later versions leave it. Their changes stay in your files, not yet staged. Nothing is deleted.',
+    : 'The branch moves back and later versions leave it. Their changes stay in your files, not yet included. Nothing is deleted.',
 )
 // Revert options live here and are written into the pending action the confirm click reads.
 const revertMessage = ref('')
@@ -102,17 +127,18 @@ const bar = computed(() => (undo.running ? primaryBar(undo.running) : undefined)
       <Button size="sm" variant="ghost" @click="undo.error = null">Dismiss</Button>
     </div>
 
-    <div v-if="undo.revertConflicts.length" class="banner warn" role="alert" data-testid="revert-stopped">
-      <span>The undo stopped: {{ undo.revertConflicts.length }} {{ undo.revertConflicts.length === 1 ? 'file clashes' : 'files clash' }} ({{ undo.revertConflicts.join(', ') }}).</span>
+    <div v-if="undo.revertStopped" class="banner warn" role="alert" data-testid="revert-stopped">
+      <span v-if="undo.revertConflicts.length">The undo stopped: {{ undo.revertConflicts.length }} {{ undo.revertConflicts.length === 1 ? 'file clashes' : 'files clash' }} ({{ names(undo.revertConflicts) }}). To decide a file, make it the way you want it, then include it on the Changes page.</span>
+      <span v-else>The undo stopped. Every file is decided.</span>
       <Button size="sm" variant="primary" :disabled="undo.busy" @click="undo.revertControl('continue')">Continue undo</Button>
-      <Button size="sm" :disabled="undo.busy" @click="undo.revertControl('skip')">Skip this version</Button>
-      <Button size="sm" variant="danger" :disabled="undo.busy" @click="undo.revertControl('abort')">Abandon undo</Button>
+      <Button size="sm" :disabled="undo.busy" @click="askEnd('skip')">Skip this version</Button>
+      <Button size="sm" variant="danger" :disabled="undo.busy" @click="askEnd('abort')">Abandon undo</Button>
     </div>
 
     <div v-if="undo.discardFailed.length" class="banner" role="alert" data-testid="discard-failed">
       <span>
-        {{ undo.discardFailed.length === 1 ? 'This file was' : 'These files were' }} not discarded:
-        <template v-for="(f, i) in undo.discardFailed" :key="f.path">{{ i ? '; ' : '' }}{{ f.path }} ({{ f.message }})</template>
+        {{ undo.discardFailed.length === 1 ? 'This file was' : `${undo.discardFailed.length} files were` }} not discarded:
+        {{ names(undo.discardFailed.map((f) => `${f.path} (${f.message})`)) }}
       </span>
       <Button size="sm" variant="ghost" @click="undo.discardFailed = []">Dismiss</Button>
     </div>
@@ -121,6 +147,16 @@ const bar = computed(() => (undo.running ? primaryBar(undo.running) : undefined)
       <span>{{ undo.running.label }}<template v-if="bar && bar.len != null"> · {{ bar.pos }} / {{ bar.len }} files</template></span>
       <ProgressBar :label="undo.running.label" :value="bar && bar.len != null ? bar.pos : null" :max="bar?.len ?? 100" />
     </div>
+
+    <AlertDialog
+      v-model:open="endingOpen"
+      :title="ending === 'skip' ? 'Skip undoing this version?' : 'Abandon this undo?'"
+      :description="endText"
+      :confirm-label="ending === 'skip' ? 'Skip this version' : 'Abandon undo'"
+      cancel-label="Keep undoing"
+      destructive
+      @confirm="undo.revertControl(ending)"
+    />
 
     <AlertDialog
       v-model:open="resetOpen"
@@ -149,13 +185,13 @@ const bar = computed(() => (undo.running ? primaryBar(undo.running) : undefined)
     <AlertDialog
       v-model:open="restoreOpen"
       :title="`Restore ${p?.kind === 'restore' ? p.path : ''}?`"
-      :description="`Your copy of this file is replaced with the one from ${rev}, and any staged change to it is dropped. Unsaved changes to this file are lost.`"
+      :description="`Your copy of this file is replaced with the one from ${rev}, and any included change to it is dropped. Unsaved changes to this file are lost.`"
       confirm-label="Restore file"
       destructive
       @confirm="undo.confirm()"
     />
 
-    <Dialog v-model:open="discardOpen" :title="discardTitle" description="This cannot be undone: MediaGit has no copy of unsaved work.">
+    <Dialog v-model:open="discardOpen" :title="discardTitle" description="This cannot be undone: Takewhale has no copy of unsaved work.">
       <div class="cons" data-testid="discard-files">
         <template v-if="discardChanged.length">
           <p><strong>Your edits to {{ discardChanged.length === 1 ? 'this file are' : 'these files are' }} lost:</strong></p>
@@ -181,13 +217,14 @@ const bar = computed(() => (undo.running ? primaryBar(undo.running) : undefined)
       <ul class="cons">
         <li>Your files are replaced with how they were at {{ rev }}.</li>
         <li v-if="unsaved"><strong>{{ unsaved }} {{ unsaved === 1 ? 'file with unsaved changes' : 'files with unsaved changes' }} will be lost.</strong></li>
-        <li v-else>You have no unsaved changes to lose.</li>
+        <li v-if="mayBeLost" data-testid="discard-unreadable"><strong>{{ mayBeLost }}</strong></li>
+        <li v-else-if="!unsaved">You have no unsaved changes to lose.</li>
         <li v-if="newFiles.length" data-testid="discard-new">
           <strong>{{ newFiles.length }} new {{ newFiles.length === 1 ? 'file' : 'files' }} will be deleted:</strong> {{ names(newFiles) }}. They were never saved, so they cannot be brought back.
         </li>
         <li v-if="kept" data-testid="discard-kept">{{ kept }} new {{ kept === 1 ? 'file' : 'files' }} you have not included {{ kept === 1 ? 'is' : 'are' }} kept as {{ kept === 1 ? 'it is' : 'they are' }}.</li>
         <li v-if="changedFiles.length" data-testid="discard-changed">These go back to how they were: {{ names(changedFiles) }}.</li>
-        <li v-if="pRev !== 'HEAD'">Versions after it leave this branch. They stay in the project until it is cleaned up.</li>
+        <li v-if="pRev !== 'HEAD'">Versions after it leave this branch. They stay in the repository until it is cleaned up.</li>
       </ul>
       <Checkbox v-model="understood" label="I understand my unsaved work will be lost" />
       <template #footer>

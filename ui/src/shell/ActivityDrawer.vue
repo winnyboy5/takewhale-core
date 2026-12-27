@@ -48,7 +48,7 @@ function keepOpenForBar(e: Event) {
             <ul><OpRow v-for="o in ops.finished.filter((x) => x.status !== 'failed')" :key="o.id" :op="o" /></ul>
           </section>
           <p v-if="!ops.running.length && !ops.queued.length && !ops.finished.length" class="none">
-            Nothing has run yet. Saving versions, staging files and syncing show up here.
+            Nothing has run yet. Saving versions, including files and syncing show up here.
           </p>
         </div>
       </DialogContent>

@@ -1,321 +1,165 @@
 # Core Concepts
 
-MediaGit-Core is built on several fundamental concepts that enable efficient version control for large media files.
+This page explains the few ideas everything else in Takewhale is built on. Read it first if the other architecture pages feel too deep.
 
-## Content-Addressable Storage (CAS)
+## Objects: the four kinds of saved data
 
-### What is CAS?
-Content-addressable storage identifies objects by their content (via cryptographic hash) rather than by name or location.
+Takewhale saves your work as objects. An object is one saved piece of data with a fixed name. There are four kinds.
 
-### How MediaGit Uses CAS
-```
-File Content → BLAKE3 Hash → Object ID (OID)
-   content   →   5891b5b522... (illustrative)  →  objects/58/91b5b522...
-```
+| Kind | What it holds |
+|------|---------------|
+| **Blob** | The bytes of one file. No name, no date |
+| **Tree** | One folder: names, file modes and the objects inside |
+| **Commit** | One saved version: its tree, its parent versions, the author, the date and the message |
+| **Tag** | A named label on another object, with a message and an optional signature |
 
-Every object (blob, tree, commit) is stored under its BLAKE3 hash:
-- **Blobs**: Raw file content
-- **Trees**: Directory listings
-- **Commits**: Snapshots with metadata
-
-### Benefits
-1. **Automatic Deduplication**: Identical files stored only once
-2. **Integrity Verification**: Hash mismatch = corruption detected
-3. **Distributed Sync**: Objects identifiable across repositories
-4. **Efficient Transfers**: Only send missing objects
-
-## Object Model
-
-MediaGit uses a four-object model (blob, tree, commit, tag) inspired by Git:
+A commit points to a tree. A tree points to blobs and to more trees. This diagram shows one saved version.
 
 ```mermaid
-graph LR
-    Commit[Commit Object] --> Tree[Tree Object]
-    Tree --> Blob1[Blob: file1.psd]
-    Tree --> Blob2[Blob: file2.mp4]
-    Tree --> SubTree[Tree: subfolder/]
-    SubTree --> Blob3[Blob: file3.wav]
-    Commit --> Parent[Parent Commit]
-
-    style Commit fill:#e1f5ff
-    style Tree fill:#fff4e1
-    style Blob1 fill:#e8f5e9
-    style Blob2 fill:#e8f5e9
-    style Blob3 fill:#e8f5e9
+flowchart LR
+    C["Commit"] --> P["Parent commit"]
+    C --> T["Tree: top folder"]
+    T --> B1["Blob: poster.psd"]
+    T --> B2["Blob: intro.mp4"]
+    T --> ST["Tree: audio folder"]
+    ST --> B3["Blob: theme.wav"]
 ```
 
-### Blob Objects
-- **Purpose**: Store raw file content
-- **Properties**: No filename, no metadata, just bytes
-- **Example**: `large-file.psd` → compressed bytes
+Commits, trees and tags are stored in the postcard binary format. They are not text files.
 
-### Tree Objects
-- **Purpose**: Represent directories
-- **Contains**: List of blobs and sub-trees with filenames and modes
-- **Example**:
-  ```
-  100644 blob a3c5d... README.md
-  100644 blob f7e2a... large-file.psd
-  040000 tree b8f3c... assets/
-  ```
+## Object names come from content
 
-### Commit Objects
-- **Purpose**: Snapshot of repository at a point in time
-- **Contains**:
-  - Root tree hash
-  - Parent commit(s) hash(es)
-  - Author signature (name, email, timestamp)
-  - Committer signature
-  - Commit message
-- **Example**:
-  ```
-  tree f3a5d...
-  parent e8c2b...
-  author Alice <alice@example.com> 1699564800
-  committer Alice <alice@example.com> 1699564800
+Each object is named by the BLAKE3 hash of its uncompressed bytes. A hash is a fingerprint of the content. BLAKE3 gives 32 bytes, shown as 64 hex characters.
 
-  Add updated PSD with new layers
-  ```
+- The same content always gets the same name, so it is stored once.
+- Changed content gets a new name, so nothing is ever overwritten.
+- Takewhale checks the name against the content when it reads it back.
 
-### Tag Objects (annotated tags)
-- **Purpose**: Annotated tag: a named pointer to a commit with a message
+You can use a short form of a name, such as the first 7 characters, when it is unique:
 
-### References
-Refs are plain files, not objects.
-- **Purpose**: Human-readable names for commits
-- **Types**:
-  - `refs/heads/main` → points to latest commit on main branch
-  - `refs/tags/v1.0` → points to tagged release commit
-  - `HEAD` → symbolic ref to current branch
-
-## Delta Encoding
-
-MediaGit uses zstd dictionary-based delta encoding to store only differences between versions:
-
-### When Deltas Are Used
-- **Scenario**: Large file with small changes
-- **Strategy**: Store base version + delta to new version
-- **Benefit**: Significant storage savings (33–83% reduction depending on format; validated March 2026)
-
-### Delta Chain Example
-```
-Version 1: project.psd (100 MB) → Stored as full blob
-Version 2: project.psd (100 MB) → Stored as delta from v1 (5 MB)
-Version 3: project.psd (100 MB) → Stored as delta from v2 (3 MB)
+```bash
+takewhale show e578269
 ```
 
-**Total storage**: 108 MB instead of 300 MB (64% reduction)
+See [Content-Addressable Storage](./cas.md) and [BLAKE3 Hashing](./blake3.md).
 
-### Delta Chain Limits
-- Maximum chain depth: 10 (`MAX_DELTA_DEPTH`)
-- After depth exceeded, next version stored as new base
+## Big files become chunks
 
-## Compression Strategy
+A file of 5 MiB or more is not stored as one blob. Takewhale splits it into chunks and keeps a manifest. A manifest is a list of the chunks in order.
 
-MediaGit employs intelligent compression based on file type:
+- Chunk sizes are about 1 to 8 MiB on average, by file size.
+- Takewhale cuts at points chosen by the content, or by the file's own structure for formats it knows.
+- When you change part of a file, only the changed chunks are new.
 
-### Compression Algorithms
-1. **zstd** (default): Fastest, good ratio for all file types
-2. **brotli**: Better ratio for text/code, slower
-3. **delta**: Zstd dictionary compression (chunk-level)
+See [Object Database](./odb.md).
 
-### Automatic Selection
-```
-.psd, .psb → zstd level 3 (preserve layers)
-.mp4, .mov → store (already compressed)
-.txt, .md  → brotli level 9 (Default; falls back to zstd above 500 MB)
-.blend     → zstd + delta (frequently updated 3D scenes)
-```
+## Similar chunks become differences
 
-### Compression Levels
-- **Fast**: Quick compression, lower ratio (zstd level 1)
-- **Default**: Balanced speed/ratio (zstd level 3)
-- **Best**: Maximum compression, slower (zstd level 19)
+When a new chunk is close to a chunk already stored, Takewhale can store only the difference. This is called a delta. A delta is kept only when it is clearly smaller than the whole chunk.
 
-## Branching Model
+See [Delta Encoding](./delta-encoding.md).
 
-MediaGit supports lightweight branches similar to Git:
+## Each piece is compressed by type
 
-### Branch Storage
-- Branches are just files in `refs/heads/`
-- Each file contains a commit hash (64 hex characters for the 32-byte BLAKE3 OID)
-- Creating a branch = writing a 65-byte file (64 hex characters and a newline)
+Takewhale picks the compression from the file type:
 
-### Branch Visualization
-```mermaid
-gitGraph
-    commit id: "Initial commit"
-    commit id: "Add base assets"
-    branch feature-new-character
-    checkout feature-new-character
-    commit id: "Character model v1"
-    commit id: "Character textures"
-    checkout main
-    commit id: "Update README"
-    checkout feature-new-character
-    commit id: "Character animations"
-    checkout main
-    merge feature-new-character
-    commit id: "Release v1.0"
-```
+- Files that are already compressed, like MP4 or JPEG, are stored as they are.
+- Text uses Brotli.
+- Most other files use zstd.
 
-### Branch Protection
-- Branches can be marked as protected with `mediagit branch protect`
-- A protected branch cannot be deleted with `branch delete`, not even with `--force`; unprotect it first
+You cannot change this in `config.toml`. See [Compression Strategy](./compression.md).
 
-## Merge Strategies
+## References: names for versions
 
-MediaGit provides multiple merge strategies:
+A reference is a small file that holds one commit name. References are not objects.
 
-### 1. Fast-Forward Merge
-- **When**: Target branch is direct ancestor
-- **Action**: Just move branch pointer forward
-- **Result**: Linear history, no merge commit
-- **Use**: Feature branches with no conflicts
+| Reference | Example | Points to |
+|-----------|---------|-----------|
+| Branch | `.takewhale/refs/heads/main` | The newest commit on `main` |
+| Tag | `.takewhale/refs/tags/v1.0` | A tagged commit or tag object |
+| Remote branch | `.takewhale/refs/remotes/origin/main` | Where `main` was on the server at the last fetch |
+| `HEAD` | `.takewhale/HEAD` | The branch you are on |
 
-### 2. Three-Way Merge
-- **When**: Branches have diverged
-- **Action**: Find LCA (Lowest Common Ancestor), apply both changesets
-- **Result**: Merge commit with two parents
-- **Use**: Concurrent work on different files
+A branch file holds 64 hex characters and a newline, so it is 65 bytes. Making a branch is cheap. See [Branch Model](./branching.md).
 
-### 3. Media-Aware Conflict Detection (not an auto-merge)
-- **When**: Merging structured media (PSD, video, audio)
-- **Action**: Parse file format, compare layers/tracks/channels to detect whether edits overlap
-- **Result**: A conflict is reported; MediaGit checks out one side into the
-  working tree so the file stays valid (conflict markers can't be inlined
-  into binary content). It cannot **write** a merged file back — PSD writing
-  is unsupported by the parser it uses, and video/audio would need
-  re-encoding. You resolve by producing the file you want and `mediagit add`
-  it.
-- **Use**: Detecting whether concurrent media edits actually conflict, before manual resolution
+## What is inside the .takewhale folder
 
-### 4. Rebase
-- **When**: Want linear history
-- **Action**: Replay commits on top of target branch
-- **Result**: No merge commit, clean history
-- **Use**: Preparing feature branch for merge
-
-## Conflict Resolution
-
-### Text Conflicts
-```
-Layer 1: Blue Background
-```
-
-### Media Conflicts
-MediaGit's `mediagit media info` can report which PSD layers (or video/audio
-tracks) changed on each side, but `mediagit merge` itself does not present an
-interactive resolution menu. On a conflicting binary file it checks out one
-side into the working tree; you resolve by producing the file you want
-(e.g. by opening it in Photoshop) and running `mediagit add` on it, which
-clears the conflict.
-
-## Storage Abstraction
-
-MediaGit separates storage interface from implementation:
+Every repository has a `.takewhale` folder at its top. This diagram shows its main parts.
 
 ```mermaid
-graph TB
-    App[Application Code] --> Trait[StorageBackend Trait]
-    Trait --> Local[LocalBackend]
-    Trait --> Azure[AzureBackend]
-    Trait --> GCS[GcsBackend]
-    Trait --> MinIO[MinIOBackend<br/>AWS S3 + MinIO]
-    Trait --> B2Spaces[B2SpacesBackend<br/>B2 + DO Spaces]
-    B2Spaces --> Driver[B2SpacesDriver]
-
-    style Trait fill:#e1f5ff
+flowchart TD
+    R[".takewhale folder"] --> CFG["config.toml: settings"]
+    R --> H["HEAD: current branch"]
+    R --> REFS["refs: branches and tags"]
+    R --> LOGS["logs: reflog history"]
+    R --> IDX["index: staged files"]
+    R --> OBJ["objects: all saved data"]
+    OBJ --> NS["one folder per repository namespace"]
 ```
 
-`MinIOBackend` serves **both** real AWS S3 and MinIO — the server builds its
-`aws` backend from a `MinIOConfig` pointed at
-`https://s3.<region>.amazonaws.com`. `B2SpacesDriver` (`b2_spaces_driver.rs`,
-named `S3Backend`, in an S3-named module, until 2026-09-18) is a second, independent
-S3-compatible implementation reachable only through `B2SpacesBackend`.
+A new repository looks like this on disk:
 
-### Backend Trait
-```rust
-#[async_trait]
-pub trait StorageBackend: Send + Sync + Debug {
-    async fn get(&self, key: &str) -> Result<Vec<u8>>;
-    async fn put(&self, key: &str, data: &[u8]) -> Result<()>;
-    async fn exists(&self, key: &str) -> Result<bool>;
-    async fn delete(&self, key: &str) -> Result<()>;
-    async fn list_objects(&self, prefix: &str) -> Result<Vec<String>>;
-    async fn head(&self, key: &str) -> Result<Option<u64>>;
-    // + presign_put / presign_get / MPU trio (default Ok(None), overridden per backend)
-}
-```
-
-### Benefits
-- **Testability**: Mock backends for unit tests
-- **Flexibility**: Swap backends without code changes
-- **Extensibility**: Add new backends by implementing trait
-
-## Garbage Collection
-
-Over time, unreachable objects accumulate (orphaned by branch deletion, rebases, etc.).
-
-### What Gets Collected
-- Objects not reachable from any branch or tag
-- Dangling blobs from incomplete operations
-- Unreachable delta objects
-
-### GC Process
-1. **Mark Phase**: Traverse from all refs, mark reachable objects
-2. **Sweep Phase**: Delete unmarked objects
-3. **Repack Phase** (only with `--repack`): move loose objects into a pack and store older versions as differences from the next newer version
-
-### Safety
-- Dry-run mode to preview deletions (`mediagit gc --dry-run`)
-- Backup recommended before aggressive GC
-- gc aborts, deleting nothing, if a reachable chunk manifest is unreadable or
-  vanished, and keeps every base on the delta chain of every reachable chunk.
-- Prune grace period: `gc` skips anything written within
-  `MEDIAGIT_GC_GRACE_SECS` (default 3600) — objects, chunks, manifests and
-  deltas, on every backend — and a recent manifest keeps its chunks alive.
-  An object whose age cannot be read is kept.
-
-## Repository Structure
-
-```
-.mediagit/
-├── config.toml             # Repository configuration
-├── HEAD                    # Current branch pointer
+```text
+.takewhale/
+├── config.toml          # settings
+├── HEAD                 # the branch you are on
+├── index                # files staged with takewhale add
 ├── refs/
-│   ├── heads/             # Branch pointers
-│   │   ├── main
-│   │   └── feature-branch
-│   └── tags/              # Tag pointers
-│       └── v1.0
-├── objects/               # Object database (CAS), two-level hash fanout
-│   ├── 5a/91/
-│   │   └── b522...        # Blob object
-│   └── f3/a5/
-│       └── d3c1e8...      # Tree object
-└── logs/                  # Reflog (operation history)
-    └── HEAD
+│   ├── heads/main       # branches
+│   ├── tags/            # tags
+│   └── remotes/         # where server branches were at the last fetch
+├── logs/                # reflog: where HEAD and branches have been
+└── objects/
+    └── <namespace>/     # repo_namespace from config.toml
+        ├── LAYOUT       # storage layout version, "2"
+        ├── objects/     # commits, trees and small blobs
+        ├── chunks/      # chunks of big files
+        └── manifests/   # chunk lists of big files
 ```
 
-## Performance Considerations
+More folders appear when they are needed, such as `chunk-deltas/` and `packs/`. The repository namespace is set when you run `takewhale init`. It is the folder name unless you choose another. See [Content-Addressable Storage](./cas.md) for every folder.
 
-### Object Packing
-- Small objects stored individually
-- Large objects chunked for streaming
-- Frequently accessed objects cached in memory
+## Merging versions
 
-### Network Optimization
-- Object transfer uses HTTP/2 multiplexing
-- Parallel object fetch (configurable workers)
-- Automatic retry with exponential backoff
+When you merge a branch, Takewhale compares three versions: yours, theirs and the newest version both share. That shared version is called the merge base.
 
-### Disk I/O
-- Async I/O prevents thread blocking
-- Memory-mapped files for large objects
-- Sequential writes for optimal SSD performance
+| Case | What happens |
+|------|--------------|
+| Your branch has no new commits | Fast-forward: your branch moves forward. No merge commit |
+| Only one side changed a file | That change is taken |
+| Both sides made the same change | The change is taken once |
+| Both sides changed the same file in different ways | A conflict is reported |
 
-## Related Documentation
+Takewhale compares whole files, not lines. For a text conflict, it writes both whole versions into the file between `<<<<<<< ours` and `>>>>>>> theirs` lines. For a binary file, such as a PSD or a video, it keeps your side in the working folder and writes no markers. You make the file you want, run `takewhale add` on it, then run `takewhale merge --continue`. `add` refuses a conflicted file that still holds those marker lines; pass `--keep-markers` to include it as it is.
+
+You can also choose a strategy with `takewhale merge -s`:
+
+| Strategy | What it does |
+|----------|--------------|
+| `recursive` | Default. Merges what it can and reports conflicts |
+| `ours` | Takes your side for every conflict |
+| `theirs` | Takes their side for every conflict |
+
+`takewhale rebase` replays your commits on top of another branch instead. See [Media-Aware Merging](./media-merging.md).
+
+## Cleaning up: garbage collection
+
+Some objects stop being used, for example after you delete a branch. `takewhale gc` removes them.
+
+1. **Mark.** Takewhale walks every branch, tag and recent reflog entry and marks what is still used. Reflog entries count for 90 days by default (`TAKEWHALE_GC_REFLOG_HORIZON_DAYS`).
+2. **Sweep.** It deletes what is not marked.
+3. **Repack.** Only with `--repack`. It moves loose objects into packs and stores older versions as differences.
+
+Safety rules:
+
+- `gc --dry-run` shows what would happen and writes nothing.
+- Anything written in the last `TAKEWHALE_GC_GRACE_SECS` seconds is kept. The default is 3600.
+- If a used chunk list cannot be read, gc stops and deletes nothing.
+- Only one gc runs per repository at a time. A second manual gc waits about 10 seconds, then fails with `gc_running`.
+
+See [takewhale gc](../cli/gc.md).
+
+## Read next
 
 - [Object Database (ODB)](./odb.md)
 - [Content-Addressable Storage](./cas.md)

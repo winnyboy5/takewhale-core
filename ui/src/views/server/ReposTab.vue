@@ -51,7 +51,7 @@ async function remove() {
   <NeedAccess what="repositories" admin :accounts="false" @overview="$emit('overview')">
     <div class="pane">
       <div class="bar">
-        <p>The projects stored on this server.</p>
+        <p>The repositories stored on this server.</p>
         <Button variant="primary" @click="makeOpen = true"><FolderPlus :size="16" aria-hidden="true" /> New repository…</Button>
       </div>
       <div v-if="server.retainedNote" class="banner note" role="status" data-testid="retained">
@@ -64,7 +64,7 @@ async function remove() {
       </div>
       <ErrorState v-if="r.error" :code="r.error.code" :message="r.error.message" :details="r.error.details" @retry="server.loadRepos()" />
       <SkeletonRows v-else-if="r.loading && !r.data.length" :count="4" />
-      <EmptyState v-else-if="!r.data.length" title="No repositories yet" description="Create one, then push a project to it from any computer that can reach this server." />
+      <EmptyState v-else-if="!r.data.length" title="No repositories yet" description="Create one, then push a repository to it from any computer that can reach this server." />
       <table v-else class="table" data-testid="repos">
         <caption class="sr-only">Repositories</caption>
         <thead>
@@ -82,7 +82,7 @@ async function remove() {
     </div>
   </NeedAccess>
 
-  <Dialog v-model:open="makeOpen" title="New repository" description="An empty project on this server. Push to it from a repository on your computer.">
+  <Dialog v-model:open="makeOpen" title="New repository" description="An empty repository on this server. Push to it from a repository on your computer.">
     <form id="new-repo" class="form" autocomplete="off" @submit.prevent="make">
       <TextField v-model="name" label="Name" placeholder="hero-film" :error="nameError" />
       <p v-if="server.actionError" class="err" role="alert">{{ server.actionError.message }}</p>

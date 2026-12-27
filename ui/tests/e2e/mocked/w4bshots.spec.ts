@@ -7,7 +7,7 @@ import { openSection } from './nav'
 // Output: ui/.impeccable/review/w4b-<view>-<state>-<w>-<theme>.png. Every state is its own test.
 test.skip(!process.env.SHOTS, 'screenshots only on demand')
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
 const SIZES = [
   { w: 1440, h: 900 },
   { w: 1024, h: 700 },
@@ -50,7 +50,7 @@ const settings = {
       { key: 'performance.download_concurrency', value: null, secret: false },
       { key: 'storage.create_dirs', value: null, secret: false },
       { key: 'storage.secret_access_key', value: 'set', secret: true },
-      { key: 'remotes.origin.url', value: 'https://mediagit.studio.example/hero-film', secret: false },
+      { key: 'remotes.origin.url', value: 'https://takewhale.studio.example/hero-film', secret: false },
       { key: 'remotes.origin.token', value: null, secret: true },
     ],
   },
@@ -62,7 +62,7 @@ const cases: [string, string, string, Record<string, unknown>, Step?][] = [
   ['settings', 'settings-form', 'Settings', settings, async (p) => void (await p.getByTestId('config').scrollIntoViewIfNeeded())],
   ['settings', 'settings-invalid', 'Settings', settings, async (p) => {
     const row = p.locator('[data-key="performance.download_concurrency"]')
-    await row.getByLabel('Files received at once').fill('0')
+    await row.getByLabel('Files received at once', { exact: true }).fill('0')
     await row.scrollIntoViewIfNeeded()
   }],
   ['tags', 'tags-more', 'Tags & Stash', tags, async (p) => {

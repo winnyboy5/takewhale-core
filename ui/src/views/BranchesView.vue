@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { bannerAction } from '@/lib/errorActions'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, Ellipsis, GitBranch, Plus, Trash2 } from 'lucide-vue-next'
 import DropdownMenu, { type MenuItem } from '@/components/DropdownMenu.vue'
 import AlertDialog from '@/components/AlertDialog.vue'
@@ -17,6 +18,7 @@ import TextField from '@/components/TextField.vue'
 import { shortOid } from '@/lib/history'
 import { refNameError } from '@/lib/inspect'
 import { primaryBar } from '@/stores/ops'
+import type { BranchCreateOpts } from '@/api'
 import { useSyncStore } from '@/stores/sync'
 import { useBranchesStore } from '@/stores/branches'
 
@@ -28,8 +30,7 @@ onMounted(() => {
 })
 // Fetch records the server's new branches; then the list shows them.
 async function getFromServer() {
-  await sync.run('fetch')
-  await branches.refresh()
+  await sync.run('fetch', false, undefined, { after: () => branches.refresh() })
 }
 
 const firstLoad = computed(() => !branches.loaded && !branches.error)
@@ -72,23 +73,38 @@ async function create(thenSwitch: boolean) {
     setUpstream: upstream.value.trim() || undefined,
     tracking: tracking.value === 'auto' ? undefined : (tracking.value as 'track' | 'none'),
   }
-  if (!(await branches.create(name, opts))) return
+  await createThen(name, opts, thenSwitch)
+}
+// Everything asked for, fixed at the first press: this is also what Retry repeats. Once created,
+// a failed switch is an ordinary one (doSwitch), so it never creates again.
+async function createThen(name: string, opts: BranchCreateOpts, thenSwitch: boolean): Promise<void> {
+  if (!(await branches.create(name, opts, () => void createThen(name, opts, thenSwitch)))) return
   createOpen.value = false
   newName.value = startPoint.value = upstream.value = ''
   tracking.value = 'auto'
-  if (thenSwitch) await branches.switchTo(name)
+  if (thenSwitch) await doSwitch(name)
 }
 
 // Switch -------------------------------------------------------------------
 // A switch that unsaved changes block can be forced; that throws those changes away.
+// #231: the banner offers the error's own action, else Retry of what failed.
+const bannerAct = computed(() => (branches.actionError ? bannerAction(branches.actionError.code, branches.retry) : undefined))
 const blocked = ref<string | null>(null)
 const forceOpen = ref(false)
+// #231: "Switch anyway…" belongs to the switch that failed; any new action clears it.
+watch(
+  () => branches.busy,
+  (b) => {
+    if (b) blocked.value = null
+  },
+)
 async function doSwitch(name: string) {
   blocked.value = (await branches.switchTo(name)) ? null : name
 }
 const forceSwitch = async () => {
   const name = blocked.value
-  if (name && (await branches.switchTo(name, { force: true, confirmed: true }))) blocked.value = null
+  // A failed forced switch stays blocked: the banner offers the dialog again, never a bare Retry.
+  if (name) blocked.value = (await branches.switchTo(name, { force: true, confirmed: true })) ? null : name
 }
 
 // Remote-tracking branches ---------------------------------------------------
@@ -98,6 +114,7 @@ const forgetOpen = ref(false)
 // Details ---------------------------------------------------------------------
 const detailOpen = ref(false)
 function openDetails(name: string) {
+  blocked.value = null // a failure shown from here on is not the switch's
   detailOpen.value = true
   void branches.show(name)
 }
@@ -192,7 +209,7 @@ function doDelete() {
         <h2 class="pt sr-only">Branches</h2>
       </div>
       <div class="tools">
-        <Button variant="secondary" :disabled="branches.busy || sync.busy || !sync.remote" @click="getFromServer">Get branches from server</Button>
+        <Button variant="secondary" :disabled="branches.busy || sync.busy || !sync.remote" @click="getFromServer">Get branches from remote</Button>
         <Button variant="secondary" :disabled="branches.busy" @click="openCreate"><Plus :size="16" aria-hidden="true" /> New branch</Button>
       </div>
     </header>
@@ -200,6 +217,7 @@ function doDelete() {
     <div v-if="branches.actionError" class="banner" role="alert">
       <span>{{ branches.actionError.message }}</span>
       <Button v-if="blocked" size="sm" variant="danger" :disabled="branches.busy" @click="forceOpen = true">Switch anyway…</Button>
+      <Button v-else-if="bannerAct" size="sm" variant="secondary" :disabled="branches.busy" @click="bannerAct.run">{{ bannerAct.label }}</Button>
       <Button size="sm" variant="ghost" @click="branches.actionError = null; blocked = null">Dismiss</Button>
     </div>
 
@@ -238,7 +256,7 @@ function doDelete() {
       </ul>
 
       <section v-if="branches.remotes.length" class="remotes" aria-labelledby="remote-h">
-        <h2 id="remote-h">On the server <span class="muted">as of your last fetch</span></h2>
+        <h2 id="remote-h">On the remote <span class="muted">as of your last fetch</span></h2>
         <ul class="rows" aria-label="Remote branches">
           <li v-for="r in branches.remotes" :key="r.name" class="row remote" :data-remote="r.name">
             <GitBranch :size="18" class="gi" aria-hidden="true" />
@@ -273,7 +291,7 @@ function doDelete() {
         <TextField v-model="newName" label="Branch name" placeholder="e.g. grade-pass" :error="newError" hint="Letters, numbers, dashes and slashes" mono />
         <MoreOptions>
           <TextField v-model="startPoint" label="Start from" placeholder="e.g. main, v1.0 or a version id" hint="Leave blank to start from where you are." flag="--start-point" :error="startError" mono />
-          <TextField v-model="upstream" label="Follow this server branch" placeholder="e.g. origin/main" hint="Pull and push will use this branch by default." flag="--set-upstream" :error="upstreamError" mono />
+          <TextField v-model="upstream" label="Follow this remote branch" placeholder="e.g. origin/main" hint="Pull and push will use this branch by default." flag="--set-upstream" :error="upstreamError" mono />
           <Select v-model="tracking" label="Following" :options="TRACKING" />
         </MoreOptions>
         <p v-if="branches.actionError && createOpen" class="derr" role="alert">{{ branches.actionError.message }}</p>
@@ -301,7 +319,7 @@ function doDelete() {
 
     <Dialog v-model:open="deleteOpen" :title="`Delete ${deleting ?? ''}?`" :description="deleteAnyway === true ? 'Work that only this branch has will be lost from History. It can only be recovered from the activity log or by its version id.' : 'The branch name is removed. It is only deleted if its work is already part of another branch.'">
       <MoreOptions>
-        <OptionCheck v-model="deleteAnyway" danger label="Delete even if its work is not merged anywhere" flag="-D" hint="Versions that only this branch reaches stay in the project until it is cleaned up, but you will not find them in History." />
+        <OptionCheck v-model="deleteAnyway" danger label="Delete even if its work is not merged anywhere" flag="-D" hint="Versions that only this branch reaches stay in the repository until it is cleaned up, but you will not find them in History." />
       </MoreOptions>
       <template #footer>
         <Button @click="deleteOpen = false">Cancel</Button>
@@ -330,7 +348,7 @@ function doDelete() {
     <AlertDialog
       v-model:open="forgetOpen"
       :title="`Forget ${forgetting ?? ''}?`"
-      description="Only the copy on this computer is removed. The branch stays on the server and comes back the next time you fetch."
+      description="Only the copy on this computer is removed. The branch stays on the remote and comes back the next time you fetch."
       confirm-label="Forget branch"
       @confirm="forgetting && branches.forgetRemote(forgetting)"
     />
@@ -352,7 +370,7 @@ function doDelete() {
       @confirm="protecting && branches.unprotect(protecting)"
     />
 
-    <Dialog v-model:open="detailOpen" :title="branches.detail ? branches.detail.name : 'Branch details'" description="What the project knows about this branch.">
+    <Dialog v-model:open="detailOpen" :title="branches.detail ? branches.detail.name : 'Branch details'" description="What the repository knows about this branch.">
       <dl v-if="branches.detail" class="kv" data-testid="branch-detail">
         <dt>Latest version</dt><dd class="mono">{{ branches.detail.oid ? shortOid(branches.detail.oid) : 'none yet' }}</dd>
         <dt>Follows</dt><dd class="mono">{{ branches.detail.upstream ?? 'nothing' }}</dd>
@@ -441,6 +459,10 @@ function doDelete() {
 }
 .row.cur {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.row.cur:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .gi {
   flex: none;

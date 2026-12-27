@@ -18,7 +18,7 @@ let st: E2EState
 let browser: Browser
 let page: Page
 
-const env = () => ({ ...process.env, ...st.env, MEDIAGIT_CDC_SEED: '20260716' })
+const env = () => ({ ...process.env, ...st.env, TAKEWHALE_CDC_SEED: '20260716' })
 const cli = (cwd: string, ...args: string[]) => execFileSync(st.cli, args, { cwd, env: env(), encoding: 'utf8' })
 const shot = (name: string) => page.screenshot({ path: join(shots, `${name}.png`) })
 const go = (view: string, heading?: string) => goTo(page, view, heading)
@@ -148,7 +148,7 @@ test('m. Undo: move the branch back one version via the menu, then return', asyn
   const before = head()
   const oid = before.split(/\s+/)[0]!
   expect(before).toContain('Second clone commit')
-  await go('history', 'History')
+  await go('history', 'Versions')
   const rows = page.getByRole('listbox', { name: 'Versions, newest first' }).getByRole('option')
   await rows.nth(1).click()
   const detail = page.getByTestId('commit-detail')
@@ -169,9 +169,9 @@ test('m. Undo: move the branch back one version via the menu, then return', asyn
     // A soft reset to a descendant leaves unrelated, unchanged files staged as modified.
     test.info().annotations.push({
       type: 'APP-FINDING',
-      description: `mediagit reset --soft <oid> (HEAD one ahead): status --porcelain lists files untouched by the reset as staged-modified: ${dirty.replace(/\n/g, ' | ')}`,
+      description: `takewhale reset --soft <oid> (HEAD one ahead): status --porcelain lists files untouched by the reset as staged-modified: ${dirty.replace(/\n/g, ' | ')}`,
     })
-    cli(st.repo, 'reset', '--hard', oid) // work around: same tree, clean index
+    cli(st.repo, 'reset', '--hard', '--yes', oid) // work around: same tree, clean index
   }
   expect(cli(st.repo, 'status', '--porcelain').trim()).toBe('')
   await refresh()
@@ -189,7 +189,7 @@ test('n. Merge: conflicting branch, keep mine, finish; log shows the merge and f
   cli(st.repo, 'commit', '-m', 'Mine edit')
   await refresh()
 
-  await go('merge', 'Merge & conflicts')
+  await go('merge', 'Merge')
   await page.getByRole('button', { name: 'Start a merge' }).first().click()
   const dlg = page.getByRole('dialog', { name: 'Start a merge' })
   await dlg.getByLabel('Merge this branch').click()
@@ -212,9 +212,9 @@ test('n. Merge: conflicting branch, keep mine, finish; log shows the merge and f
   if (dirty) {
     test.info().annotations.push({
       type: 'APP-FINDING',
-      description: `after "Finish merge" (mediagit merge --continue) status --porcelain lists unchanged files as staged-modified: ${dirty.replace(/\n/g, ' | ')}`,
+      description: `after "Finish merge" (takewhale merge --continue) status --porcelain lists unchanged files as staged-modified: ${dirty.replace(/\n/g, ' | ')}`,
     })
-    cli(st.repo, 'reset', '--hard', 'HEAD') // work around: same tree, clean index
+    cli(st.repo, 'reset', '--hard', '--yes', 'HEAD') // work around: same tree, clean index
   }
   expect(cli(st.repo, 'status', '--porcelain').trim()).toBe('')
   expect(() => cli(st.repo, 'fsck')).not.toThrow()
@@ -227,7 +227,7 @@ test('o. Remote Browser: list, open a folder, preview an image, download; bytes 
   cli(st.repo, 'commit', '-m', 'Add frame.png')
   cli(st.repo, 'push', 'origin', 'main')
 
-  await go('remote', 'Remote Browser')
+  await go('remote', 'Remote files')
   const entry = (p: string) => page.locator(`[data-entry="${p}"]`)
   await expect(entry('art')).toBeVisible()
   await expect(entry('README.md')).toBeVisible()

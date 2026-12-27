@@ -5,10 +5,10 @@ import { fixture, healthy, ipcCalls, mockIpc, RECENT } from './ipc-mock'
 // W4b: the options behind "More options" in Sync, Welcome, Locks and Changes. Each option must reach the
 // mocked command with the right arguments; risky ones must ask first and default to the safe variant.
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT, 'mg.changes.mode': JSON.stringify('flat') }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT, 'tw.changes.mode': JSON.stringify('flat') }
 const PUSHED = { remote: 'origin', result: 'pushed', ref_updates: [], skipped_up_to_date: 0, bytes_uploaded: 0, objects_sent: 0 }
 const PULLED = { remote: 'origin', branch: 'main', result: 'up_to_date', old_head: null, new_head: null, tracking_refs_updated: 0, bytes_downloaded: 0, objects_received: 0 }
-const TWO = { remotes: [{ name: 'origin', url: 'https://mediagit.studio.example/hero-film' }, { name: 'backup', url: 'https://backup.example/hero' }] }
+const TWO = { remotes: [{ name: 'origin', url: 'https://takewhale.studio.example/hero-film' }, { name: 'backup', url: 'https://backup.example/hero' }] }
 const THEMES = ['light', 'dark'] as const
 
 const check = (page: Page, name: string) => page.getByRole('checkbox', { name, exact: true })
@@ -17,7 +17,7 @@ const last = async (page: Page, cmd: string) => (await ipcCalls(page, cmd)).at(-
 async function sync(page: Page, theme: (typeof THEMES)[number] = 'light', commands: Record<string, unknown> = {}) {
   await mockIpc(page, {
     commands: healthy({ remote_list: fixture('remotes'), repo_fetch: fixture('fetch_ok'), repo_pull: PULLED, repo_push: PUSHED, ...commands }),
-    storage: { ...REPO, 'mg.theme': JSON.stringify(theme) },
+    storage: { ...REPO, 'tw.theme': JSON.stringify(theme) },
   })
   await page.goto('/#/sync', { waitUntil: 'domcontentloaded' })
   await expect(page.getByRole('heading', { name: 'Sync', level: 2, exact: true })).toBeVisible()
@@ -206,7 +206,7 @@ test.describe('Sync: remote actions', () => {
 
 test.describe('Welcome: init and clone options', () => {
   test('new repository: first branch name', async ({ page }) => {
-    await mockIpc(page, { commands: healthy({ repo_init: { ok: true } }), dialog: '/repos/new', storage: { 'mg.recent': RECENT } })
+    await mockIpc(page, { commands: healthy({ repo_init: { ok: true } }), dialog: '/repos/new', storage: { 'tw.recent': RECENT } })
     await page.goto('/#/welcome')
     await page.getByRole('button', { name: /New repository/ }).click()
     const dlg = page.getByRole('dialog', { name: 'Create repository' })
@@ -221,7 +221,7 @@ test.describe('Welcome: init and clone options', () => {
   })
 
   test('clone: branch to check out', async ({ page }) => {
-    await mockIpc(page, { commands: healthy(), scripts: { repo_clone: fixture('clone_progress') }, storage: { 'mg.recent': RECENT } })
+    await mockIpc(page, { commands: healthy(), scripts: { repo_clone: fixture('clone_progress') }, storage: { 'tw.recent': RECENT } })
     await page.goto('/#/welcome')
     await page.getByRole('button', { name: /Clone/ }).click()
     const dlg = page.getByRole('dialog')
@@ -236,32 +236,24 @@ test.describe('Welcome: init and clone options', () => {
   })
 })
 
-test.describe('Locks: remote and owner', () => {
+test.describe('Locks: remote', () => {
   for (const theme of THEMES) {
-    test(`remote picker and "lock as" reach the commands (${theme})`, async ({ page }) => {
+    test(`remote picker reaches the lock list (${theme})`, async ({ page }) => {
       await mockIpc(page, {
-        commands: healthy({ lock_list: fixture('locks'), remote_list: TWO, lock_create: { lock_id: 'l-9', path: 'a.wav', owner: 'ana', created_at: 1793000000 } }),
-        storage: { ...REPO, 'mg.theme': JSON.stringify(theme) },
+        commands: healthy({ lock_list: fixture('locks'), remote_list: TWO }),
+        storage: { ...REPO, 'tw.theme': JSON.stringify(theme) },
       })
       await page.goto('/#/locks')
       await expect(page.getByRole('heading', { name: 'Locks', level: 2 })).toBeVisible()
       await page.getByRole('combobox', { name: 'Remote' }).click()
       await page.getByRole('option', { name: 'backup' }).click()
       await expect.poll(async () => (await last(page, 'lock_list')).remote).toBe('backup')
-      await page.getByRole('button', { name: 'Lock a file' }).click()
-      const dlg = page.getByRole('dialog', { name: 'Lock a file' })
-      await dlg.getByLabel('File path').fill('audio/a.wav')
-      await dlg.getByText('More options').click()
-      await dlg.getByLabel('Lock as').fill('ana')
       await expectNoAxeViolations(page)
-      await dlg.getByRole('button', { name: 'Lock file' }).click()
-      await expect.poll(async () => (await ipcCalls(page, 'lock_create')).length).toBe(1)
-      expect(await last(page, 'lock_create')).toMatchObject({ path: 'audio/a.wav', owner: 'ana', remote: 'backup' })
     })
   }
 
   test('unlock uses the chosen remote', async ({ page }) => {
-    await mockIpc(page, { commands: healthy({ lock_list: fixture('locks'), remote_list: TWO, lock_unlock: {} }), storage: { ...REPO, 'mg.lock.owner': JSON.stringify('Mira Okafor') } })
+    await mockIpc(page, { commands: healthy({ lock_list: fixture('locks'), remote_list: TWO, lock_unlock: {} }), storage: { ...REPO, 'tw.lock.owner': JSON.stringify('Mira Okafor') } })
     await page.goto('/#/locks')
     await page.getByRole('combobox', { name: 'Remote' }).click()
     await page.getByRole('option', { name: 'backup' }).click()
@@ -274,7 +266,7 @@ test.describe('Locks: remote and owner', () => {
 
 test.describe('Changes: staging, saving and unstaging options', () => {
   async function changes(page: Page, theme: (typeof THEMES)[number] = 'light', extra: Record<string, unknown> = {}) {
-    await mockIpc(page, { commands: healthy({ repo_add: { added: 2, modified: 0, deleted: 1, bytes: 0 }, repo_commit: { oid: 'abc', branch: 'main', summary: 'x' }, repo_unstage: {}, ...extra }), storage: { ...REPO, 'mg.theme': JSON.stringify(theme) } })
+    await mockIpc(page, { commands: healthy({ repo_add: { added: 2, modified: 0, deleted: 1, bytes: 0 }, repo_commit: { oid: 'abc', branch: 'main', summary: 'x' }, repo_unstage: {}, ...extra }), storage: { ...REPO, 'tw.theme': JSON.stringify(theme) } })
     await page.goto('/#/changes')
     await expect(page.getByRole('heading', { name: 'Changes', level: 2 })).toBeVisible()
   }
@@ -282,7 +274,7 @@ test.describe('Changes: staging, saving and unstaging options', () => {
   for (const theme of THEMES) {
     test(`staging options reach add (${theme})`, async ({ page }) => {
       await changes(page, theme)
-      await page.getByTestId('stage-more').getByText('Staging options').click()
+      await page.getByTestId('stage-more').getByText('Include options').click()
       for (const n of ['Include removed files', 'Only files already tracked', 'Leave removed files out', 'Include files the ignore list skips']) await check(page, n).click()
       await expectNoAxeViolations(page)
       await page.getByRole('button', { name: 'Include all', exact: true }).click()
@@ -293,50 +285,31 @@ test.describe('Changes: staging, saving and unstaging options', () => {
 
   test('a staging preview says what would happen and changes nothing', async ({ page }) => {
     await changes(page)
-    await page.getByTestId('stage-more').getByText('Staging options').click()
+    await page.getByTestId('stage-more').getByText('Include options').click()
     await check(page, 'Preview only').click()
     await page.getByRole('button', { name: 'Include all', exact: true }).click()
-    await expect(page.getByTestId('preview-note')).toContainText('3 files would be staged')
+    await expect(page.getByTestId('preview-note')).toContainText('3 files would be included')
     expect(((await last(page, 'repo_add')).opts as { dryRun: boolean }).dryRun).toBe(true)
   })
 
   for (const theme of THEMES) {
-    test(`save options reach commit (${theme})`, async ({ page }) => {
+    test(`Save a version sends only the message (#204) (${theme})`, async ({ page }) => {
       await changes(page, theme)
+      await expect(page.getByTestId('commit-more')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Save version' })).toBeDisabled()
       await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Grade pass')
-      await page.getByTestId('commit-more').getByText('More options').click()
-      await check(page, 'Stage every changed tracked file first').click()
-      await page.getByLabel('Also stage these files').fill('art/a.psd\nart/b.psd')
-      await page.getByLabel('Author').fill('Ana Ruiz <ana@studio.example>')
-      await page.getByLabel('Date').fill('2026-01-15T10:30:00Z')
-      for (const n of ['Allow a version with no changes', 'Add a Signed-off-by line']) await check(page, n).click()
       await expectNoAxeViolations(page)
       await page.getByRole('button', { name: 'Save version' }).click()
       await expect.poll(async () => (await ipcCalls(page, 'repo_commit')).length).toBe(1)
-      expect(await last(page, 'repo_commit')).toMatchObject({
-        message: 'Grade pass',
-        opts: { all: true, include: ['art/a.psd', 'art/b.psd'], author: 'Ana Ruiz <ana@studio.example>', date: '2026-01-15T10:30:00Z', allowEmpty: true, signoff: true },
-      })
+      expect(await last(page, 'repo_commit')).toMatchObject({ message: 'Grade pass' })
     })
   }
-
-  test('a message file replaces the message box; preview keeps your text', async ({ page }) => {
-    await changes(page, 'light', { repo_commit: { would_commit: true, staged: 3, deleted: 0, staged_paths: [], summary: 'x' } })
-    await page.getByTestId('commit-more').getByText('More options').click()
-    await expect(page.getByRole('button', { name: 'Save version' })).toBeDisabled()
-    await page.getByLabel('Take the description from a file').fill('C:\\msgs\\release.txt')
-    await check(page, 'Preview only').last().click()
-    await expect(page.getByRole('button', { name: 'Save version' })).toHaveCount(0) // IMP-026: the button says what it does
-    await page.getByRole('button', { name: 'Preview', exact: true }).click()
-    await expect(page.getByTestId('preview-note')).toContainText('would save 3 files, 0 deletions')
-    expect(((await last(page, 'repo_commit')).opts as Record<string, unknown>).messageFile).toBe('C:\\msgs\\release.txt')
-  })
 
   test('unstage all and unstage selected', async ({ page }) => {
     await changes(page)
     await page.getByRole('button', { name: 'Exclude all' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'repo_unstage')).length).toBe(1)
-    expect(await last(page, 'repo_unstage')).toEqual({ repo: '/repos/hero-film', paths: ['.'] })
+    expect(await last(page, 'repo_unstage')).toEqual({ repo: '/repos/hero-film', paths: ['art/hero.psd', 'env/sky_hdri.exr', 'char/rig.fbx'] })
     await page.getByRole('checkbox', { name: /Include .*hero.psd/ }).click()
     await expect.poll(async () => (await ipcCalls(page, 'repo_unstage')).length).toBe(2)
     expect(((await last(page, 'repo_unstage')).paths as string[]).length).toBe(1)

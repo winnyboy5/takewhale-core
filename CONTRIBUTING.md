@@ -1,405 +1,194 @@
-# Contributing to MediaGit-Core
+# Contribute to Takewhale
 
-Thank you for your interest in contributing to MediaGit-Core! This document provides guidelines and instructions for contributing.
-
-## Table of Contents
-
-- [Code of Conduct](#code-of-conduct)
-- [Getting Started](#getting-started)
-- [Development Setup](#development-setup)
-- [Project Structure](#project-structure)
-- [Building and Testing](#building-and-testing)
-- [Making Changes](#making-changes)
-- [Submitting Pull Requests](#submitting-pull-requests)
-- [Code Style Guidelines](#code-style-guidelines)
-- [Documentation](#documentation)
-- [Release Process](#release-process)
+This page shows you how to send a change to Takewhale, from your first build to a merged pull request.
+Read the licensing part first. Every outside pull request needs it.
 
 ## Licensing and the CLA
 
-**Read this before you write code.** MediaGit is [source available under
-BUSL-1.1](LICENSE) and is also offered under a
-[commercial licence](LICENSE-COMMERCIAL.md).
+Takewhale is [source available under BUSL-1.1](LICENSE). It is also offered under a [commercial licence](LICENSE-COMMERCIAL.md).
 
-Offering the same code under two sets of terms is only possible while one party
-holds the rights to all of it. So **every outside pull request requires agreement
-to the [Contributor License Agreement](CLA.md)** before it can be merged. A bot
-will ask you on the pull request; it takes one comment.
+Offering the same code under two sets of terms works only while one party holds the rights to all of it.
+So **every outside pull request needs agreement to the [Contributor License Agreement](CLA.md)** before it can be merged.
 
-It does **not** take your copyright away — you keep it, and you may reuse your own
-contribution anywhere. What it grants is permission to distribute your
-contribution under both licences.
+- A bot asks you on the pull request. To agree, post this comment: `I have read the CLA and I hereby sign it.`
+- You keep your copyright. You may reuse your own contribution anywhere.
+- The CLA lets the project ship your contribution under both licences.
 
-If we merged a contribution without this, that code could never appear in a
-commercially licensed build, permanently, and there would be no way to undo it
-short of rewriting it from scratch.
-
-Every `.rs` file must begin with:
+Every `.rs` file must start with these two lines:
 
 ```rust
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (C) 2025-2026 Aswin Krishnamoorthy
 ```
 
-Both CI and the pre-commit hook enforce this, over `git ls-files '*.rs'`.
+CI checks this on every tracked `.rs` file. The pre-commit hook checks the files you stage.
 
-Questions about licensing: **licensing@mediagit.dev**. See also
-[NOTICE-PROVENANCE.md](NOTICE-PROVENANCE.md).
+Questions about licensing: **licensing@takewhale.com**. See also [NOTICE-PROVENANCE.md](NOTICE-PROVENANCE.md).
 
-## Code of Conduct
+## Code of conduct
 
-This project adheres to a Code of Conduct that all contributors are expected to follow. Please read [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) before contributing.
+Please read and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Getting Started
+## From change to merge
 
-### Prerequisites
+This picture shows the path of one change.
 
-- **Rust**: 1.97.1 or later
-- **Cargo**: Comes with Rust
-- **Git**: For version control
-- **Docker**: For integration tests (optional)
-
-### Fork and Clone
-
-```bash
-# Fork the repository on GitHub, then clone your fork
-git clone https://github.com/YOUR_USERNAME/mediagit-core.git
-cd mediagit-core
-
-# Add upstream remote
-git remote add upstream https://github.com/winnyboy5/mediagit-core.git
+```mermaid
+flowchart LR
+    A["Branch"] --> B["Change code"]
+    B --> C["Test locally"]
+    C --> D["Commit"]
+    D --> E["Open PR"]
+    E --> F["CI and review"]
+    F --> G["Merge"]
 ```
 
-## Development Setup
+## 1. Get the code
 
-### Install Dependencies
+1. Fork the repository on GitHub.
+2. Clone your fork and add the main repository as `upstream`:
 
-```bash
-# Install Rust toolchain (if not already installed)
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# Update to latest Rust version
-rustup update
-
-# Install development tools
-cargo install cargo-tarpaulin  # Code coverage
-cargo install cargo-audit      # Security audits
-cargo install mdbook           # Documentation
-cargo install mdbook-mermaid   # Diagrams in documentation
-```
-
-### Build the Project
-
-```bash
-# Build in debug mode
-cargo build
-
-# Build in release mode
-cargo build --release
-
-# Build specific crate
-cargo build -p mediagit-cli
-```
-
-## Project Structure
-
-```
-mediagit-core/
-├── crates/
-│   ├── mediagit-cli/          # Command-line interface
-│   ├── mediagit-server/        # Axum REST API server
-│   ├── mediagit-storage/       # Storage abstraction and backends
-│   ├── mediagit-versioning/    # Object database, commits, branches
-│   ├── mediagit-protocol/      # Network push/pull/clone protocol
-│   ├── mediagit-compression/   # Compression algorithms
-│   ├── mediagit-media/         # Media-aware merging
-│   ├── mediagit-config/        # Configuration management
-│   ├── mediagit-observability/ # Logging and tracing
-│   ├── mediagit-security/      # Encryption and security
-│   ├── mediagit-metrics/       # Prometheus metrics
-│   ├── mediagit-test-utils/    # Shared test utilities
-│   └── mediagit-desktop/       # Desktop app shell (Tauri 2); frontend in ui/
-├── crates/*/benches/            # Per-crate performance benchmarks
-├── book/                       # User documentation (mdBook)
-├── docs/                       # gitignored, local-only working notes (not in a fresh clone)
-├── .github/                    # GitHub Actions CI/CD
-├── Cargo.toml                  # Workspace configuration
-└── README.md
-```
-
-## Building and Testing
-
-### Run Tests
-
-```bash
-# Run all tests
-cargo test --workspace
-
-# Run tests for specific crate
-cargo test -p mediagit-versioning
-
-# Run integration tests only
-cargo test --workspace --test '*'
-
-# Run with output
-cargo test --workspace -- --nocapture
-```
-
-### Run Benchmarks
-
-```bash
-# Run all benchmarks
-cargo bench --workspace
-
-# Run specific benchmark
-cargo bench -p mediagit-versioning --bench odb_bench
-
-# Compare with baseline
-cargo bench --workspace -- --save-baseline main
-```
-
-### Check Code Quality
-
-```bash
-# Run clippy (linter)
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-# Run rustfmt (formatter)
-cargo fmt --all -- --check
-
-# Check for security vulnerabilities
-cargo audit
-
-# Generate code coverage
-cargo tarpaulin --workspace --out Html
-```
-
-## Making Changes
-
-### Create a Feature Branch
-
-```bash
-# Update your fork
-git checkout main
-git fetch upstream
-git merge upstream/main
-
-# Create feature branch
-git checkout -b feature/your-feature-name
-```
-
-### Make Your Changes
-
-1. **Write tests first** (TDD approach recommended)
-2. **Implement your changes**
-3. **Ensure tests pass**
-4. **Add documentation**
-5. **Run quality checks**
-
-### Commit Guidelines
-
-Use conventional commit format:
-
-```
-<type>(<scope>): <description>
-
-[optional body]
-
-[optional footer]
-```
-
-**Types**:
-- `feat`: New feature
-- `fix`: Bug fix
-- `docs`: Documentation changes
-- `test`: Test additions or updates
-- `refactor`: Code refactoring
-- `perf`: Performance improvements
-- `chore`: Maintenance tasks
-- `ci`: CI/CD changes
-
-**Examples**:
-
-```bash
-git commit -m "feat(storage): Add Azure Blob Storage backend"
-git commit -m "fix(merge): Handle edge case in 3-way merge algorithm"
-git commit -m "docs: Update quickstart guide with S3 configuration"
-git commit -m "test(odb): Add property-based tests for deduplication"
-```
-
-## Submitting Pull Requests
-
-### Before Submitting
-
-- ✅ All tests pass (`cargo test --workspace`)
-- ✅ No clippy warnings (`cargo clippy --workspace`)
-- ✅ Code is formatted (`cargo fmt --all`)
-- ✅ Documentation is updated
-- ✅ Changelog is updated (for significant changes)
-- ✅ Commit messages follow conventions
-
-### Pull Request Process
-
-1. **Push your branch**:
    ```bash
-   git push origin feature/your-feature-name
+   git clone https://github.com/YOUR_USERNAME/takewhale-core.git
+   cd takewhale-core
+   git remote add upstream https://github.com/winnyboy5/takewhale-core.git
    ```
 
-2. **Create Pull Request** on GitHub with:
-   - Clear title following conventional commit format
-   - Description of changes and motivation
-   - Link to related issues (if any)
-   - Test plan and verification steps
+3. Build the two programs:
 
-3. **Address Review Comments**:
-   - Respond to all feedback
-   - Make requested changes
-   - Push updates to the same branch
+   ```bash
+   cargo build -p takewhale-cli -p takewhale-server
+   ```
 
-4. **Merge**:
-   - Maintainers will merge when approved
-   - Squash commits if requested
+What you need installed, and how to run things, is in [DEVELOPMENT_GUIDE.md](DEVELOPMENT_GUIDE.md).
 
-### Pull Request Template
-
-```markdown
-## Summary
-Brief description of changes
-
-## Motivation
-Why are these changes needed?
-
-## Changes
-- Change 1
-- Change 2
-- Change 3
-
-## Test Plan
-How have you verified these changes work?
-
-## Related Issues
-Closes #123
-Related to #456
-
-## Checklist
-- [ ] Tests pass locally
-- [ ] Code follows project style guidelines
-- [ ] Documentation updated
-- [ ] Changelog updated (if applicable)
-```
-
-## Code Style Guidelines
-
-### Rust Code Style
-
-- **Follow Rust conventions**: Use `rustfmt` defaults
-- **Idiomatic Rust**: Prefer Rust idioms and patterns
-- **Error Handling**: Use `Result` and `anyhow` for errors
-- **Comments**: Use `///` for doc comments, `//` for inline comments
-- **Async**: Use `tokio` for async runtime, `async-trait` for traits
-
-### Module Organization
-
-```rust
-// Module structure
-mod submodule;
-
-use std::...;
-use external_crate::...;
-use crate::...;
-
-pub struct MyStruct { ... }
-
-impl MyStruct { ... }
-
-#[cfg(test)]
-mod tests { ... }
-```
-
-### Documentation
-
-- **Public APIs**: Always document with `///` comments
-- **Examples**: Include examples in doc comments
-- **Safety**: Document `unsafe` code thoroughly
-- **Panics**: Document when functions can panic
-
-```rust
-/// Compresses data using Zstd algorithm
-///
-/// # Arguments
-///
-/// * `data` - The raw data to compress
-///
-/// # Returns
-///
-/// Compressed data as `Vec<u8>`
-///
-/// # Examples
-///
-/// ```
-/// use mediagit_compression::ZstdCompressor;
-///
-/// let compressor = ZstdCompressor::new();
-/// let compressed = compressor.compress(b"Hello, World!").unwrap();
-/// ```
-///
-/// # Errors
-///
-/// Returns error if compression fails
-pub fn compress(&self, data: &[u8]) -> Result<Vec<u8>> {
-    // Implementation
-}
-```
-
-## Documentation
-
-### User Documentation
-
-User documentation lives in `book/` and is built with mdBook:
+## 2. Make a branch
 
 ```bash
-# Install mdbook
-cargo install mdbook mdbook-mermaid
-
-# Serve documentation locally
-cd book
-mdbook serve
-# Open http://localhost:3000
+git fetch upstream
+git checkout -b fix/short-name upstream/main
 ```
 
-### API Documentation
+## 3. Change the code
 
-Generate API documentation with:
+- Write a test that fails first, then make it pass.
+- Keep each change small and about one thing.
+- Format with `cargo fmt`. Fix every `cargo clippy` warning.
+- Use `Result` for errors, not `panic!`. Explain any `unsafe` block.
+- Write `///` doc comments for public items.
+- Update the docs when behaviour, commands or flags change.
+- Add a line to `CHANGELOG.md` under `[Unreleased]` when users will notice the change.
+
+Where the code lives is in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## 4. Test before you commit
+
+Run the same checks as CI:
 
 ```bash
-# Generate and open API docs
+cargo fmt --all -- --check
+cargo clippy --workspace --exclude takewhale-desktop --all-targets --all-features -- -D warnings
+cargo test --workspace --exclude takewhale-desktop --all-features
+```
+
+If you changed the desktop app, also run:
+
+```bash
+pnpm --dir ui typecheck
+pnpm --dir ui test
+cargo test -p takewhale-desktop
+```
+
+> **Tip:** If tests use too much memory, run them with `RUST_TEST_THREADS=2`.
+
+## 5. Commit
+
+Commit messages use the [Conventional Commits](https://www.conventionalcommits.org/) format.
+The `commit-msg` hook checks it.
+
+```text
+type(scope): what changed
+```
+
+- `scope` is optional. It uses lower-case letters, digits, `-` and `_`.
+- The first line must be 72 characters or less.
+
+| Type | Use it for |
+|------|------------|
+| `feat` | A new feature |
+| `fix` | A bug fix |
+| `docs` | Docs only |
+| `style` | Formatting only |
+| `refactor` | Code changes that keep behaviour the same |
+| `perf` | Speed or memory improvements |
+| `test` | Tests only |
+| `build` | Build system or dependencies |
+| `ci` | CI workflows |
+| `chore` | Other upkeep |
+| `revert` | Undo an earlier commit |
+
+Examples:
+
+```bash
+git commit -m "fix(cli): keep Windows paths in lock list"
+git commit -m "docs: explain partial clone"
+```
+
+The Git hooks run on their own. They are listed in [DEVELOPMENT_GUIDE.md](DEVELOPMENT_GUIDE.md#git-hooks).
+
+## 6. Open a pull request
+
+1. Push your branch to your fork:
+
+   ```bash
+   git push origin fix/short-name
+   ```
+
+2. Open a pull request against `main`. The template asks for:
+   - **What this changes**, and why.
+   - **How it was verified.** Say what you ran and what it proved. "Tests pass" is not enough.
+   - The checklist: CLA, license header, format, clippy, tests, docs, changelog.
+3. Agree to the CLA when the bot asks.
+4. Answer review comments. Push fixes to the same branch.
+
+## What CI checks
+
+CI runs on pushes and pull requests to `main` and `develop`.
+
+| Job | What it does |
+|-----|--------------|
+| Test | Builds and tests on Linux, macOS and Windows |
+| Lint | `cargo fmt` and `cargo clippy -D warnings` |
+| License Check | The header on every `.rs` file |
+| Security Audit | `cargo audit` on dependencies |
+| Dependency Policy | `cargo deny` checks licenses, bans and sources |
+| Integration Tests | Tests against local MinIO and Azurite |
+| MSRV Check | Builds with Rust 1.97 |
+| Unused Dependencies | `cargo machete` |
+| Code Coverage | `cargo llvm-cov`, which does not block a merge |
+| QA Suite | QA phases `12` (safety) and `05` (branching) on Windows |
+| Desktop | UI types, unit tests, Playwright tests and bundle builds on three systems |
+
+## Work on the docs
+
+The user guide is an mdBook in `book/`. It uses `mdbook-mermaid` for diagrams.
+
+```bash
+mdbook serve book
+```
+
+Then open `http://localhost:3000`.
+Follow the style rules already used on the root pages: short sentences, numbered steps and small diagrams.
+
+To read the Rust API docs:
+
+```bash
 cargo doc --workspace --no-deps --open
-
-# Check for documentation warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
-## Release Process
+## Get help
 
-Releases are managed by maintainers. The process is:
+- Report bugs and ask questions in [Issues](https://github.com/winnyboy5/takewhale-core/issues).
+- Maintainers make releases. How is in [RELEASING.md](RELEASING.md).
 
-1. **Version Bump**: Update version in `Cargo.toml`
-2. **Changelog**: Update `CHANGELOG.md`
-3. **Tag Release**: Create git tag (e.g., `v0.2.6-beta.1`)
-4. **CI/CD**: GitHub Actions builds and publishes binaries
-5. **Binaries**: cargo-dist publishes archives and installers (crates.io publishing is not enabled)
-6. **Documentation**: the book deploys to GitHub Pages
-7. **Announcement**: Announce release
-
-## Getting Help
-
-- **GitHub Discussions**: Ask questions in [Discussions](https://github.com/winnyboy5/mediagit-core/discussions)
-- **Issue Tracker**: Report bugs in [Issues](https://github.com/winnyboy5/mediagit-core/issues)
-
-## Recognition
-
-Contributors are recognized in:
-- Release notes
-- Project README
-
-Thank you for contributing to MediaGit-Core! 🎉
+Thank you for helping.

@@ -22,3 +22,6 @@ export function formatEta(seconds: number | null | undefined): string {
   if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
 }
+
+/** The first few names of a list that can hold thousands, then how many more. */
+export const firstNames = (l: string[], shown = 8) => l.slice(0, shown).join(', ') + (l.length > shown ? ` and ${l.length - shown} more` : '')

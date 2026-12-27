@@ -1,194 +1,111 @@
-# mediagit verify
+# takewhale verify
 
-Verify integrity of specific objects or files.
+`verify` checks that your repository's data is whole and readable. Use it for a quick health check, for example in CI or after a copy.
 
-## Synopsis
+## When to use it
+
+- You want a fast check before you push or ship.
+- You copied or restored a repository and want to be sure it is intact.
+- You want to check one version, or a range of versions.
+
+For a full audit, with dangling objects and repair, use [fsck](./fsck.md).
+
+## Usage
 
 ```bash
-mediagit verify [OPTIONS] [COMMIT]
+takewhale verify [OPTIONS] [COMMIT]
 ```
 
-## Description
+- With no `COMMIT`, Takewhale checks the whole repository.
+- With `COMMIT`, it checks that version, the versions before it, and everything they use. `COMMIT` can be an id, a short id, a branch or `HEAD`.
+- With `--start` and `--end`, it checks a range of versions.
 
-Verifies the integrity of a commit and its reachable objects. Unlike `fsck`
-which checks the entire repository, `verify` can target a single commit (OID, abbreviated hash,
-branch name, or `HEAD`) or a range (`--start`/`--end`).
+## What verify checks
 
-Useful for:
-- Checking object integrity before important operations
-- Validating chunks after recovery
-- Confirming successful transfers
-- Quick integrity spot-checks
+This picture compares `verify` with `fsck`.
 
-## Options
+```mermaid
+flowchart LR
+    V["verify"] --> O["Objects readable"]
+    V --> R["Refs valid"]
+    V --> X["No missing objects"]
+    F["fsck"] --> O
+    F --> R
+    F --> X
+    F --> D["Dangling objects"]
+    F --> P["Repair"]
+```
 
-#### `[COMMIT]`
-Verify a specific commit and its reachable objects. Accepts a full or abbreviated BLAKE3 OID, branch name, or `HEAD`. Omit to verify the whole repository.
+- Every object is read and checked.
+- Every ref must point at an object that exists.
+- A walk from every ref finds missing objects.
+- Without `--quick`, the chains of stored chunk differences are checked too.
+- In a partial clone, large files not yet downloaded are not reported as missing.
 
-#### `--start <COMMIT>`
-Start of a commit range to verify (verify commits from this point forward).
+## Flags
 
-#### `--end <COMMIT>`
-End of a commit range to verify (inclusive). Defaults to HEAD when `--start` is given.
-
-#### `--checksums`
-Verify all stored object checksums.
-
-#### `--quick`
-Minimal checks only (skip connectivity analysis).
-
-#### `--detailed`
-Show a full statistics report and per-object results.
-
-#### `-v`, `--verbose`
-Show per-commit verification results.
-
-#### `-q`, `--quiet`
-Suppress output except errors.
-
-#### `--color <WHEN>`
-Colored output: `always`, `auto`, or `never`. Default: `auto`. Global option, shared by every
-`mediagit` subcommand.
-
-#### `-C`, `--repository <PATH>`
-Run as if `verify` was started in `<PATH>` instead of the current directory. Global option,
-shared by every `mediagit` subcommand.
-
-#### `-h`, `--help`
-Print help for `verify` and exit.
-
-#### `-V`, `--version`
-Print the `mediagit` version and exit.
+| Flag | What it does | Default |
+|---|---|---|
+| `COMMIT` | Check this version and its history. | Whole repository |
+| `--start <COMMIT>` | Start of a range of versions to check. | The first version |
+| `--end <COMMIT>` | End of the range, included. | `COMMIT`, else `HEAD` |
+| `--quick` | Skip the chunk difference chain check. Objects, refs and missing objects are still checked. | Off |
+| `--detailed` | Print statistics, the id or ref for each error, and warnings. | Off |
+| `--checksums` | Accepted, but changes nothing today. Objects are always checked. | Off |
+| `-v`, `--verbose` | Print statistics and per-version results. | Off |
+| `-q`, `--quiet` | Print only errors. Use the exit code. | Off |
 
 ## Examples
 
-### Verify specific object
+### Check the whole repository
 
 ```bash
-$ mediagit verify a3c8f9d
-✔ Verifying repository integrity...
-  Range: (root) → a3c8f9d
-  Commits to verify: 1
-
-✅ Verified 1 commits in range - all OK
+takewhale verify
 ```
 
-### Verify the whole repository (default)
+When all is well it prints `All verifications passed`.
+
+### Check one version
 
 ```bash
-$ mediagit verify
-✔ Verifying repository integrity...
-✅ All verifications passed
+takewhale verify HEAD
 ```
 
-### Verify a commit range
+### Check a range
 
 ```bash
-$ mediagit verify --start abc1234 --end def5678
-✔ Verifying repository integrity...
-  Range: abc1234 → def5678
-  Commits to verify: 5
-✅ Verified 5 commits in range - all OK
+takewhale verify --start 3f9a2c1 --end main
 ```
 
-### Verbose output
+### Use in CI
 
 ```bash
-$ mediagit verify -v HEAD
-✔ Verifying repository integrity...
-
-📊 Verification Statistics:
-  • Objects verified: 247
-  • References verified: 3
-
-✅ All verifications passed
+takewhale verify --quick --quiet || exit 1
 ```
 
-### Detailed report
+### See every detail
 
 ```bash
-$ mediagit verify --detailed
-✔ Verifying repository integrity...
-
-📊 Verification Statistics:
-  • Objects verified: 1,482
-  • References verified: 8
-
-✅ All verifications passed
+takewhale verify --detailed
 ```
 
-### Quick mode (minimal checks)
+## Exit codes
 
-```bash
-$ mediagit verify --quick
-✔ Verifying repository integrity...
-✅ All verifications passed
-```
+| Code | Meaning |
+|---|---|
+| `0` | All checks passed. |
+| `1` | At least one error, or the repository could not be opened. |
+| `2` | A flag or argument was wrong. |
 
-### Quiet mode (exit code only)
+## Common errors
 
-```bash
-$ mediagit verify --quiet
-$ echo $?
-0  # 0 = all valid, 1 = errors found
-```
+| Message | What to do |
+|---|---|
+| `Verification failed with <n> error(s)` | Run `takewhale verify --detailed` to see which objects. Then run `takewhale fsck`. |
+| `Failed to open repository. Is this a Takewhale repository?` | Run it inside a repository, or pass `-C <path>`. |
 
-## Error Detection
+## See also
 
-### Corrupt Object
-
-```bash
-$ mediagit verify --detailed
-✔ Verifying repository integrity...
-
-❌ Verification Errors:
-  • Object b4d7e1a9... checksum mismatch
-    OID: b4d7e1a9f2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9
-
-error: Verification failed with 1 error(s)
-```
-
-## Use Cases
-
-### After pull or clone
-
-```bash
-$ mediagit pull
-$ mediagit verify HEAD
-```
-
-### Before push
-
-```bash
-$ mediagit verify --detailed
-$ mediagit push
-```
-
-### CI pipeline (fast)
-
-```bash
-$ mediagit verify --quick --quiet || exit 1
-```
-
-## Exit Status
-
-- **0**: All verifications passed
-- **1**: One or more errors detected, or could not open repository
-- **2**: Invalid options (usage error)
-
-## Notes
-
-### Verify vs Fsck
-
-- **verify**: Fast integrity check — checksums and reference validation only. Does not check connectivity or dangling objects. Best for CI pipelines and quick health checks.
-- **fsck**: Comprehensive graph analysis — connectivity, dangling objects, and a repair mode
-  (`--repair`, not available on `verify`). Use for thorough repository audits.
-
-Use `verify` for spot-checks; `fsck` for complete validation.
-
-## See Also
-
-- [mediagit fsck](./fsck.md) - Full repository verification
-- [mediagit gc](./gc.md) - Garbage collection with verification
-- [mediagit stats](./stats.md) - Repository statistics
-- [mediagit show](./show.md) - Show object contents
+- [takewhale fsck](./fsck.md): full check, with repair
+- [takewhale gc](./gc.md): clean up storage
+- [takewhale stats](./stats.md): repository numbers

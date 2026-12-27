@@ -16,6 +16,7 @@ import { useRepoStore } from '@/stores/repo'
 import { useUnlockStore } from '@/stores/unlock'
 import { pickFolder, useOpenRepo } from '@/shell/useOpenRepo'
 import UnlockDialog from '@/shell/UnlockDialog.vue'
+import BrandMark from '@/components/BrandMark.vue'
 import Wordmark from '@/components/Wordmark.vue'
 
 enableAutoUnmount(afterEach)
@@ -88,7 +89,7 @@ describe('shell store', () => {
     expect(shell.inspectorVisible).toBe(true)
     shell.toggleInspector()
     expect(shell.inspectorVisible).toBe(false)
-    expect(load('mg.inspector', true)).toBe(false)
+    expect(load('tw.inspector', true)).toBe(false)
   })
 
   it('on a narrow window the inspector is an overlay that is not remembered', () => {
@@ -98,7 +99,7 @@ describe('shell store', () => {
     shell.toggleInspector()
     expect(shell.inspectorVisible).toBe(true)
     expect(shell.inspectorOpen).toBe(true)
-    expect(localStorage.getItem('mg.inspector')).toBeNull()
+    expect(localStorage.getItem('tw.inspector')).toBeNull()
   })
 
   it('follows the viewport media query until the scope is disposed', () => {
@@ -137,7 +138,7 @@ describe('recent store', () => {
     expect(recent.list.map((r) => r.path)).toEqual(['/b'])
     setActivePinia(createPinia())
     expect(useRecentStore().list.map((r) => r.path)).toEqual(['/b'])
-    save('mg.recent', [null, { nope: 1 }, { path: '/ok', name: 'ok', openedAt: 1 }])
+    save('tw.recent', [null, { nope: 1 }, { path: '/ok', name: 'ok', openedAt: 1 }])
     setActivePinia(createPinia())
     expect(useRecentStore().list.map((r) => r.path)).toEqual(['/ok'])
   })
@@ -225,9 +226,37 @@ describe('unlock dialog', () => {
 })
 
 describe('wordmark', () => {
-  it('is announced as MediaGit and sizes both logos', () => {
+  it('is announced as Takewhale and sizes both logos', () => {
     const w = mount(Wordmark, { props: { height: 20 } })
-    expect(w.attributes('aria-label')).toBe('MediaGit')
+    expect(w.attributes('aria-label')).toBe('Takewhale')
     expect(w.findAll('img').map((i) => i.attributes('height'))).toEqual(['20', '20'])
+  })
+})
+
+describe('brand mark', () => {
+  it('maps the light image to on-light and the dark image to on-dark', () => {
+    const imgs = mount(BrandMark).findAll('img')
+    expect(imgs[0]!.classes()).toContain('on-light')
+    expect(imgs[0]!.attributes('src')).toMatch(/logo-light\.svg/)
+    expect(imgs[1]!.classes()).toContain('on-dark')
+    expect(imgs[1]!.attributes('src')).toMatch(/logo\.svg/)
+    expect(imgs[1]!.attributes('src')).not.toMatch(/light/)
+  })
+
+  it('small uses the 16px pair in the same mapping', () => {
+    const imgs = mount(BrandMark, { props: { small: true } }).findAll('img')
+    expect(imgs[0]!.attributes('src')).toMatch(/logo-16-light\.svg/)
+    expect(imgs[1]!.attributes('src')).toMatch(/logo-16\.svg/)
+    expect(imgs[1]!.attributes('src')).not.toMatch(/light/)
+  })
+
+  it('is decorative and sizes both images from the size prop', () => {
+    const imgs = mount(BrandMark, { props: { size: 22 } }).findAll('img')
+    expect(imgs).toHaveLength(2)
+    for (const i of imgs) {
+      expect(i.attributes('alt')).toBe('')
+      expect(i.attributes('width')).toBe('22')
+      expect(i.attributes('height')).toBe('22')
+    }
   })
 })

@@ -7,10 +7,17 @@ export interface ToastItem {
   title: string
   description?: string
   /** One button that runs this and closes the toast. */
-  action?: { label: string; run: () => void }
+  action?: { label: string; run: () => void; undo?: boolean }
 }
 
 const MAX_VISIBLE = 3
+
+/** #231: how long a plain toast stays, for every toast and the provider. */
+export const TOAST_MS = 5000
+/** Never closes by itself (the largest timer a browser accepts). */
+export const STICKY = 2 ** 31 - 1
+/** Errors and toasts with an action wait for the person: they stay until dismissed. */
+export const toastDuration = (t: Pick<ToastItem, 'kind' | 'action'>) => (t.kind === 'error' || t.action ? STICKY : TOAST_MS)
 const items =shallowRef<ToastItem[]>([])
 let next = 1
 
@@ -26,5 +33,9 @@ export function useToast() {
   function dismiss(id: number) {
     items.value = items.value.filter((t) => t.id !== id)
   }
-  return { items: readonly(items), push, dismiss }
+  /** #231: drop every Undo offer (something has moved on). */
+  function dismissUndo() {
+    items.value = items.value.filter((t) => !t.action?.undo)
+  }
+  return { items: readonly(items), push, dismiss, dismissUndo }
 }

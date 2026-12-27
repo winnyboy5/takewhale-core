@@ -1,4 +1,4 @@
-# GUI parity contract. crates/mediagit-cli/tests/parity_contract_test.rs fails on any CLI
+# GUI parity contract. crates/takewhale-cli/tests/parity_contract_test.rs fails on any CLI
 # command or argument missing here, and on any entry here the CLI no longer has.
 #
 # [cmd."<path>"]       gui = "<View>"            where the command is surfaced
@@ -54,6 +54,12 @@ gui = "WelcomeView"
 [arg."clone --branch"]
 gui = "WelcomeView/more"
 
+[arg."clone --partial"]
+gui = "TODO:WelcomeView"
+
+[arg."clone --sparse"]
+gui = "TODO:WelcomeView"
+
 [cmd."add"]
 gui = "ChangesView"
 
@@ -62,6 +68,9 @@ gui = "ChangesView"
 
 [arg."add --all"]
 gui = "ChangesView/more"
+
+[arg."add --keep-markers"]
+gui = "TODO:ChangesView"
 
 [arg."add --dry-run"]
 gui = "ChangesView/more"
@@ -253,6 +262,9 @@ gui = "RemoteView"
 
 [arg."download --output"]
 gui = "RemoteView"
+
+[arg."download --force"]
+excluded = "the app downloads into a folder the artist picks and shows the refusal; replacing a file stays a terminal choice"
 
 [cmd."media"]
 gui = "HistoryView"
@@ -458,7 +470,7 @@ gui = "TagsStashView"
 [arg."tag delete NAME"]
 gui = "TagsStashView"
 
-[arg."tag delete --force"]
+[arg."tag delete --yes"]
 gui = "TagsStashView"
 
 [cmd."tag show"]
@@ -851,7 +863,7 @@ gui = "TagsStashView/more"
 [cmd."stash clear"]
 gui = "TagsStashView"
 
-[arg."stash clear --force"]
+[arg."stash clear --yes"]
 gui = "TagsStashView"
 
 [cmd."bisect"]
@@ -910,6 +922,9 @@ gui = "HistoryView"
 
 [arg."log PATHS"]
 gui = "HistoryView"
+
+[arg."log PATH"]
+excluded = "paths after `--`: the same path filter as PATHS, a terminal spelling the GUI never needs"
 
 [arg."log --max-count"]
 gui = "HistoryView"
@@ -1170,6 +1185,9 @@ gui = "ChangesView"
 gui = "ChangesView"
 
 [arg."reset --hard"]
+gui = "ChangesView"
+
+[arg."reset --yes"]
 gui = "ChangesView"
 
 [arg."reset --mixed"]

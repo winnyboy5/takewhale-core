@@ -168,7 +168,8 @@ describe('track', () => {
       if (calls === 1) throw { code: 'json_unsupported', message: 'not yet' }
       return 'ok'
     }
-    await expect(ops.track({ kind: 'add', label: 'Add' }, fn)).rejects.toMatchObject({ code: 'json_unsupported' })
+    const again = () => void ops.track({ kind: 'add', label: 'Add' }, fn)
+    await expect(ops.track({ kind: 'add', label: 'Add', retry: again }, fn)).rejects.toMatchObject({ code: 'json_unsupported' })
     const failed = ops.finished[0]!
     expect(failed).toMatchObject({ status: 'failed', error: { code: 'json_unsupported', details: 'not yet' } })
     failed.retry!()

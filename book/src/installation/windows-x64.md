@@ -1,319 +1,114 @@
-# Windows x64 Installation
+# Windows x64
 
-MediaGit-Core provides native Windows binaries for x64 systems (Windows 10/11).
+This page shows how to install Takewhale on 64-bit Windows 10 or 11 with an Intel or AMD chip. For other ways to install, see [Install Takewhale](./README.md).
 
-## Quick Install (Recommended)
+## Quick install
 
-Download and extract the release ZIP:
-
-```powershell
-Invoke-WebRequest -Uri "https://github.com/winnyboy5/mediagit-core/releases/download/v0.8.0-rc.1/mediagit-0.8.0-rc.1-x86_64-windows.zip" -OutFile mediagit.zip
-Expand-Archive mediagit.zip -DestinationPath "$env:LOCALAPPDATA\MediaGit\bin"
-```
-
-Then add `%LOCALAPPDATA%\MediaGit\bin` to your `PATH`.
-
-## Chocolatey and winget
-
-> **Not published.** MediaGit is not on Chocolatey or winget — there is no
-> publishing step for either in `.github/workflows`. `choco install
-> mediagit-core` and `winget install MediaGit.MediaGitCore` will both fail.
-
-## Alternative Installation Methods
-
-### Direct Download
-
-1. Download the latest ZIP from [GitHub Releases](https://github.com/winnyboy5/mediagit-core/releases): `mediagit-0.8.0-rc.1-x86_64-windows.zip`
-2. Extract the archive
-3. Move `mediagit.exe` and `mediagit-server.exe` to a directory on your PATH
-
-### Manual Binary Installation
+Open PowerShell and run:
 
 ```powershell
-# Download ZIP archive
-Invoke-WebRequest -Uri "https://github.com/winnyboy5/mediagit-core/releases/download/v0.8.0-rc.1/mediagit-0.8.0-rc.1-x86_64-windows.zip" -OutFile "mediagit.zip"
-
-# Extract (contains mediagit.exe + mediagit-server.exe)
-$dest = "$env:LOCALAPPDATA\MediaGit\bin"
-New-Item -ItemType Directory -Force -Path $dest | Out-Null
-Expand-Archive -Path mediagit.zip -DestinationPath $dest -Force
-
-# Add to PATH
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($userPath -notlike "*$dest*") {
-    [Environment]::SetEnvironmentVariable("Path", "$userPath;$dest", "User")
-}
-
-# Restart terminal, then verify
-mediagit --version
+iwr -UseBasicParsing https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.ps1 | iex
 ```
 
-## Desktop App
+The script:
 
-The desktop app's NSIS installer and MSI add their install folder to the front of your user PATH, so `mediagit` works in a new terminal. Uninstalling removes only that entry. See [Desktop App](../guides/desktop-app.md#installing).
+1. finds the newest release,
+2. downloads `takewhale-<version>-x86_64-windows.zip`,
+3. unpacks `takewhale.exe` and `takewhale-server.exe` into `%LOCALAPPDATA%\Takewhale\bin`,
+4. adds that folder to your user PATH.
 
-## Post-Installation Setup
-
-### PowerShell Completions
+Open a new terminal afterwards, then check:
 
 ```powershell
-# Generate completions
-mediagit completions powershell > $PROFILE\..\Completions\mediagit.ps1
-
-# Enable completions in profile
-Add-Content $PROFILE "`nImport-Module `"$PROFILE\..\Completions\mediagit.ps1`""
+takewhale --version
 ```
 
-### Git Bash Completions (if using Git Bash on Windows)
-
-```bash
-mediagit completions bash > ~/.bash_completion.d/mediagit
-```
-
-### Environment Variables
-
-Set via System Properties or PowerShell:
+To pick the version yourself, run the script with the `-Version` option:
 
 ```powershell
-# Optional: Enable debug logging
-[Environment]::SetEnvironmentVariable("MEDIAGIT_LOG", "info", "User")
+& ([scriptblock]::Create((iwr -UseBasicParsing https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.ps1).Content)) -Version 0.9.0-rc.1
 ```
 
-Backend and storage location are **per repository**, not global: they are
-set in that repo's `.mediagit/config.toml` (written by `mediagit init`).
-There is no environment variable for either.
+> **Tip:** Use the `-Version` form if the plain script fails to find the right release. The newest release on the page can be a desktop app release.
 
-## System Requirements
+## Install from the archive
 
-- **Windows Version**: Windows 10 (1809+) or Windows 11
-- **CPU**: x64 processor (Intel, AMD)
-- **RAM**: 1GB minimum, 4GB recommended
-- **Disk**: 100MB for binaries
-- **Dependencies**: Visual C++ Redistributable 2015-2022 (included in installer)
+1. Download the archive:
 
-### Visual C++ Redistributable
+   ```powershell
+   $url = "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-windows.zip"
+   Invoke-WebRequest -Uri $url -OutFile takewhale.zip
+   ```
 
-The MSI installer includes required dependencies. For manual installation:
+2. Check the download. Compare the hash with the one in the matching `.sha256` file on the release page:
+
+   ```powershell
+   Get-FileHash takewhale.zip -Algorithm SHA256
+   ```
+
+3. Unpack it into a folder of your own:
+
+   ```powershell
+   $dest = "$env:LOCALAPPDATA\Takewhale\bin"
+   Expand-Archive takewhale.zip -DestinationPath $dest -Force
+   ```
+
+4. Add the folder to your user PATH:
+
+   ```powershell
+   $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+   [Environment]::SetEnvironmentVariable("Path", "$userPath;$dest", "User")
+   ```
+
+5. Open a new terminal and check:
+
+   ```powershell
+   takewhale --version
+   ```
+
+## Package managers
+
+Takewhale is not on Chocolatey, winget or Scoop yet. Use the script or the archive.
+
+## Desktop app
+
+The desktop app comes as an NSIS installer (`.exe`) or an MSI. Both put their install folder at the front of your user PATH, so `takewhale` works in a new terminal. Uninstalling removes only that entry.
+
+The builds are not signed yet. SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**. See [Desktop App](../guides/desktop-app.md#install-the-app).
+
+## Tab completion in PowerShell
+
+Add the completion script to your PowerShell profile:
 
 ```powershell
-# Download and install VC++ Redistributable
-Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile "vc_redist.x64.exe"
-.\vc_redist.x64.exe /install /quiet /norestart
+New-Item -ItemType Directory -Force -Path (Split-Path $PROFILE) | Out-Null
+takewhale completions powershell | Out-File -Append -Encoding utf8 $PROFILE
 ```
 
-## Verification
+Open a new PowerShell window to use it.
+
+## Long paths
+
+Deep folder trees can pass Windows' old 260-character path limit. To lift the limit, run this once in PowerShell as Administrator:
 
 ```powershell
-# Check version
-mediagit --version
-
-# Verify a repository's integrity (run inside a repo)
-mediagit fsck --full
-
-# Create test repository
-mkdir C:\test-mediagit
-cd C:\test-mediagit
-mediagit init
-```
-
-Expected output:
-```
-mediagit-core 0.3.0-rc.5
-✓ All checks passed
-✓ Initialized empty MediaGit repository in .mediagit/
-```
-
-## Windows-Specific Configuration
-
-### Long Path Support (Required for Deep Repositories)
-
-Enable long path support in Windows:
-
-```powershell
-# Run as Administrator
-New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" `
-  -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
-```
-
-### Windows Defender Exclusions
-
-For better performance, exclude MediaGit directories:
-
-```powershell
-# Run as Administrator
-Add-MpPreference -ExclusionPath "C:\Program Files\MediaGit"
-Add-MpPreference -ExclusionPath "$env:USERPROFILE\.mediagit"
+New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
 ```
 
 ## Troubleshooting
 
-### "mediagit is not recognized"
+**"takewhale is not recognized".** Open a new terminal first, because PATH changes only reach new windows. Then check that the folder is on your PATH:
 
 ```powershell
-# Check if in PATH
-$env:Path -split ';' | Select-String mediagit
-
-# If not found, add to PATH
-$oldPath = [Environment]::GetEnvironmentVariable("Path", "User")
-$newPath = "$oldPath;C:\Program Files\MediaGit"
-[Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-
-# Restart PowerShell
+$env:Path -split ';' | Select-String Takewhale
 ```
 
-### Permission Denied
+**An older `takewhale.exe` runs instead of the new one.** Windows searches the system PATH before your user PATH. Find every copy:
 
 ```powershell
-# Run PowerShell as Administrator
-Start-Process powershell -Verb RunAs
-
-# Or adjust execution policy
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+where.exe takewhale
 ```
 
-### Visual C++ Runtime Error
+Remove or rename the older copy.
 
-```powershell
-# Install missing runtime
-choco install vcredist140
-
-# Or download directly
-Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile "vc_redist.x64.exe"
-.\vc_redist.x64.exe /install /quiet /norestart
-```
-
-### Slow Performance on Network Drives
-
-Real-time antivirus scanning and the Windows search indexer are the usual
-cause: every chunk MediaGit writes is a new file, so an object store is exactly
-the shape that makes both work hardest.
-
-**This is not something MediaGit config can switch off** — earlier revisions of
-this page showed `[performance] disable_indexing` / `bypass_cache_manager`,
-which are not settings and never were. Because unknown keys are silently
-discarded, that block looked like it applied and did nothing at all.
-
-Set the exclusions in Windows instead, for both the repository and its object
-store (elevated PowerShell):
-
-```powershell
-Add-MpPreference -ExclusionPath "C:\path\to\my-media-project"
-Add-MpPreference -ExclusionProcess "mediagit.exe"
-```
-
-Then exclude the same folder from the search indexer via
-**Settings → Privacy & security → Searching Windows → Exclude folders**.
-
-If the working tree itself lives on a network share, prefer keeping the repo on
-a local disk and pointing the remote at the network location — MediaGit's object
-store does many small writes, which is the worst case for SMB round trips.
-
-### Chocolatey Not Found
-
-```powershell
-# Install Chocolatey first
-Set-ExecutionPolicy Bypass -Scope Process -Force
-[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072
-iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))
-```
-
-## Integration with Windows Tools
-
-### Windows Terminal
-
-Add MediaGit-specific profile:
-
-```json
-// settings.json
-{
-  "profiles": {
-    "list": [
-      {
-        "name": "MediaGit",
-        "commandline": "powershell.exe -NoExit -Command \"cd $env:USERPROFILE\\repos\"",
-        "icon": "C:\\Program Files\\MediaGit\\icon.ico"
-      }
-    ]
-  }
-}
-```
-
-### VS Code Integration
-
-Install the MediaGit extension:
-
-```powershell
-code --install-extension mediagit.mediagit-vscode
-```
-
-### File Explorer Context Menu
-
-Right-click integration (requires registry edit):
-
-```powershell
-# Run as Administrator
-$regPath = "HKCU:\Software\Classes\Directory\shell\MediaGit"
-New-Item -Path $regPath -Force
-New-ItemProperty -Path $regPath -Name "(Default)" -Value "Open MediaGit Here" -Force
-New-ItemProperty -Path $regPath -Name "Icon" -Value "C:\Program Files\MediaGit\mediagit.exe" -Force
-
-$commandPath = "$regPath\command"
-New-Item -Path $commandPath -Force
-New-ItemProperty -Path $commandPath -Name "(Default)" -Value "wt.exe -d `"%V`" powershell.exe -NoExit -Command mediagit status" -Force
-```
-
-## Updating
-
-### Manual Update
-
-1. Download latest ZIP from [GitHub Releases](https://github.com/winnyboy5/mediagit-core/releases)
-2. Extract and replace the binaries in your install directory
-
-## Uninstalling
-
-### Via Chocolatey
-
-```powershell
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\MediaGit"
-```
-
-### Via Windows Settings
-
-1. Open Settings → Apps → Installed apps
-2. Find "MediaGit-Core"
-3. Click "Uninstall"
-
-### Manual Uninstall
-
-```powershell
-# Remove program files
-Remove-Item "C:\Program Files\MediaGit" -Recurse -Force
-
-# Remove user data
-Remove-Item "$env:USERPROFILE\.mediagit" -Recurse -Force
-
-# Remove from PATH
-$oldPath = [Environment]::GetEnvironmentVariable("Path", "User")
-$newPath = ($oldPath -split ';' | Where-Object { $_ -notlike '*MediaGit*' }) -join ';'
-[Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-```
-
-## WSL2 Integration
-
-Use Windows MediaGit from WSL2:
-
-```bash
-# Add Windows PATH to WSL
-echo 'export PATH="$PATH:/mnt/c/Program Files/MediaGit"' >> ~/.bashrc
-source ~/.bashrc
-
-# Create alias
-echo 'alias mediagit="/mnt/c/Program\ Files/MediaGit/mediagit.exe"' >> ~/.bashrc
-```
-
-## Next Steps
-
-- [Quickstart Guide](../quickstart.md) - Get started in 5 minutes
-- [Configuration](../configuration.md) - Customize MediaGit
-- [CLI Reference](../cli/README.md) - Learn all commands
-- [Windows-Specific Tips](../guides/troubleshooting.md#windows) - Platform-specific guidance
+For more help, see [Troubleshooting](../guides/troubleshooting.md).

@@ -1,257 +1,125 @@
-# mediagit commit
+# takewhale commit
 
-Record changes to the repository.
+`commit` saves the staged files as a new version on your current branch.
+Each version records the files, your name and email, the time and a message.
 
-## Synopsis
+## When to use it
+
+- You staged files with `add` and want to save them.
+- You want to save every change to tracked files in one step (`-a`).
+
+## Usage
 
 ```bash
-mediagit commit [OPTIONS]
+takewhale commit [OPTIONS]
 ```
 
-## Description
+## Flags
 
-Creates a new commit containing the current contents of the staging area along with a log message describing the changes. The commit becomes the new tip of the current branch.
+| Flag | What it does | Default |
+|---|---|---|
+| `-m`, `--message <MESSAGE>` | The message for this version. | none |
+| `-F`, `--file <FILE>` | Read the message from a file. | none |
+| `-e`, `--edit` | Write the message in your text editor. | off |
+| `-a`, `--all` | First stage changed and deleted tracked files. New files are not added. | off |
+| `--include [<PATHS>...]` | First stage these paths. From 8 MiB in total it shows byte progress. | none |
+| `--author <NAME <EMAIL>>` | Save the version under this name and email, as `"Name <email>"`. | your configured identity |
+| `--date <DATE>` | Use this date, in RFC 3339 form such as `2026-01-15T10:30:00Z`. | now |
+| `--allow-empty` | Save a version even with nothing staged. | off |
+| `-s`, `--signoff` | Add a `Signed-off-by: Name <email>` line, once. | off |
+| `--dry-run` | Check what would be saved. Saves nothing. | off |
+| `-q`, `--quiet` | Print less. | off |
+| `-v`, `--verbose` | Also print the message and author. | off |
 
-MediaGit commits include:
-- BLAKE3 (64-hex) hash of the commit tree
-- Parent commit references
-- Author and committer information
-- Timestamp
-- Commit message
-- Compression and deduplication statistics
+The [global options](./README.md#options-every-command-takes) work too.
 
-After a squash merge, a plain `commit` (no `-m`, `-F`) uses the saved merge message without opening an editor; add `-e` to edit it. The saved message is removed after any commit once no merge is in progress.
+### Where the message comes from
 
-`commit` refuses while a merge, rebase, cherry-pick or revert is stopped, or a bisect is running, and names the next command: the command's own continue or abort step for the first four, `bisect reset` for a bisect. A merge started without committing is finished with the merge command's continue step, not with `commit`.
+1. `-m` wins.
+2. Then `-F`.
+3. Then `-e`, or no message flag in a terminal, opens your editor.
 
-## Options
+The editor is `$VISUAL`, then `$EDITOR`, else Notepad on Windows and `vi` elsewhere. The value may hold arguments, such as `code -w`. On Windows, write `code.cmd -w`.
 
-### `-m, --message <MESSAGE>`
-**Required** (unless `--file` or `-e` is used). Commit message describing the changes.
+With no message flag and no terminal, `commit` cannot ask, so give `-m` or `-F`.
 
-### `-F, --file <FILE>`
-Read commit message from file instead of command line.
+## Before your first commit
 
-### `-e, --edit`
-Open commit message in the default text editor. The editor is `$VISUAL`, then `$EDITOR` (arguments allowed, e.g. `code --wait`; on Windows write `code.cmd --wait`), else notepad on Windows and vi elsewhere.
+Takewhale needs your name and email. It never guesses them, because a saved version's author cannot be changed later.
 
-### `--allow-empty`
-Allow creating a commit with no changes.
+```bash
+takewhale config set --global author.name "Sam Lee"
+takewhale config set --global author.email sam@example.com
+```
 
-### `--include <PATHS>...`
-Stage the listed paths before committing. Useful for including files in a single step instead of separate `add` and `commit` commands.
-
-### `-a, --all`
-Stage every changed or deleted file that is already tracked, then commit. Same as
-`mediagit add -u` followed by `mediagit commit`. New files are not added, and files
-outside a sparse checkout are left alone.
-
-### `-s, --signoff`
-Add a `Signed-off-by` trailer to the commit message. If the trailer is already present, it will not be duplicated.
-
-### `--dry-run`
-Show what would be committed without creating the commit.
-
-### `-v, --verbose`
-Show extra detail about the commit after it is created.
-
-### `--author <AUTHOR>`
-Override the commit author.
-
-- **Format**: `"Name <email@example.com>"`
-
-### `--date <DATE>`
-Override the author/committer date.
-
-- **Format**: RFC3339 (e.g., `2026-01-15T10:30:00Z` or `2026-01-15T10:30:00+05:30`)
-
-### `-q, --quiet`
-Quiet mode.
-
-### `--color <WHEN>`
-Colored output: `always`, `auto`, or `never`. Default: `auto`. Global option, shared by every
-`mediagit` subcommand.
-
-### `-C, --repository <PATH>`
-Run as if `commit` was started in `<PATH>` instead of the current directory. Global option, shared
-by every `mediagit` subcommand.
-
-### `-h, --help`
-Print help for `commit` and exit.
-
-### `-V, --version`
-Print the `mediagit` version and exit.
+See [config](./config.md#which-name-wins) for the order Takewhale checks.
 
 ## Examples
 
-### Basic commit
-```bash
-$ mediagit commit -m "Add promotional video assets"
-[main a3c8f9d] Add promotional video assets
- 5 files changed
- Compression ratio: 18.5% (saved 410.2 MB)
- Deduplication: 0 identical chunks
- Time: 2.3s
-```
-
-### Commit with detailed message
-```bash
-$ mediagit commit -m "Update brand identity assets
-
-- Updated logo files with new color scheme
-- Added high-res versions for print media
-- Removed deprecated logo variants"
-[main b4d7e1a] Update brand identity assets
- 12 files changed (8 added, 3 modified, 1 deleted)
- Compression: 156.8 MB → 28.4 MB (81.9% savings)
-```
-
-### Commit with verbose output
-```bash
-$ mediagit commit -v -m "Add product photography"
-Changes to be committed:
-  new file:   product_shot_001.jpg
-  new file:   product_shot_002.jpg
-  new file:   product_shot_003.jpg
-  modified:   catalog.json
-
-[main e7g1b4d] Add product photography
- 4 files changed (3 added, 1 modified)
- Compression: 45.6 MB → 12.3 MB (73.0% savings)
- Deduplication: 0 chunks
- Delta encoding: catalog.json (95% size reduction)
-```
-
-### Commit from file
-```bash
-$ cat commit-message.txt
-Major redesign of homepage assets
-
-This commit includes:
-- New hero images optimized for retina displays
-- Updated video backgrounds with improved compression
-- Refreshed icon set with SVG versions
-
-$ mediagit commit -F commit-message.txt
-[main f8h2c5e] Major redesign of homepage assets
- 28 files changed
- Compression: 820.4 MB → 142.7 MB (82.6% savings)
-```
-
-### Override author
-```bash
-$ mediagit commit -m "Apply design changes" --author "Designer <designer@company.com>"
-[main g9i3d6f] Apply design changes
- Author: Designer <designer@company.com>
- 7 files changed
-```
-
-## Commit Statistics
-
-Each commit displays optimization metrics:
+Save staged files:
 
 ```bash
-$ mediagit commit -m "Add training video series"
-[main h0j4e7g] Add training video series
- 12 files changed
- Original size: 3.2 GB
- Stored size: 485.3 MB (84.8% savings)
-
- Breakdown:
-   Compression: 3.2 GB → 890.2 MB (72.2% savings)
-   Deduplication: 15 chunks (105.8 MB saved)
-   Delta encoding: 2 files (299.1 MB saved)
-
- Storage:
-   New unique objects: 3,847
-   Reused objects: 142
-   Total objects in ODB: 8,293
+takewhale commit -m "Add hero artwork"
 ```
 
-## Empty Commits
+```text
+🔄 Creating commit...
+✅ Created commit 0ca0dbe
+```
 
-Empty commits require explicit flag:
+Stage changed tracked files and save in one step:
 
 ```bash
-$ mediagit commit -m "Trigger CI rebuild"
-Error: nothing to commit
-
-$ mediagit commit -m "Trigger CI rebuild" --allow-empty
-[main i1k5f8h] Trigger CI rebuild
- 0 files changed
+takewhale commit -am "Update texture maps"
 ```
 
-## Commit Tree
-
-View commit history with `mediagit log`:
+Read a long message from a file:
 
 ```bash
-$ mediagit log -5
-i1k5f8h (HEAD -> main) Trigger CI rebuild
-h0j4e7g Add training video series
-g9i3d6f Apply design changes
-f8h2c5e Major redesign of homepage assets
-e7g1b4d Add product photography
+takewhale commit -F message.txt
 ```
 
-## Commit Message Guidelines
+Save under someone else's name:
 
-### Format
-```
-Short summary (50 chars or less)
-
-More detailed explanation if needed. Wrap at 72 characters.
-Explain the problem this commit solves and why you made
-the changes.
-
-- Bullet points are fine
-- Use present tense: "Add feature" not "Added feature"
-- Reference issues: Fixes #123
-```
-
-### Example
 ```bash
-$ mediagit commit -m "Optimize video encoding for mobile devices
-
-Reduced bitrate for mobile-targeted videos to improve
-load times on slower connections. Videos maintain quality
-on small screens while reducing file size by 40%.
-
-Affected files:
-- All videos in mobile/campaigns/ directory
-- Thumbnail generation updated
-
-Closes #456"
+takewhale commit -m "Apply design notes" --author "Ana Ruiz <ana@example.com>"
 ```
 
-## Exit Status
+Save a version with no changes:
 
-- **0**: Commit created successfully
-- **1**: Nothing to commit (no staged changes)
-- **1**: also when a merge, rebase, cherry-pick or revert is stopped, or a bisect is running
-- **2**: Invalid options or commit message
+```bash
+takewhale commit --allow-empty -m "Mark review point"
+```
 
-## Notes
+## Squash merges
 
-### Best Practices
+After a squash merge, a plain `commit` with no `-m` or `-F` uses the saved merge message. It does not open an editor. Add `-e` to edit it.
 
-1. **Atomic commits**: Each commit should represent one logical change
-2. **Descriptive messages**: Explain why changes were made, not just what changed
-3. **Test before committing**: Ensure files work as expected
-4. **Review staged changes**: Use `mediagit status` and `mediagit diff` against the index
+## When commit refuses
 
-### Performance
+`commit` stops when another operation owns the branch. The message names the next command.
 
-MediaGit optimizes commit operations:
-- **Parallel processing**: Multiple files processed concurrently
-- **Incremental hashing**: Only new content is hashed
-- **Smart caching**: Reuse computations where possible
-- **Background cleanup**: Object database optimization happens asynchronously
+| Situation | Next command |
+|---|---|
+| A merge is stopped | `takewhale merge --continue` or `--abort` |
+| A rebase is stopped | `takewhale rebase --continue` or `--abort` |
+| A cherry-pick is stopped | `takewhale cherry-pick --continue` or `--abort` |
+| A revert is stopped | `takewhale revert --continue` or `--abort` |
+| A bisect is running | `takewhale bisect reset` |
 
-## See Also
+## Common errors
 
-- [mediagit add](./add.md) - Add files to the staging area
-- [mediagit status](./status.md) - Show the working tree status
-- [mediagit log](./log.md) - Show commit history
-- [mediagit diff](./diff.md) - Show changes between commits
-- [mediagit show](./show.md) - Show commit details
+| Message | What to do |
+|---|---|
+| `nothing to commit` | Stage files with `add` first, or use `--allow-empty`. |
+| `cannot commit: author identity is not configured.` | Set your name and email (see above), set `TAKEWHALE_AUTHOR_NAME` and `TAKEWHALE_AUTHOR_EMAIL`, or pass `--author`. With `--machine` the error code is `author_missing`. |
+| `--author must be "Name <email>"` | Write the author as `"Your Name <you@example.com>"`. |
+| `A <operation> is in progress. Finish it first: …` | Run one of the two commands it names. |
+| `Editor exited with an error, aborting commit` | Fix or change your editor, or use `-m`. |
+
+## See also
+
+- [add](./add.md): stage files.
+- [status](./status.md): see what is staged.
+- [log](./log.md): see saved versions.
+- [config](./config.md): set your name and email.

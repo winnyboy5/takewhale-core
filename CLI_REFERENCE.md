@@ -1,83 +1,143 @@
-# MediaGit CLI Reference
+# Takewhale CLI Reference
 
-Object IDs (OIDs) throughout MediaGit — commits, blobs, chunks — are **BLAKE3** hashes displayed as 64 lowercase hex characters.
+This page lists every `takewhale` command and what it is for. Use it to find
+the right command fast. Each command links to its full page in the book, with
+every flag and example.
 
-This is an index. **[book/src/cli/](book/src/cli/README.md) is the canonical source** for
-per-command flags, examples, exit codes, and environment variables — see the linked page for
-each command's full detail. For architecture (transfer protocol, cloud packs, storage backends),
-see [book/src/architecture/](book/src/architecture/README.md).
+Run `takewhale <command> --help` to see the same help on your computer.
 
-## Core Commands
+## Words used on this page
 
-| Command | Description | Reference |
-|---------|-------------|-----------|
-| `init` | Initialize a new repository | [book/src/cli/init.md](book/src/cli/init.md) |
-| `add` | Stage file contents for commit with smart compression, chunking, and delta encoding | [book/src/cli/add.md](book/src/cli/add.md) |
-| `commit` | Record staged changes as a commit | [book/src/cli/commit.md](book/src/cli/commit.md) |
-| `status` | Show working tree status | [book/src/cli/status.md](book/src/cli/status.md) |
-| `ls-files` | List every working-folder file with its status | [book/src/cli/ls-files.md](book/src/cli/ls-files.md) |
-| `log` | Show commit history | [book/src/cli/log.md](book/src/cli/log.md) |
-| `diff` | Show changes between commits, the index, and the working tree | [book/src/cli/diff.md](book/src/cli/diff.md) |
-| `show` | Show object details | [book/src/cli/show.md](book/src/cli/show.md) |
-| `restore` | Put chosen files back to a saved version, after confirmation (`--yes` in scripts) | [book/src/cli/restore.md](book/src/cli/restore.md) |
+- **Repository:** a folder that Takewhale tracks. Its data lives in `.takewhale/`.
+- **Version (commit):** a saved snapshot of your files.
+- **Stage (add):** pick the changes that go into the next version.
+- **Remote:** a copy of the repository on a `takewhale-server`.
+- **OID:** the id of a stored object. It is a BLAKE3 hash, shown as 64 hex
+  characters.
 
-## Branch Management
+## How a change travels
 
-| Command | Description | Reference |
-|---------|-------------|-----------|
-| `branch` | Create, list, switch, protect, and delete branches. `switch` downloads a branch that is only on the server (with progress); `branch_not_found` if neither side has it | [book/src/cli/branch.md](book/src/cli/branch.md) |
-| `merge` | Join development histories | [book/src/cli/merge.md](book/src/cli/merge.md) |
-| `rebase` | Rebase commits onto another branch | [book/src/cli/rebase.md](book/src/cli/rebase.md) |
-| `cherry-pick` | Apply changes from specific commits | [book/src/cli/cherry-pick.md](book/src/cli/cherry-pick.md) |
-| `bisect` | Find a bug-introducing commit by binary search | [book/src/cli/bisect.md](book/src/cli/bisect.md) |
-| `stash` | Temporarily save uncommitted changes | [book/src/cli/stash.md](book/src/cli/stash.md) |
-| `reset` | Reset current HEAD to a specified state | [book/src/cli/reset.md](book/src/cli/reset.md) |
-| `revert` | Create new commits that undo changes from existing commits | [book/src/cli/revert.md](book/src/cli/revert.md) |
-| `reflog` | Show reference logs — when branch tips and other refs were updated | [book/src/cli/reflog.md](book/src/cli/reflog.md) |
-| `tag` | Create and manage tags, including signed annotated tags | [book/src/cli/tag.md](book/src/cli/tag.md) |
-| `lock` | Manage server-enforced file locks | [book/src/cli/lock.md](book/src/cli/lock.md) |
+This shows the usual path of a change, from your folder to the server and back.
 
-## Remote Operations
-
-| Command | Description | Reference |
-|---------|-------------|-----------|
-| `clone` | Clone a remote repository | [book/src/cli/clone.md](book/src/cli/clone.md) |
-| `remote` | Manage remote repositories | [book/src/cli/remote.md](book/src/cli/remote.md) |
-| `fetch` | Fetch remote changes without merging. A plain `fetch` also lists branches made on the server since the last fetch (`+ New branch on server: <name>`) as tracking refs; they are not downloaded until used | [book/src/cli/fetch.md](book/src/cli/fetch.md) |
-| `push` | Push local commits to a remote. A new branch without an upstream fails with `no_upstream`; use `mediagit push -u <remote> <branch>` | [book/src/cli/push.md](book/src/cli/push.md) |
-| `pull` | Fetch and integrate remote changes | [book/src/cli/pull.md](book/src/cli/pull.md) |
-| `download` | Download a single file from a remote repository by path | [book/src/cli/download.md](book/src/cli/download.md) |
-| `auth` | Manage authentication with a MediaGit server | [book/src/cli/auth.md](book/src/cli/auth.md) |
-
-## Media & Sparse Checkout
-
-| Command | Description | Reference |
-|---------|-------------|-----------|
-| `media` | Inspect media file metadata (image/video/audio/PSD/3D) | [book/src/cli/media.md](book/src/cli/media.md) |
-| `sparse-checkout` | Materialize only part of the working tree | [book/src/cli/sparse-checkout.md](book/src/cli/sparse-checkout.md) |
-
-## Maintenance
-
-| Command | Description | Reference |
-|---------|-------------|-----------|
-| `gc` | Garbage collection and optimization. `--repack` also stores older versions as differences from the next newer one; `--machine` adds `packed_objects`, `stored_as_differences`, `pack_bytes`, `pack_bytes_saved`, `loose_objects_removed`, and for large files `large_stored_as_differences`, `large_bytes_freed`, `large_kept_remote`, `large_kept_depth`, `large_kept_gain`, `chunk_sweep_skipped` | [book/src/cli/gc.md](book/src/cli/gc.md) |
-| `fsck` | Check repository integrity | [book/src/cli/fsck.md](book/src/cli/fsck.md) |
-| `verify` | Quick integrity verification (BLAKE3 checksums, ref validity) | [book/src/cli/verify.md](book/src/cli/verify.md) |
-| `stats` | Show repository statistics | [book/src/cli/stats.md](book/src/cli/stats.md) |
-| `config` | Get and set repository configuration | [book/src/cli/config.md](book/src/cli/config.md) |
-| `key` | Manage this repository's at-rest encryption key | [book/src/cli/key.md](book/src/cli/key.md) |
-
-## Machine-readable output (`--machine`)
-
-The global `--machine` flag is for programs (the desktop app, scripts): it turns
-off colour and human output and replaces them with one JSON envelope on stdout
-and NDJSON progress on stderr.
-
-```
-mediagit -C <repo> --machine status
+```mermaid
+flowchart LR
+    A["Edit files"] --> B["takewhale add"]
+    B --> C["takewhale commit"]
+    C --> D["takewhale push"]
+    D --> E["Server"]
+    E --> F["takewhale pull"]
+    F --> G["Teammate's folder"]
 ```
 
-**Envelope** (one line, contract version `v` = 1; bumped only on incompatible change):
+## Options for every command
+
+| Option | What it does | Default |
+|--------|--------------|---------|
+| `-C, --repository <PATH>` | Run in this repository instead of the current folder | current folder |
+| `-v, --verbose` | Show more output | off |
+| `-q, --quiet` | Show less output | off |
+| `--color <WHEN>` | Colour: `always`, `auto` or `never` | `auto` |
+| `--log-format <FORMAT>` | Log style: `pretty`, `full`, `compact` or `json`. Env: `TAKEWHALE_LOG_FORMAT` | `pretty` |
+| `--machine` | JSON output for programs. See [Output for programs](#output-for-programs---machine) | off |
+| `--secret-stdin` | With `--machine`: read passwords and passphrases from standard input | off |
+| `-h, --help` | Show help | |
+| `-V, --version` | Show the version | |
+
+## Start and save
+
+| Command | What it does | Book page |
+|---------|--------------|-----------|
+| `init` | Make a new repository. `--bare` is accepted and makes the same layout | [init](book/src/cli/init.md) |
+| `clone` | Copy a repository from a server. `--partial` leaves large files on the server until needed. `--sparse` checks out only some folders | [clone](book/src/cli/clone.md) |
+| `add` | Stage files for the next version. Chunking and delta are on by default | [add](book/src/cli/add.md) |
+| `commit` | Save the staged changes as a new version | [commit](book/src/cli/commit.md) |
+| `status` | Show what changed. `--json` prints one JSON document | [status](book/src/cli/status.md) |
+| `ls-files` | List every file in the folder with its status | [ls-files](book/src/cli/ls-files.md) |
+| `restore` | Put files back to a saved version. It asks first; use `--yes` in scripts | [restore](book/src/cli/restore.md) |
+| `config` | Read and change settings: `get`, `set`, `unset`, `list`, `schema`. `--global` saves your name and email for all repositories | [config](book/src/cli/config.md) |
+
+## Look at history
+
+| Command | What it does | Book page |
+|---------|--------------|-----------|
+| `log` | Show versions. Takes ranges like `A..B` and paths | [log](book/src/cli/log.md) |
+| `diff` | Show changes between versions, the stage and your files | [diff](book/src/cli/diff.md) |
+| `show` | Show one object. `--tree` lists a version's files. `<rev>:<path> --output FILE` saves a file | [show](book/src/cli/show.md) |
+| `reflog` | Show where branch tips have been: `show`, `delete`, `expire` | [reflog](book/src/cli/reflog.md) |
+| `bisect` | Find the version that broke something: `start`, `good`, `bad`, `skip`, `reset`, `log`, `replay` | [bisect](book/src/cli/bisect.md) |
+
+## Branches and undo
+
+| Command | What it does | Book page |
+|---------|--------------|-----------|
+| `branch` | `list`, `create`, `switch`, `delete`, `protect`, `rename`, `show`. `switch` downloads a branch that is only on the server. `takewhale checkout`, `switch` and `co` are short for `branch switch` | [branch](book/src/cli/branch.md) |
+| `merge` | Join a branch into this one. `--continue` and `--abort` finish or stop a merge | [merge](book/src/cli/merge.md) |
+| `rebase` | Replay versions on top of another branch | [rebase](book/src/cli/rebase.md) |
+| `cherry-pick` | Copy versions onto this branch, or onto another with `--onto` | [cherry-pick](book/src/cli/cherry-pick.md) |
+| `revert` | Make a new version that undoes an old one | [revert](book/src/cli/revert.md) |
+| `reset` | Move the branch tip. `--soft` keeps your files. `--hard` throws changes away, after asking (or with `--yes`) | [reset](book/src/cli/reset.md) |
+| `stash` | Put changes aside: `push`, `save`, `apply`, `list`, `show`, `drop`, `pop`, `clear` | [stash](book/src/cli/stash.md) |
+| `tag` | Name a version: `create`, `list`, `delete`, `show`, `verify` | [tag](book/src/cli/tag.md) |
+
+`merge`, `rebase`, `cherry-pick` and `revert` also take `--continue` after
+you fix a conflict. `pull --continue` only tells you to run `merge --continue`.
+
+## Work with a server
+
+| Command | What it does | Book page |
+|---------|--------------|-----------|
+| `remote` | `add`, `remove`, `list`, `rename`, `show`, `set-url`, `ls-tree`, `ping`, and `repos` for admins | [remote](book/src/cli/remote.md) |
+| `push` | Send your versions to the server. On a new branch other than `main` or `master`, plain `push` needs `-u <remote> <branch>` the first time | [push](book/src/cli/push.md) |
+| `fetch` | Get new versions without changing your files. Lists new server branches | [fetch](book/src/cli/fetch.md) |
+| `pull` | Fetch and merge (or `--rebase`) in one step | [pull](book/src/cli/pull.md) |
+| `download` | Download one file by path, with no clone needed | [download](book/src/cli/download.md) |
+| `lock` | File locks on the server: `create`, `unlock`, `list` | [lock](book/src/cli/lock.md) |
+| `auth` | Sign in: `login`, `register`, `status`, `logout`, `passwd`, `whoami`, `key`, `admin` | [auth](book/src/cli/auth.md) |
+
+`remote ping <url>` checks a server with `GET /healthz` and a 3-second limit.
+Any HTTP answer counts as reachable, 401 and 403 too.
+
+## Media and partial folders
+
+| Command | What it does | Book page |
+|---------|--------------|-----------|
+| `media` | `info` shows metadata of an image, video, audio, PSD or 3D file | [media](book/src/cli/media.md) |
+| `sparse-checkout` | Check out only some folders: `set`, `list`, `disable` | [sparse-checkout](book/src/cli/sparse-checkout.md) |
+
+## Care and safety
+
+| Command | What it does | Book page |
+|---------|--------------|-----------|
+| `gc` | Clean up and save space. `--repack` stores older versions as differences | [gc](book/src/cli/gc.md) |
+| `fsck` | Full integrity check. `--repair` fixes what it can | [fsck](book/src/cli/fsck.md) |
+| `verify` | Fast integrity check of hashes and refs | [verify](book/src/cli/verify.md) |
+| `stats` | Repository numbers. `--json` and `--prometheus` too | [stats](book/src/cli/stats.md) |
+| `key` | At-rest encryption: `init`, `status`, `recover`, `rotate-master` | [key](book/src/cli/key.md) |
+
+## Other
+
+| Command | What it does |
+|---------|--------------|
+| `version` | Show version details |
+| `completions <SHELL>` | Print shell completions for `bash`, `elvish`, `fish`, `powershell` or `zsh` |
+| `help` | Show help for a command |
+
+## Output for programs (`--machine`)
+
+`--machine` is for programs, like the desktop app and scripts. Every command
+supports it except `completions`.
+
+- **Standard output** gets exactly one line: a JSON envelope.
+- **Standard error** gets progress lines in NDJSON (one JSON object per line).
+- A prompt never waits. It fails with the code `needs_input` instead.
+
+```bash
+takewhale -C my-project --machine status
+```
+
+### The envelope
+
+The contract version `v` is 1. It goes up only on a change that breaks callers.
 
 ```json
 {"v":1,"ok":true,"data":{ }}
@@ -85,134 +145,87 @@ mediagit -C <repo> --machine status
 {"v":1,"ok":false,"error":{"code":"not_signed_in","message":"...","details":"..."}}
 ```
 
-`details` appears only when `message` is a rewritten plain sentence; it holds the raw
-error chain with URL credentials and query strings removed.
+- `details` appears when `message` is a plain sentence. It holds the raw error
+  with URL passwords and query strings removed.
+- `"gc_due":true` appears when an automatic clean-up came due. The command does
+  not run it. The caller runs `takewhale gc --auto` afterwards.
+- A merge, rebase, cherry-pick or revert that stops on conflicts prints
+  `ok:true` with `status:"conflict"` and a `conflicts` list. It exits with 1.
 
-A success envelope has `"gc_due":true` when an auto-gc scan came due during the
-command. The scan is not run; the caller runs `mediagit gc --auto` afterwards (the
-desktop app does this in the background). The field is absent otherwise. Without
-`--machine`, the scan runs inside the command as before.
+### Error codes
 
-**Error codes and exit codes**
+Success exits with 0. A crash (panic) exits with 2.
 
-| `error.code` | Meaning | Exit |
-|--------------|---------|------|
-| `json_unsupported` | Only `completions`, which prints shell code and has no machine output | 2 |
-| `keychain_unavailable` | `remote add --token` or `--token-stdin` was refused because no OS keychain can be used (none present, or `MEDIAGIT_NO_KEYRING` is set) | 1 |
-| `needs_input` | A prompt (passphrase, confirmation) was reached; collect the input and re-run with it supplied | 1 |
-| `invalid_args` | Flags combined wrongly, or a secret passed in argv under `--machine` (for example `show --output` without `<rev>:<path>`, `show --tree` with `<rev>:<path>`, `remote add --token`, `config set` of a secret with a value) | 1 |
-| `author_missing` | `commit`, `merge`, annotated `tag`, `revert` or `pull`'s merge commit has no author name and email (flag, `MEDIAGIT_AUTHOR_*` env vars, repository config and user config `~/.mediagitconfig` are all unset); also `lock create` and `unlock` (not `unlock --force`). Fix: `mediagit config set --global author.name ...` and `author.email ...` | 1 |
-| `would_overwrite` | A checkout, merge, pull, rebase, cherry-pick, revert or bisect step would overwrite or delete uncommitted work (a different file at the same path as one you added); nothing is written; `message` lists the paths. `reset --hard` discards instead | 1 |
-| `staged_changes` | A non-fast-forward merge, pull merge, rebase, cherry-pick or revert was asked to start while the index differs from HEAD; nothing is written; `message` lists the staged paths; commit them or run `mediagit reset <path>` | 1 |
-| `would_conflict` | `cherry-pick --onto <branch>` would conflict on that branch; nothing is written; `message` lists the paths. Switch to the branch and cherry-pick there to resolve | 1 |
-| `would_delete` | `restore` named files that are not in the source version, without `--delete-new`; nothing is changed; `message` lists them | 1 |
-| `empty_commit` | `cherry-pick` (including `--continue`) or `revert` would create a commit whose tree equals HEAD's; nothing is committed (`revert --no-commit` skips the check) | 1 |
-| `server_unreachable` | Nothing answered at the server address (refused, unknown host, no route) | 1 |
+| `error.code` | What it means | Exit |
+|--------------|---------------|------|
+| `json_unsupported` | `completions` has no machine output | 2 |
+| `internal` | The program crashed. This is a bug | 2 |
+| `needs_input` | A prompt was reached. Collect the input and run again | 1 |
+| `invalid_args` | Flags combined wrongly, or a secret was passed on the command line | 1 |
+| `author_missing` | No author name and email are set. Fix: `takewhale config set --global author.name ...` and `author.email ...` | 1 |
+| `keychain_unavailable` | `remote add --token` needs an OS keychain, and none can be used | 1 |
+| `would_overwrite` | The step would overwrite unsaved work. Nothing was written. `message` lists the paths | 1 |
+| `staged_changes` | Staged changes block a merge, rebase, cherry-pick or revert. Commit them or unstage them | 1 |
+| `would_conflict` | `cherry-pick --onto` would conflict on that branch. Nothing was written | 1 |
+| `would_delete` | `restore` named files not in that version. Add `--delete-new` to delete them | 1 |
+| `empty_commit` | `cherry-pick` or `revert` would make a version with no change | 1 |
+| `no_upstream` | A new branch has no upstream. Use `takewhale push -u <remote> <branch>` | 1 |
+| `remote_missing` | That remote is not in the settings | 1 |
+| `branch_not_found` | `branch switch` found the branch neither here nor on the server | 1 |
+| `gc_running` | Another `gc` holds `.takewhale/gc.lock` for more than 10 seconds | 1 |
+| `server_unreachable` | Nothing answered at the server address | 1 |
 | `server_timeout` | The server did not answer in time | 1 |
-| `not_signed_in` | The server answered 401: no sign-in, or it expired | 1 |
-| `no_access` | The server answered 403: this account may not do that | 1 |
-| `remote_not_found` | The server answered 404 for the repository or path | 1 |
-| `conflict` | The server answered 409; `message` is the server's reason when it gave one | 1 |
-| `request_rejected` | The server answered 400 or 422; `message` is the server's reason when it gave one | 1 |
-| `server_error` | The server answered 5xx | 1 |
+| `not_signed_in` | The server said 401: no sign-in, or it expired | 1 |
+| `no_access` | The server said 403: this account may not do that | 1 |
+| `remote_not_found` | The server said 404 for the repository or path | 1 |
+| `conflict` | The server said 409 | 1 |
+| `request_rejected` | The server said 400 or 422 | 1 |
+| `server_error` | The server said 5xx | 1 |
 | `request_failed` | Any other HTTP status | 1 |
-| `permission_denied` | The operating system refused access to a file or folder | 1 |
-| `file_in_use` | Another program holds the file (Windows sharing or lock violation, Unix busy) | 1 |
+| `permission_denied` | The operating system refused access to a file | 1 |
+| `file_in_use` | Another program holds the file | 1 |
 | `already_exists` | A file or folder with that name exists | 1 |
 | `disk_full` | No space left on the disk | 1 |
-| `no_upstream` | `push` of a new branch (not `main` or `master`) that has no upstream; `message` ends with `mediagit push -u <remote> <branch>` | 1 |
-| `remote_missing` | `push`, `pull` or `fetch` named a remote that is not in the configuration | 1 |
-| `gc_running` | another `gc` holds `.mediagit/gc.lock` for more than 10 s (`gc --auto` skips instead) | 1 |
-| `branch_not_found` | `branch switch` found the branch neither in the repository nor on the server | 1 |
-| `internal` | The program panicked (a bug); always exit 2 | 2 |
-| `error` | Any other failure; `message` is the full error chain | 1 |
+| `error` | Any other failure. `message` has the full error | 1 |
 
-Success exits 0. A panic exits 2; under `--machine` it prints an `internal` error envelope first.
+### Progress lines
 
-**Progress** (stderr, one line per bar roughly every 200 ms, final line has `done:true`):
+One line per progress bar, about every 200 ms. The last line has `done:true`.
 
 ```json
 {"type":"progress","id":3,"msg":"Pushing","pos":10,"len":100,"unit":"bytes","done":false}
 ```
 
-`id` is stable for one run, `len` is `null` while the total is unknown, and
-`unit` is `bytes` or `items`. Other stderr text is ordinary log output; ignore
-lines that are not `type:"progress"`.
+- `id` stays the same for one bar during a run.
+- `len` is `null` while the total is unknown.
+- `unit` is `bytes` or `items`.
+- Ignore any standard-error line that is not `type:"progress"`.
 
-**Supported commands:** every subcommand except `completions` (the history of how this list grew follows; `ls-files` is the newest addition). Originally `status`, `version`, `log`, `show`, `branch`, `tag`,
-`add`, `commit`, `init`, `media`, `remote`, `lock`, `fetch`, `pull`, `push`,
-`clone`, `merge`, `diff`, `stash`, `reset`, `revert`, `download`. A `merge` or
-`revert` that stops on conflicts prints an `ok:true` envelope with
-`status:"conflict"` and a `conflicts` list, and exits 1. `show <rev> --tree` lists a commit's files; `show <rev>:<path> --output <file>`
-writes a blob to a file. `completions` prints a `json_unsupported`
-envelope and exits 2 without running.
+### Secrets
 
-W4 completes the set: every subcommand now has machine output (`auth register|passwd|key|admin`,
-`branch protect|show`, `commit --dry-run`, `reflog show --all|delete|expire`, `remote rename|show|set-url`,
-`tag show|verify`, `verify <commit>|--start|--end`, `bisect replay`). Destructive ones (`reflog delete|expire`,
-`auth key revoke`, `auth admin disable-user|revoke-grant`, `remote repos delete`, `fsck --purge-quarantine`) need `--yes` in machine mode, else `needs_input`.
+Under `--machine`, passwords, passphrases and recovery codes are never taken
+from the command line or the environment.
 
-W3 adds `auth` (`login|status|whoami|logout`; `whoami`/`status` carry the
-account `identity` to compare with lock owners), `key`, `stats`, `gc`, `fsck`,
-`verify` (whole repository only), `config`, `sparse-checkout`, `rebase`,
-`cherry-pick`, `bisect` (not `replay`) and `reflog` (one ref's entries). `rebase`,
-`cherry-pick` and `revert` conflicts use the same `status:"conflict"` shape as
-`merge`; `fsck --repair` adds `restored`, `quarantined`, `refs_removed`,
-`unrestorable_files` and `repair_errors`, and every `fsck` adds `quarantine_count` and
-`quarantine_bytes`; `fsck --purge-quarantine` needs `--yes` and returns
-`deleted_count`, `deleted_bytes` and `unrestorable_files`;
-`fsck`/`verify`/`gc` that find errors print their report with
-`healthy:false` / non-empty `errors` and exit 1. `config get` of an unset key
-returns `value:null`. `commit` with no message after `merge --squash` uses `MERGE_MSG` (no editor unless `-e`), and `MERGE_MSG` is removed after any commit when no merge is in progress. `reset` refuses `HEAD^^`, `HEAD^2` and a bare `HEAD~`. `remote remove` keeps the shared sign-in; `auth logout` removes it. `rebase --continue` commits a resolution equal to the new base, unlike `cherry-pick`/`revert`. The app shows sizes in decimal units (GB, MB); the CLI shows GiB and MiB. `rebase` drops a replayed commit that adds nothing unless
-`--keep-empty` is given. `key init` returns the one-time `recovery_code` in its
-envelope: show it once, it is not stored.
+- With `--machine --secret-stdin`, each prompt reads one line from standard
+  input, in prompt order.
+- Without `--secret-stdin`, the prompt fails with `needs_input`.
+- `key recover <CODE>` and `auth login --token` or `--api-key` are
+  `invalid_args` under `--machine`, because they put a secret on the command
+  line.
+- Commands that delete things (`reflog delete`, `reflog expire`,
+  `auth key revoke`, `remote repos delete`, `fsck --purge-quarantine` and
+  others) need `--yes` under `--machine`.
 
-**Secrets (`--secret-stdin`).** Passphrases, passwords and recovery codes are
-never accepted in argv or the environment under `--machine`. With
-`--machine --secret-stdin` (the flag requires `--machine`) every secret prompt
-(`key init|recover`, the encryption passphrase any object-touching command asks
-for, `auth login` password) reads exactly one line from stdin, in the order the
-prompts occur, into a zeroizing buffer; no confirmation re-type is asked. Without
-the flag the prompt fails `needs_input` and stdin is left unread. Empty stdin is
-`invalid_args`. `--secret-stdin` on `key init`/`rotate-master`/`clone` selects a
-passphrase master even where an OS keychain exists (a key file named by
-`MEDIAGIT_ENCRYPTION_KEYFILE` still wins and leaves stdin unread); the envelope's
-`source` reports which master was used. A passphrase repository is unwrapped once
-per process, so `push`/`fetch`/`pull` read exactly one line. `key recover <CODE>` and `auth login --token/--api-key` are
-`invalid_args` in machine mode, because they put the secret in argv.
+### Types for TypeScript
 
-Later additions: `ls-files` returns `{files:[{path, status, staged, size}]}`;
-`config schema` describes every settable key (type, default, docs, secret flag,
-limits); `config set` of a secret key reads the value from stdin with
-`--secret-stdin` and never prints it back; `remote add --token-stdin` reads a
-bearer token from stdin (needs `--machine --secret-stdin`) and `--token` is
-`invalid_args` in machine mode; `remote repos list|create|delete` administer
-repositories hosted on a server; `add` streams a bytes bar and a files bar.
-`add` warns by name and exits 1 for a file it cannot store under a
-repo-relative path (a name ending in `.` or a space on Windows, a symlink that
-leaves the repository), after staging the rest; `add --all` also repairs an
-existing absolute or `..` entry, and `commit`, `merge`, `rebase`, `cherry-pick`,
-`revert` and `stash` refuse such a version up front and name the way out
-(`add` lists what it repaired in `--machine` data as `repaired_unsafe_paths`);
-`fsck` reports an absolute or `..` path inside a stored version as an error.
-The hidden `__cli-tree` command prints the clap command tree as JSON; the
-desktop test suite checks it against `ui/parity.toml`, so a new flag cannot
-miss the GUI silently.
+`cargo test -p takewhale-cli` writes TypeScript types for the reports into
+`ui/src/api/generated/`. A hidden `__cli-tree` command prints the command tree
+as JSON. The desktop tests compare it with `ui/parity.toml`, so a new flag
+cannot be missed in the app.
 
-`tag` supports `create`, `list`, `delete`, `show` and `verify`. `remote ls-tree <remote> [path] [--ref <ref>]` lists one remote directory
-(`{remote, ref, path, entries:[{name, path, kind: file|dir, size|null, oid}]}`);
-human output is `<type>\t<size>\t<path>` per entry. See `book/src/cli/remote.md`.
+## See also
 
-`remote ping <url>` checks one server (GET `<origin>/healthz`, 3 s, 4 KiB of body at most; http(s) only). Any HTTP answer, 401 and 403 included, is reachable.
-`--machine` data: `{reachable, status?, version?, reason?}` with `reason` one of `refused|timeout|dns|tls|other`. Exit 0 either way; a folder path or other scheme is `invalid_args`.
-
-Report types are generated for TypeScript into `ui/src/api/generated/` by
-`cargo test -p mediagit-cli`.
-
-## See Also
-
-- [Architecture](ARCHITECTURE.md)
-- [Supported Formats](SUPPORTED_FORMATS.md)
-- [Development Guide](DEVELOPMENT_GUIDE.md)
-- [Cloud Architecture](CLOUD_ARCHITECTURE.md)
-- [Future TODOs](FUTURE_TODOS.md)
+- [The book's CLI pages](book/src/cli/README.md)
+- [CONFIGURATION.md](CONFIGURATION.md)
+- [env-knobs.md](env-knobs.md)
+- [ARCHITECTURE.md](ARCHITECTURE.md)

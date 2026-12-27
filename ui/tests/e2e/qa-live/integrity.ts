@@ -18,7 +18,7 @@ export function sha256(file: string): Promise<string> {
   })
 }
 
-export function walk(dir: string, skip: (n: string) => boolean = (n) => n === '.mediagit'): string[] {
+export function walk(dir: string, skip: (n: string) => boolean = (n) => n === '.takewhale'): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     skip(e.name) ? [] : e.isDirectory() ? walk(join(dir, e.name), skip) : [join(dir, e.name)])
 }
@@ -90,7 +90,7 @@ export async function intCheck(rec: Recorder, repo: string, want?: Record<string
  */
 export async function restoreCheck(rec: Recorder, repo: string, want: Record<string, string>): Promise<boolean> {
   for (const rel of Object.keys(want)) rmSync(join(repo, rel), { force: true })
-  const r = await rec.cli(repo, ['reset', '--hard', 'HEAD'])
+  const r = await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'])
   rec.check(r.code === 0, `restore: reset --hard HEAD rewrote the deleted files (${r.ms} ms, peak ${r.peakMb.toFixed(0)} MB)`, r.code === 0 ? undefined : (r.stdout + r.stderr).slice(-400))
   return hashCompare(rec, repo, want, 'INT restored-from-store hash compare')
 }

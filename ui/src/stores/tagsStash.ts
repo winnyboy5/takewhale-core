@@ -11,6 +11,10 @@ import {
   type TagShowReport,
   type TagVerifyReport,
 } from '@/api'
+import { partly } from '@/lib/errorText'
+import { ProgressJoin } from '@/lib/staging'
+import { batchPaths } from './changes'
+import { stillOpen } from '@/lib/sameRepo'
 import { useAction } from './action'
 import { useHistoryStore } from './history'
 import { useRepoStore } from './repo'
@@ -75,22 +79,25 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
     if (mine === token) loading.value = false
   }
 
-  const { busy, error: actionError, running, run } = useAction(async () => {
+  const { busy, error: actionError, running, retry, run } = useAction(async () => {
     // The version pills come from the history refs, so a tag change must refresh them too.
     if (history.loaded) void history.refreshRefs()
     await refresh()
   })
 
-  /** Repeats the failed tag, for the button that fixes the error (such as the missing author). */
-  const retry = ref<(() => void) | undefined>()
-  const createTag = (name: string, options: TagOptions = {}) => {
-    retry.value = () => void createTag(name, options)
-    return run(
+  /** `done`: what the view does once the tag exists; here so that a Retry does it too. */
+  const createTag = (name: string, options: TagOptions = {}, done?: () => void) =>
+    run(
       `Create tag ${name}`,
-      (root) => api.tagCreate(root, name, { ...options, message: options.message?.trim() || null }),
+      (root) =>
+        api.tagCreate(root, name, { ...options, message: options.message?.trim() || null }).then((r) => {
+          done?.()
+          return r
+        }),
       () => (options.force ? `Replaced tag ${name}` : options.commit ? `Tagged ${name}` : `Tagged the latest version ${name}`),
+      undefined,
+      !options.force,
     )
-  }
   const deleteTag = (name: string) =>
     run(`Delete tag ${name}`, (root) => api.tagDelete(root, name), (r) => (r.missing.length ? 'Tag was already gone' : `Deleted tag ${name}`))
 
@@ -105,7 +112,7 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
       d.error = toApiError(e)
     }
     d.loading = false
-    if (detail.value?.name === name) detail.value = { ...d }
+    if (stillOpen(root) && detail.value?.name === name) detail.value = { ...d }
   }
   async function verifyTag() {
     const root = repo.path
@@ -118,7 +125,7 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
     } catch (e) {
       next = { ...d, verify: null, verifyError: toApiError(e), loading: false }
     }
-    if (detail.value?.name === d.name) detail.value = next
+    if (stillOpen(root) && detail.value?.name === d.name) detail.value = next
   }
   const closeTag = () => (detail.value = null)
 
@@ -126,8 +133,39 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
   const save = (message: string, includeUntracked: boolean, paths: string[] = []) =>
     run(
       paths.length ? 'Shelve selected files' : 'Stash changes',
-      (root, report) => api.stashSave(root, message.trim() || null, includeUntracked, paths, report),
-      (r) => (r.oid ? (paths.length ? `Set aside ${paths.length} file${paths.length === 1 ? '' : 's'}` : 'Changes set aside') : 'Nothing to stash'),
+      async (root, report) => {
+        const text = message.trim()
+        // Only paths too long for one command line go in several calls, and so become several stashes.
+        const batches = paths.length ? batchPaths(paths, Infinity) : [paths]
+        const join = new ProgressJoin()
+        let done = 0
+        // Files the reports name: a picked file that stayed behind is not among them.
+        let taken = 0
+        const made: string[] = []
+        let result!: Awaited<ReturnType<typeof api.stashSave>>
+        for (const [i, batch] of batches.entries()) {
+          const name = batches.length > 1 ? `${text || 'Selected files'} (${i + 1} of ${batches.length})` : text || null
+          try {
+            const r = await api.stashSave(root, name, includeUntracked, batch, (p) => report(join.map(p)))
+            if (r.oid) made.push(`"${text.slice(0, 40) || 'Selected files'} (${i + 1} of ${batches.length})"`)
+            if (!i || r.oid) result = r
+            taken += r.paths?.length ?? batch.length
+          } catch (e) {
+            if (!made.length) throw e
+            const names = made.length > 1 ? `${made[0]} to ${made.at(-1)}` : made[0]
+            throw partly(`Already set aside: ${names} (${done} of ${paths.length} files). The rest was not.`, toApiError(e))
+          }
+          join.next()
+          done += batch.length
+        }
+        return { ...result, made: made.length, taken, left: paths.length - taken }
+      },
+      (r) => {
+        const left = r.left > 0 ? `. ${r.left} ${r.left === 1 ? 'file was not set aside and stays where it is' : 'files were not set aside and stay where they are'}` : ''
+        if (!r.oid) return `Nothing to stash${left}`
+        if (r.made > 1) return `Set aside in ${r.made} parts; restore all ${r.made} to get everything back${left}`
+        return (paths.length ? `Set aside ${r.taken} file${r.taken === 1 ? '' : 's'}` : 'Changes set aside') + left
+      },
     )
   const apply = (i: number, opts: StashRestore = {}) =>
     run(`Apply stash ${i}`, (root, report) => api.stashApply(root, i, opts, report), (r) => `Applied to ${r.files_updated ?? 0} files`)
@@ -143,7 +181,7 @@ export const useTagsStashStore = defineStore('tagsStash', () => {
     try {
       return (await api.stashShow(root, i)).stashes[0] ?? null
     } catch (e) {
-      actionError.value = toApiError(e)
+      if (stillOpen(root)) actionError.value = toApiError(e)
       return null
     }
   }

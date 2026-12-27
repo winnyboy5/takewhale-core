@@ -1,98 +1,121 @@
-# mediagit clone
+# takewhale clone
 
-Clone a remote MediaGit repository.
+`clone` copies a repository from a server, or from a folder on your computer, into a new folder.
+It sets up a remote called `origin` that points back to the source.
 
-## Synopsis
+## When to use it
+
+- You join a project that is already on a server.
+- You want a second copy of a local repository.
+- You want only part of a big project: use `--partial` or `--sparse`.
+
+## Usage
 
 ```bash
-mediagit clone [OPTIONS] <URL> [DIRECTORY]
+takewhale clone [OPTIONS] <URL> [DIRECTORY]
 ```
 
-## Description
+- `URL` is an `http://` or `https://` server URL, or the path to a local Takewhale repository.
+- `DIRECTORY` is the new folder. It defaults to the repository name from the URL. It must not exist, or must be empty.
 
-Creates a local copy of a remote MediaGit repository, downloading all objects and
-setting up a remote named `origin` pointing to the source URL. Objects are fetched
-via presigned-URL direct-from-backend transfer (with server-proxy fallback); cloud
-packs bundle many chunks into a single download for fast clones of small-chunk
-repositories.
+## Flags
 
-## Arguments
+| Flag | What it does | Default |
+|---|---|---|
+| `-b`, `--branch <BRANCH>` | Check out this branch. | `main` |
+| `--partial` | Leave large files on the server. Each one downloads the first time a command needs it. Needs a server URL. | off |
+| `--sparse <DIR>` | Check out only these folders. Repeat the flag or separate with commas: `--sparse shots,props`. | whole project |
+| `-q`, `--quiet` | Print less. | off |
+| `-v`, `--verbose` | Print more. | off |
 
-#### `<URL>`
-Remote repository URL. Supports `http://`, `https://`, and `file://` schemes.
+The [global options](./README.md#options-every-command-takes) work too.
 
-#### `[DIRECTORY]`
-Local directory to clone into. Defaults to the repository name derived from the URL.
+## What clone does
 
-## Options
+This picture shows the steps of a clone from a server.
 
-#### `-b <BRANCH>`, `--branch <BRANCH>`
-Check out the specified branch after cloning instead of the default (`main`).
+```mermaid
+flowchart LR
+    C["clone URL"] --> S["Connect to server"]
+    S --> D["Download history<br/>of one branch"]
+    D --> L["List other branches,<br/>not downloaded"]
+    L --> W["Write files<br/>to your folder"]
+```
 
-#### `-q`, `--quiet`
-Suppress progress output.
-
-#### `-v`, `--verbose`
-Show detailed transfer information.
+- A clone downloads one branch: `main`, or the one you name with `-b`.
+- Other branches are listed but stay on the server. `takewhale branch switch <branch>` downloads one when you need it.
+- If the server holds an encryption key for the repository, the clone takes it first, so an encrypted repository just works.
 
 ## Examples
 
-### Basic clone
+Clone a project:
 
 ```bash
-$ mediagit clone http://media-server.example.com/my-project
-Cloning into 'my-project'...
-Receiving objects: 100% (1,234 objects, 2.4 GB)
-✓ Cloned 'my-project' in 12.3s
+takewhale clone http://server:3000/my-project
 ```
 
-### Clone into specific directory
+```text
+📦 Cloning into 'my-project'...
+ℹ 2 other branch(es) available: feature, look-dev
+  Use 'takewhale branch switch <branch>' to download and open one
+
+✅ Cloned into 'my-project'
+```
+
+Clone into a folder of your choice:
 
 ```bash
-$ mediagit clone http://media-server.example.com/vfx-shots game-assets
-Cloning into 'game-assets'...
+takewhale clone http://server:3000/my-project my-copy
 ```
 
-### Clone specific branch
+Clone a different branch:
 
 ```bash
-$ mediagit clone --branch production http://media-server.example.com/my-project
+takewhale clone -b production http://server:3000/my-project
 ```
 
-## Other branches
-
-A clone downloads the default branch only. The other branches are listed and
-stay on the server until you need them: `mediagit branch switch <branch>`
-downloads one on demand. `mediagit fsck` prints a "not downloaded yet" note for
-each and passes.
-
-## After Cloning
+Copy a local repository:
 
 ```bash
-cd my-project
-mediagit log --oneline    # view history
-mediagit status           # check working tree
+takewhale clone /work/my-project my-copy
 ```
 
-## Exit Status
+## Partial and sparse clones
 
-- **0**: Success
-- **1**: Network error, repository not found, or the destination folder exists and is not empty (an empty folder is fine)
-- **2**: Invalid options (usage error)
+A partial clone keeps one version of each large file on your disk, not all of them. A sparse clone writes only some folders. Use both for the smallest copy.
 
+```bash
+takewhale clone --partial http://server:3000/my-project
+takewhale clone --partial --sparse shots/seq010 http://server:3000/my-project
+```
 
-## Common options
+With `--partial`:
 
-Accepted by this command in addition to the options above.
+- Older versions of large files download from `origin` when a command reads them, so those commands need the server.
+- `fetch` and `pull` from `origin` leave new large files on the server too. Other remotes send everything.
+- `push` works only to `origin`. It never downloads old versions to push.
+- `fsck` and `verify` count large files not downloaded yet. These are not errors.
+- With `--sparse`, large files outside your folders never download.
 
-| Flag | Description |
+## Resume a stopped clone
+
+If a clone stops part way, run the same command again with the same URL and branch. Takewhale picks up where it stopped and skips data it already has.
+
+## Common errors
+
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `Destination path '<dir>' already exists and is not an empty folder` | Pick another folder, or empty it. |
+| `Destination path '<dir>' holds an interrupted clone of a DIFFERENT source` | Remove the folder, or rerun with the same URL and branch. |
+| `unsupported remote URL '<url>'` | Use an `http://` or `https://` URL, or a folder that holds `.takewhale`. |
+| `--partial needs a server URL: a clone from a local path copies every object` | Drop `--partial`, or clone from the server. |
+| `this server cannot leave large files out of a clone; clone again without --partial` | The server is too old for partial clones. Drop `--partial`. |
+| `'<dir>' is a partial clone, so it lacks large files; clone from its server instead` | Clone from the server URL. |
+| `--partial needs a URL without spaces; encode them as %20` | Write each space in the URL as `%20`. |
 
-- [mediagit remote](./remote.md) - Manage remote repositories
-- [mediagit fetch](./fetch.md) - Fetch from remote
-- [mediagit pull](./pull.md) - Fetch and merge from remote
+## See also
+
+- [remote](./remote.md): manage remotes.
+- [fetch](./fetch.md) and [pull](./pull.md): get new versions later.
+- [sparse-checkout](./sparse-checkout.md): change which folders you keep.
+- [auth](./auth.md): log in before cloning from a server that needs it.

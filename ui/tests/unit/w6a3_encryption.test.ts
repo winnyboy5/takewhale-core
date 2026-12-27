@@ -41,6 +41,6 @@ describe('BUG-037: encryption on a repository that already has versions', () => 
   it('hides the button when files are staged but no version exists (staging stores them)', async () => {
     const w = await view(false, ['a.psd'])
     expect(w.findAll('button').some((b) => b.text().includes('Turn on encryption'))).toBe(false)
-    expect(w.text()).toContain('Make a new project')
+    expect(w.text()).toContain('Make a new repository')
   })
 })

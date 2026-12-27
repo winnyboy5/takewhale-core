@@ -15,6 +15,7 @@ import ProgressBar from '@/components/ProgressBar.vue'
 import SkeletonRows from '@/components/SkeletonRows.vue'
 import TagPill from '@/components/TagPill.vue'
 import TextField from '@/components/TextField.vue'
+import { unreadableFiles } from '@/lib/staging'
 import { errorAction } from '@/lib/errorActions'
 import { refNameError } from '@/lib/inspect'
 import { shortOid } from '@/lib/history'
@@ -22,6 +23,7 @@ import { useFocusRefresh } from '@/lib/focusRefresh'
 import { timeAgo } from '@/lib/persist'
 import { primaryBar } from '@/stores/ops'
 import { useRepoStore } from '@/stores/repo'
+import { batchPaths } from '@/stores/changes'
 import { useTagsStashStore } from '@/stores/tagsStash'
 
 // Which half this page shows: Tags lives in History, Stash in Branches.
@@ -58,6 +60,11 @@ const pickedPaths = computed(() => changed.value.filter((p) => picked.value.has(
 const stashable = computed(() =>
   pickedPaths.value.length ? true : tracked.value > 0 || (s.value?.untracked ?? 0) > 0,
 )
+const stashNote = computed(() => {
+  const u = unreadableFiles(repo.status)
+  const nothing = stashable.value ? '' : 'You have no unsaved changes to set aside.'
+  return [nothing, u && `${u.said}. Changes in ${u.them} stay where they are and are not set aside.`].filter(Boolean).join(' ')
+})
 const saveLabel = computed(() =>
   pickedPaths.value.length ? `Set aside ${pickedPaths.value.length} selected file${pickedPaths.value.length === 1 ? '' : 's'}` : 'Stash my changes',
 )
@@ -70,7 +77,11 @@ function togglePath(p: string, on: boolean | 'indeterminate') {
 
 async function save() {
   if (!stashable.value || ts.busy) return
-  if (await ts.save(message.value, true, pickedPaths.value)) {
+  // Everything picked and too long for one command: no path list, so it is still one stash. Only then,
+  // as a file that changed after the list was read would be set aside too. Not with ignored files
+  // around: without paths the command sets those aside too.
+  const all = pickedPaths.value.length === changed.value.length && !repo.status?.ignored?.length && batchPaths(pickedPaths.value, Infinity).length > 1
+  if (await ts.save(message.value, true, all ? [] : pickedPaths.value)) {
     message.value = ''
     picked.value = new Set()
   }
@@ -93,18 +104,20 @@ const canTag = computed(() => !!tagName.value && !tagError.value && !commitError
 const hasNote = computed(() => !!tagNote.value.trim())
 async function doTag(confirmed: boolean) {
   const replacing = replace.value === true
-  const ok = await ts.createTag(tagName.value, {
+  const name = tagName.value
+  await ts.createTag(name, {
     commit: tagCommit.value.trim() || null,
     message: tagNote.value,
     tagger: hasNote.value ? tagger.value.trim() || null : null,
     email: hasNote.value ? taggerEmail.value.trim() || null : null,
     force: replacing,
     confirmed: replacing && confirmed,
-  })
-  if (ok) {
-    tagName.value = tagNote.value = tagCommit.value = tagger.value = taggerEmail.value = ''
-    replace.value = false
-  }
+  }, () => clearTag(name))
+}
+function clearTag(sent: string) {
+  if (tagName.value !== sent) return // a Retry: the form holds another draft by now
+  tagName.value = tagNote.value = tagCommit.value = tagger.value = taggerEmail.value = ''
+  replace.value = false
 }
 function createTag() {
   if (!canTag.value) return
@@ -231,7 +244,7 @@ const when = (iso: string) => (Number.isNaN(Date.parse(iso)) ? '' : timeAgo(Date
             <p v-if="changed.length > SHOWN" class="hint">Showing the first {{ SHOWN }} of {{ changed.length }} files.</p>
           </MoreOptions>
           <Button type="submit" variant="secondary" class="end" :disabled="!stashable || ts.busy" :loading="ts.busy && !ts.running">{{ saveLabel }}</Button>
-          <p v-if="!stashable" class="hint">You have no unsaved changes to set aside.</p>
+          <p v-if="stashNote" class="hint">{{ stashNote }}</p>
         </form>
 
         <div v-if="ts.running" class="busy" role="status" data-testid="stash-progress">
@@ -303,7 +316,7 @@ const when = (iso: string) => (Number.isNaN(Date.parse(iso)) ? '' : timeAgo(Date
         <dt>Set aside</dt><dd>{{ when(restoreInfo.timestamp) }}</dd>
       </dl>
       <div class="opts">
-        <OptionCheck v-model="restoreIndex" label="Also restore what was staged for saving" flag="--index" />
+        <OptionCheck v-model="restoreIndex" label="Also restore what was included for saving" flag="--index" />
         <OptionCheck v-model="restoreForce" label="Overwrite my current changes to these files" flag="--force" danger />
         <p v-if="restoreForce === true" class="warn" role="note">Files you changed since are replaced by the stashed version. Your newer edits to them are lost.</p>
       </div>

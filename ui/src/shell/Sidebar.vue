@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { ChevronsUpDown, GitBranch } from 'lucide-vue-next'
-import logo from '@/assets/logo-16.svg'
+import { Activity, ChevronsUpDown, GitBranch } from 'lucide-vue-next'
+import BrandMark from '@/components/BrandMark.vue'
 import DropdownMenu, { type MenuItem } from '@/components/DropdownMenu.vue'
 import { useToast } from '@/components/useToast'
 import { timeAgo } from '@/lib/persist'
@@ -17,7 +17,7 @@ import { useUnlockStore } from '@/stores/unlock'
 import CloneDialog from '@/views/welcome/CloneDialog.vue'
 import CreateDialog from '@/views/welcome/CreateDialog.vue'
 import { useOpenRepo } from './useOpenRepo'
-import { HUBS, WORK_HUBS, hubHome, inHub, type Hub } from './hubs'
+import { HUBS, WORK_HUBS, hubHome, hubShortcut, inHub, type Hub } from './hubs'
 
 const repo = useRepoStore()
 const recent = useRecentStore()
@@ -28,6 +28,7 @@ const sync = useSyncStore()
 const ops = useOpsStore()
 const shell = useShellStore()
 const failed = computed(() => ops.finished.filter((o) => o.status === 'failed').length)
+const runningCount = computed(() => ops.running.length)
 const isUnlocked = computed(() => !!repo.path && unlock.unlocked.has(repo.path))
 // A command found it locked and it has not been unlocked since.
 const isLocked = computed(() => !!repo.path && !isUnlocked.value && unlock.locked.has(repo.path))
@@ -74,7 +75,7 @@ const onHub = (h: Hub) => inHub(route.path, h)
 
 <template>
   <nav class="side" aria-label="Main">
-    <div class="brand"><img :src="logo" alt="" width="22" height="22" /><span>MediaGit</span></div>
+    <div class="brand"><BrandMark small :size="22" /><span>Takewhale</span></div>
 
     <DropdownMenu :items="menu" @select="onMenu">
       <button type="button" class="switch" data-testid="repo-switcher">
@@ -85,38 +86,44 @@ const onHub = (h: Hub) => inHub(route.path, h)
 
     <p v-if="isUnlocked" class="enc" data-testid="unlocked-chip">
       <span>Encrypted, unlocked</span>
-      <button type="button" class="link" aria-label="Lock this repository" @click="unlock.lock(repo.path!)">Lock</button>
+      <button type="button" class="link" aria-label="Lock this repository's encryption" @click="unlock.lock(repo.path!)">Lock encryption</button>
     </p>
     <p v-else-if="isLocked" class="enc" data-testid="locked-chip">
       <span>Encrypted, locked</span>
-      <button type="button" class="link" aria-label="Unlock this repository" @click="unlock.unlockRepo(repo.path!).catch(() => {})">Unlock…</button>
+      <button type="button" class="link" aria-label="Unlock this repository's encryption" @click="unlock.unlockRepo(repo.path!).catch(() => {})">Unlock with passphrase…</button>
     </p>
 
     <ul class="items">
       <li v-for="(h, i) in WORK_HUBS" :key="h.id">
-        <RouterLink :to="hubHome(h)" class="item" :class="{ on: onHub(h) }" :aria-current="onHub(h) ? 'page' : undefined" :aria-keyshortcuts="`Control+${i + 1}`">
+        <RouterLink :to="hubHome(h)" class="item" :class="{ on: onHub(h) }" :aria-current="onHub(h) ? 'page' : undefined" :aria-keyshortcuts="`Control+${i + 1}`" :title="`${h.label} (${hubShortcut(h)})`">
           <component :is="h.icon" :size="20" aria-hidden="true" />
           <span class="lbl">{{ h.label }}</span>
           <span v-if="h.id === 'files' && changes.counts.total" class="count" :aria-label="`${changes.counts.total} changed ${changes.counts.total === 1 ? 'file' : 'files'}`">{{ changes.counts.total }}</span>
           <span v-else-if="h.id === 'team' && locks.locks.length" class="count" >{{ locks.locks.length }} {{ locks.locks.length === 1 ? 'lock' : 'locks' }}</span>
+          <!-- #222: shown on hover and keyboard focus; aria-keyshortcuts gives it to screen readers. -->
+          <span class="key" aria-hidden="true">{{ hubShortcut(h) }}</span>
         </RouterLink>
       </li>
     </ul>
 
     <div class="foot">
-      <RouterLink :to="hubHome(settings)" class="item" :class="{ on: onHub(settings) }" :aria-current="onHub(settings) ? 'page' : undefined" aria-keyshortcuts="Control+,">
+      <RouterLink :to="hubHome(settings)" class="item" :class="{ on: onHub(settings) }" :aria-current="onHub(settings) ? 'page' : undefined" aria-keyshortcuts="Control+," :title="`${settings.label} (${hubShortcut(settings)})`">
         <component :is="settings.icon" :size="20" aria-hidden="true" />
         <span class="lbl">{{ settings.label }}</span>
+        <span class="key" aria-hidden="true">{{ hubShortcut(settings) }}</span>
       </RouterLink>
       <button
         type="button"
         class="act"
         aria-haspopup="dialog"
         :aria-expanded="shell.activityOpen"
-        :aria-label="`Activity${failed ? `, ${failed} failed` : ''}${sync.last ? `. Synced ${timeAgo(sync.last)}` : ''}`"
+        :aria-label="`Activity${runningCount ? `, ${runningCount} running` : ''}${failed ? `, ${failed} failed` : ''}${sync.last ? `. Synced ${timeAgo(sync.last)}` : ''}`"
         @click="shell.activityOpen = !shell.activityOpen"
       >
-        <template v-if="failed">{{ failed }} failed, </template>{{ sync.last ? `Synced ${timeAgo(sync.last)}` : 'Activity' }}
+        <!-- #229: an icon and a running count, so it reads as a button and shows work in progress. -->
+        <Activity :size="16" aria-hidden="true" />
+        <span class="actl"><template v-if="failed">{{ failed }} failed, </template>{{ sync.last ? `Synced ${timeAgo(sync.last)}` : 'Activity' }}</span>
+        <span v-if="runningCount" class="badge" aria-hidden="true">{{ runningCount }}</span>
       </button>
     </div>
     <CloneDialog v-model:open="cloneOpen" />
@@ -261,6 +268,9 @@ const onHub = (h: Hub) => inHub(route.path, h)
   margin-top: auto;
 }
 .act {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   height: var(--control-h);
   padding: 0 var(--space-3);
   border: 0;
@@ -281,5 +291,33 @@ const onHub = (h: Hub) => inHub(route.path, h)
   padding: 0 var(--space-3);
   color: var(--text-muted);
   font-size: var(--fs-sm);
+}
+/* #222: the shortcut sits at the row's end, shown when the row is hovered or has keyboard focus. */
+.key {
+  display: none;
+  color: var(--text-muted);
+  font: 500 var(--fs-xs) / 1 var(--font-mono);
+}
+.item:hover .key,
+.item:focus-visible .key {
+  display: inline;
+}
+.actl {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badge {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
 }
 </style>

@@ -1,279 +1,142 @@
 # Delta Encoding
 
-Delta encoding stores only differences between file versions, dramatically reducing storage requirements for large binary files.
+Delta encoding means storing only the difference between a new piece of data and a similar piece already stored. Read this page to see when Takewhale does this, how it decides, and how it keeps reads fast and safe.
 
-## Concept
+A stored difference is called a **delta**. The piece it is made from is called its **base**.
 
-Instead of storing full copies:
-```
-Version 1: 100 MB (full)
-Version 2: 100 MB (full)
-Version 3: 100 MB (full)
-Total: 300 MB
-```
+## When deltas are made
 
-Store base + deltas:
-```
-Version 1: 100 MB (base)
-Version 2: 5 MB (delta from v1)
-Version 3: 3 MB (delta from v2)
-Total: 108 MB (64% reduction!)
-```
+| When | What gets a delta | Format |
+|------|-------------------|--------|
+| `takewhale add`, big files | A new chunk that looks like a stored chunk | ZD |
+| `takewhale add`, small files | A whole small file of a suitable type, against an earlier version | ZD |
+| `takewhale add`, `.safetensors` with `TAKEWHALE_TENSOR_DELTA=1` | A data chunk, against the same place in the previous version | XP |
+| `takewhale gc --repack` | An older version, against the next newer version | ZP |
 
-## Delta Algorithm
+`push` and `clone` always send whole pieces or chunk deltas. They never send the ZP differences made by `gc --repack`.
 
-MediaGit uses **zstd dictionary compression** for chunk-level delta encoding:
+## How a chunk delta is chosen
 
-### Zstd Dictionary Mode (Chunk-Level Delta)
-- **Crate**: `mediagit-versioning` — `DeltaEncoder` using zstd dictionary compression
-- **When**: Applied by the ODB at chunk level for similar chunks
-- **Algorithm**: Base chunk serves as a raw zstd dictionary (level 19) to compress target chunk
+This diagram shows the steps for one new chunk during `add`.
 
-### How It Works
-1. Compare new chunk with similar base chunk (via `SimilarityDetector`)
-2. Use base chunk as a zstd dictionary: `zstd::bulk::Compressor::with_dictionary(19, base)`
-3. Compress target chunk against the dictionary
-4. Store as `[0x5A, 0x44]` magic + varint(base_size) + varint(result_size) + zstd bytes
-
-The base chunk is hash-checked before a delta is encoded against it.
-
-### Tensor XOR-Planes Mode (experimental)
-
-With `MEDIAGIT_TENSOR_DELTA=1` (off by default, since v0.6.0-rc.1), `.safetensors` files are split into a header chunk plus fixed 1 MiB data chunks. Each data chunk is stored as the XOR of its float byte-planes against the previous version's chunk at the same offset (magic `[0x58, 0x50]`, "XP"). If XP does not win, the chunk falls back to the zstd-dictionary delta above, then to a full chunk.
-
-Measured: -12% to -49% stored, add 4-10x faster, add peak RSS about 35% lower. Checkout of the newest version can be up to about 1 s slower on deep chains. Binaries older than v0.6.0-rc.1 stop with an error on an XP delta; they never misread it.
-
-## Delta Chain Management
-
-### Chain Depth
-```
-Base → Delta 1 → Delta 2 → Delta 3 → ... → Delta N
+```mermaid
+flowchart TD
+    N["New chunk"] --> E{"Already stored?"}
+    E -->|"yes"| R["Reuse it"]
+    E -->|"no"| S{"Similar chunk found?"}
+    S -->|"no"| W["Store whole"]
+    S -->|"yes"| CH{"Chain short enough?"}
+    CH -->|"no"| W
+    CH -->|"yes"| ENC["Make the delta"]
+    ENC --> SM{"Small enough?"}
+    SM -->|"yes"| D["Store as delta"]
+    SM -->|"no"| W
 ```
 
-- **Default Max Depth**: 10 (`MAX_DELTA_DEPTH` in `crates/mediagit-versioning/src/odb/mod.rs`)
-- **Reason**: Deeper chains = slower reconstruction
-- **Solution**: After depth 10, the next version is stored as a new full base
+1. **Already stored?** If the chunk's hash is already known, it is reused. Nothing new is written.
+2. **Similar chunk found?** Takewhale samples the bytes to find a likely base. Each file type has its own bar for "similar".
+3. **Chain short enough?** A base may itself be a delta. The chain from the new chunk to a whole chunk may be at most 10 steps. Loops are refused.
+4. **Small enough?** The delta is kept only if it is clearly smaller than the chunk.
 
-### Optimal Chain Depth
-- **Depth 1-5**: Fast reconstruction, excellent savings
-- **Depth 6-10**: Good reconstruction speed, good savings
-- **Depth >10**: Automatically triggers new base creation
+## How similar is similar enough
 
-## When to Use Deltas
+The bar is a score from 0 to 1. A lower bar means more files try a delta.
 
-### Good Candidates
-- Large files (>10 MB)
-- Small changes between versions
-- Frequently updated files
+| File types | Bar |
+|------------|-----|
+| PSD, PSB, AI, EPS, PDF, InDesign | 0.15 |
+| `.safetensors`, GGUF, GGML | 0.15 |
+| Word, Excel, PowerPoint, OpenDocument | 0.20 |
+| Resolve, Final Cut, Avid projects | 0.25 |
+| Revit | 0.30 |
+| Houdini, Unreal assets | 0.35 |
+| Blender, Cinema 4D, Unity | 0.40 |
+| AutoCAD (DWG, DXF) | 0.45 |
+| MP4, MOV, AVI, MKV, Maya | 0.50 |
+| Pro Tools, Ableton, FL Studio, Logic | 0.55 |
+| WAV, AIFF, MP3, FLAC | 0.65 |
+| JPEG, PNG, OBJ, FBX, glTF, GLB | 0.70 |
+| Source code and plain text | 0.85 |
+| JSON, YAML, TOML, XML | 0.95 |
+| Anything else | 0.30 |
 
-### Poor Candidates
-- Already compressed media (MP4, JPG, PNG)
-- Small files (<1 MB)
-- Completely rewritten files
+These values are built into the program. You cannot change them in `config.toml`.
 
-### Automatic Detection
-```rust
-// Simplified from add.rs — type-based eligibility
-fn should_use_delta(filename: &str, data: &[u8]) -> bool {
-    match ext.to_lowercase().as_str() {
-        // Text-based: Always eligible
-        "txt" | "md" | "json" | "xml" | "rs" | "py" | "js" => true,
-        // Uncompressed media: Always eligible
-        "psd" | "tiff" | "bmp" | "wav" | "aiff" => true,
-        // Uncompressed video: Always eligible
-        "avi" | "mov" => true,
-        // Compressed video: Only for very large files
-        "mp4" | "mkv" | "flv" => data.len() > 100_MB,
-        // PDF/Creative: Only for large files
-        "ai" | "indd" | "pdf" => data.len() > 50_MB,
-        // 3D text formats: Always eligible
-        "obj" | "gltf" | "ply" | "stl" => true,
-        // 3D binary: Only for files >1MB
-        "glb" | "fbx" | "blend" | "usd" => data.len() > 1_MB,
-        // Compressed images/archives: Never
-        "jpg" | "png" | "webp" | "zip" | "gz" => false,
-        // Unknown: Only for large files
-        _ => data.len() > 50_MB,
-    }
-}
-```
+## How small a delta must be
 
-## Similarity Detection
+The delta must be smaller than a share of the whole chunk. The share depends on what the chunk holds.
 
-MediaGit automatically determines whether to apply delta compression based on file similarity:
+| Chunk holds | Delta must be under |
+|-------------|---------------------|
+| Intra-only video: ProRes, DNxHR, JPEG 2000, raw video | 60% of the chunk |
+| Subtitles and container metadata | 90% of the chunk |
+| Anything else | 80% of the chunk |
 
-### How It Works
+## The three delta formats
 
-```rust
-// Pseudo-code for similarity decision
-if file_size > minimum_threshold {
-    similarity = calculate_content_similarity(previous_version, new_version);
-    if similarity > type_specific_threshold {
-        delta_size = encode_delta(previous_version, new_version);
-        if delta_size < full_size * 0.9 {  // At least 10% savings
-            use_delta_compression();
-        } else {
-            store_full_copy();  // Not worth it
-        }
-    }
-}
-```
+Each delta starts with two bytes that name its format.
 
-### Configuration by File Type
+| Format | First bytes | How it works | Used by |
+|--------|-------------|--------------|---------|
+| ZD | `5A 44` | zstd with the base as a dictionary, level 19 | Chunk and small-file deltas at `add` |
+| XP | `58 50` | XOR of the float bytes against the base, then zstd level 3 | `.safetensors` with `TAKEWHALE_TENSOR_DELTA=1` |
+| ZP | `5A 50` | zstd with the base as a prefix, level 3, long-distance matching | `gc --repack` |
 
-MediaGit uses intelligent thresholds based on file characteristics:
+A ZP delta is always checked against the BLAKE3 hash of the result. zstd cannot tell a wrong base from the right one, so this check matters.
 
-| File Type | Example | Threshold | Rationale |
-|-----------|---------|-----------|-----------|
-| **Creative/PDF** | AI, InDesign, PDF, **PSD/PSB** | 0.15 | Compressed streams shift bytes; structural similarity remains (PSD's embedded compressed image/mask streams put it in this bucket, not Images) |
-| **Office** | DOCX, XLSX, PPTX | 0.20 | ZIP containers with shared structure |
-| **Blender** | BLEND, BLEND1 | 0.40 | Binary scene files, heavy per-edit diffs |
-| **Video** | MP4, MOV, AVI, MKV | 0.50 | Metadata/timeline changes significant |
-| **Audio** | WAV, AIFF, MP3, FLAC | 0.65 | Medium threshold |
-| **Images** | JPG, PNG | 0.70 | Perceptual similarity |
-| **3D Models (interchange)** | OBJ, FBX, glTF, GLB | 0.70 | Vertex/animation changes |
-| **Text/Code** | TXT, PY, RS, JS | 0.85 | Small changes matter |
-| **Config** | JSON, YAML, TOML, XML | 0.95 | Exact matches preferred |
-| **Default** | Unknown types | 0.30 | Global minimum (`MIN_SIMILARITY_THRESHOLD`) |
+## How a delta is read back
 
-`similarity.rs` defines thresholds for many more type-specific buckets not shown above (Maya 0.50, Houdini 0.35, Cinema4D 0.40, NLE projects 0.25, DAW projects 0.55, CAD 0.45, Revit 0.30, game-engine assets 0.35–0.40, ML weights 0.15).
+1. Follow the chain of bases down to a whole piece.
+2. Apply each delta in turn.
+3. Hash the result and compare it with the name.
 
-**Lower threshold** = more aggressive compression (more files use delta)
-**Higher threshold** = more conservative (only very similar files use delta)
+`get_chunk` refuses to rebuild a chain deeper than 10 steps. `takewhale fsck` reports such a chain. `takewhale fsck --repair` stores that chunk whole again.
 
-### Similarity Configuration
+## Chain limits
 
-Per-file-type similarity thresholds are compiled-in constants in `get_similarity_threshold()` (`mediagit-versioning/src/similarity.rs`), keyed off file extension. There is no `mediagit config` CLI subcommand and no `[compression.delta.thresholds]` config section — thresholds are not currently user-configurable; changing aggressiveness requires editing `similarity.rs` and rebuilding.
+| Chain | Longest | Where it is set |
+|-------|---------|-----------------|
+| Chunk deltas and small-file deltas | 10 steps | `MAX_DELTA_DEPTH` |
+| Old versions packed by `gc --repack` | 10 steps | `MAX_DELTA_DEPTH` |
+| Big files stored as one difference by `gc --repack` | 4 steps | `CHUNKED_ZP_MAX_DEPTH` |
 
-### Similarity Detection Performance
+When a new chunk delta would go past the limit, Takewhale builds it against the root of the chain instead. The chunk still saves space, and the chain starts again at one step.
 
-The similarity checking process:
+## Tensor files (experimental)
 
-| File Size | Detection Time | Typical Savings |
-|-----------|----------------|-----------------|
-| 10 MB     | 0.1s          | 15–45%          |
-| 100 MB    | 0.5s          | 20–50%          |
-| 1 GB      | 2-3s          | 25–65%          |
+`TAKEWHALE_TENSOR_DELTA=1` changes how `.safetensors` files are stored. It is off by default and was added in 0.6.0-rc.1.
 
-**Trade-off**: Small detection cost for significant storage savings
+- The file is split into a header chunk and fixed 1 MiB data chunks.
+- Each data chunk is stored as an XP delta against the same chunk in the previous version.
+- If XP does not save enough, Takewhale tries a ZD delta, then stores the chunk whole.
 
-## Delta Generation
+`BENCHMARKS.md` reports a 12-version training chain stored 49% smaller with this on. Builds older than 0.6.0-rc.1 stop with an error on an XP delta. They never misread it.
 
-### Process
-1. Read base version from ODB
-2. Read new version from working directory
-3. Generate delta (zstd dictionary at chunk level)
-4. If the delta is below the benefit threshold for that stream, store the delta
-5. Otherwise store the full object (no benefit)
+## Settings
 
-The threshold is codec-dependent, not a flat 80%
-(`delta_ratio_threshold`, `crates/mediagit-versioning/src/odb/mod.rs:100-114`):
-**0.60** for intra-only video (ProRes, DNxHR, JPEG 2000, raw), where delta is
-very effective and a weak result is not worth the read amplification; **0.90**
-for subtitle and metadata streams, which are small and highly similar; **0.80**
-for everything else, including PCM, FLAC and unknown.
+| Setting | What it does | Default |
+|---------|--------------|---------|
+| `takewhale add --no-delta` | Stores every piece whole for this `add` | Deltas on |
+| `TAKEWHALE_DELTA_ENABLED=0` | Same as `--no-delta`, for every `add` | Deltas on |
+| `TAKEWHALE_DELTA_LEVEL` | zstd level for ZD deltas, 1 to 22 | 19 |
+| `TAKEWHALE_TENSOR_DELTA=1` | XP deltas for `.safetensors` | Off |
+| `TAKEWHALE_PHASH=0` | Stops picture-likeness matching, used to find bases for JPEG, PNG, WebP and TIFF | On |
+| `TAKEWHALE_CHUNK_CACHE_BYTES` | Memory for bases during one `add` | 128 MiB |
 
-### Example (Chunk-Level Delta in ODB)
-```rust
-// From crates/mediagit-versioning/src/odb/mod.rs — chunk-level delta using zstd dictionary
-let delta = DeltaEncoder::encode(&base_data, &chunk.data)?;
-let delta_bytes = delta.to_bytes();
-let delta_ratio = delta_bytes.len() as f64 / chunk.data.len() as f64;
+> **Tip:** Keep `TAKEWHALE_CHUNK_CACHE_BYTES` at its default or higher. If it is too small, bases fall out of memory while `add` runs, and deltas are lost.
 
-if delta_ratio < 0.80 {
-    // Store as delta (already zstd-compressed via dictionary)
-    backend.put(&delta_key, &delta_bytes).await?;
-} else {
-    // Store full chunk
-    backend.put(&chunk_key, &compressed_chunk).await?;
-}
-```
+## Deltas and gc
 
-## Delta Reconstruction
+- `gc` keeps every base that a used chunk delta needs.
+- `gc` does not rebuild chains of chunk deltas.
+- `gc --repack` stores older versions as ZP differences. See [Object Database](./odb.md) for the rules on big files.
 
-### Process
-1. Identify delta chain: target ← delta3 ← delta2 ← delta1 ← base
-2. Read base object
-3. Apply deltas in sequence
-4. Verify final content hash
+## Measured results
 
-### Example (Chunk-Level Reconstruction)
-```rust
-// From crates/mediagit-versioning/src/odb/mod.rs — reconstruct from zstd dictionary delta
-let delta = Delta::from_bytes(&delta_bytes)?;
-let reconstructed = DeltaDecoder::apply(&base_data, &delta)?;
+Measured savings, including results with deltas, are in `BENCHMARKS.md` in the repository. Each number there names its source.
 
-// Verify integrity
-let actual_hash = blake3_hash(&reconstructed);
-assert_eq!(actual_hash, expected_hash);
-```
-
-## Performance Optimization
-
-### Parallel Reconstruction
-For multiple files:
-```rust
-let futures: Vec<_> = oids.iter()
-    .map(|oid| reconstruct(odb, *oid))
-    .collect();
-
-let contents = futures::future::join_all(futures).await;
-```
-
-### Delta Chain Caching
-- Cache intermediate reconstructions
-- Speeds up repeated access to same chain
-- LRU eviction policy
-
-### Base Selection
-Choose base to minimize average reconstruction time:
-- Prefer recent versions as bases
-- Avoid deep chains for frequently accessed versions
-- Chains need no reoptimization command: `MAX_DELTA_DEPTH` (10) is enforced on write, so a chain that would exceed it gets a fresh base instead
-
-## Garbage Collection Integration
-
-### Safety
-`mediagit gc` aborts without deleting anything if a reachable chunk manifest is unreadable or has vanished. It keeps every base on the delta chain of every reachable chunk (cycle-guarded).
-
-gc does not rebuild delta chains. The depth limit is applied when a chunk is written, so no chain grows past 10.
-
-## Storage Savings
-
-### Typical Scenarios
-
-**PSD Files** (Photoshop documents):
-- Layer additions: 35–65% savings
-- Small edits: 37–64% savings (validated: 37% on 71 MB, 64% on 181 MB)
-- Complete redesign: 0–10% savings
-
-**3D Models** (GLB, FBX, STL, PLY, DAE):
-- Mesh tweaks: 33–83% savings (validated: GLB 33–52%, FBX 47%, STL 70%, PLY 73%, DAE 83%)
-- Material changes: 20–45% savings
-- New scene: 0–10% savings
-
-**Audio Files** (WAV, FLAC):
-- Clip edits: 20–55% savings (validated: WAV 54%)
-- Effects applied: 15–30% savings
-- Re-recording: 0–5% savings
-
-### Delta Efficiency Benchmarks (v0.2.7-beta.1)
-
-> Measured via standalone deep test suite, 2026-04-03. All `fsck` verified.
-
-| Format | Delta Efficiency | Overhead |
-|--------|-----------------|----------|
-| GLB (13–24MB) | 100% | 3–4 KB |
-| AI-lg (123MB) | 100% | 4.5 KB |
-| PSD-xl (213MB) | 99.8% | 424 KB |
-| WAV (54MB) | 99.8% | 139 KB |
-| ZIP (656MB) | 99.9% | 569 KB |
-| FLAC (37MB) | 98.5% | 593 KB |
-| FBX-ascii (16MB) | 99.4% | 100 KB |
-| DAE (8.6MB) | 94.9% | 455 KB |
-
-## Related Documentation
+## Read next
 
 - [Compression Strategy](./compression.md)
 - [Object Database (ODB)](./odb.md)
-- [Garbage Collection](../cli/gc.md)
+- [takewhale gc](../cli/gc.md)

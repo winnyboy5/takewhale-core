@@ -1,261 +1,178 @@
-# mediagit lock
+# takewhale lock
 
-Manage server-enforced file locks.
+`lock` claims a file on the server, so others know you are editing it.
+The server can then refuse pushes from others that change that file.
 
-## Synopsis
+## When to use it
+
+- You edit a file that cannot be merged, such as a `.psd`, `.blend` or video.
+- You want to stop work being thrown away because two people changed the same file.
+
+Every `lock` subcommand talks to the server. Nothing is stored on your computer.
+
+## Usage
 
 ```bash
-mediagit lock create <PATH> [--owner <NAME>] [--remote <REMOTE>]
-mediagit lock unlock [<PATH>] [--id <LOCK_ID>] [--force] [--remote <REMOTE>]
-mediagit lock list [--json] [--remote <REMOTE>]
+takewhale lock create <PATH> [--owner <OWNER>] [--remote <REMOTE>]
+takewhale lock unlock [PATH] [--id <LOCK_ID>] [--force] [--remote <REMOTE>]
+takewhale lock list [--json] [--remote <REMOTE>]
 ```
 
-## Description
+`PATH` is the file's path inside the repository.
 
-Acquires, releases, and lists exclusive locks on repo-relative file paths,
-enforced by the server at push time. `lock` is a thin CLI wrapper over the
-protocol client's `create_lock` / `list_locks` / `delete_lock` calls, which
-hit the server's `/{repo}/locks` HTTP surface directly — there's no local
-lock state; every subcommand talks to a remote.
+Shortcuts: `takewhale lock` runs `lock list`, and `lock ls` is the same as `lock list`. To lock a file, type `lock create <path>`: a bare `takewhale lock <path>` locks nothing and prints that form.
 
-Locking exists for files that can't be usefully merged (binary media:
-`.psd`, `.blend`, video, etc.) — a lock tells collaborators "I'm editing
-this, don't push conflicting changes" before they invest work that would
-have to be thrown away.
+## Flags
 
-## Server Enforcement
+### create
 
-Whether locks are actually enforced against pushes is a server-side
-decision, controlled by two environment variables on the **server**:
+| Flag | What it does | Default |
+|---|---|---|
+| `--owner <OWNER>` | Name to record as the lock owner. A server with logins ignores it and uses your account. | your author name |
+| `--remote <REMOTE>` | Server to talk to. | `origin` |
 
-- `MEDIAGIT_LOCKS_ENFORCE=0` — disables push-time lock checking entirely.
-  Locks can still be created/listed/released, but pushes are never
-  rejected for touching a locked path. Enabled (enforced) by default.
-- `MEDIAGIT_LOCKS_MAX_COMMITS` (default `1000`) — caps how many commits a
-  push's lock check will walk. A push whose range exceeds this fails open
-  (the walk is abandoned, a warning is logged, and the push proceeds
-  unchecked) rather than stalling on an expensive walk.
+### unlock
 
-When enforcement is active, a push is rejected if any commit in the pushed
-range touches a path locked by someone other than the pusher. With
-authentication enabled, "the pusher" is the authenticated user; with no
-authentication, there's no proven pusher identity, so any touched, locked
-path rejects the push outright — an unauthenticated server can't tell one
-client's push from another's.
+Give `PATH` or `--id`.
 
-### Where a lock lives
+| Flag | What it does | Default |
+|---|---|---|
+| `--id <LOCK_ID>` | Release this lock id. Without it, Takewhale finds the id from the path. | none |
+| `--force` | Release someone else's lock. Needs `repo:admin`. | off |
+| `--remote <REMOTE>` | Server to talk to. | `origin` |
 
-There is no local lock state. Every subcommand is an HTTP call, and the
-server holds the answer in two places at once: an in-memory map that every
-check reads, and `<repo>/.mediagit/locks.jsonl` that exists only so locks
-survive a restart. Mutations rewrite the whole file (tmp + rename) rather
-than appending, because lock sets are small — they are human-scale "I'm
-working on this asset" claims, not a log.
+### list
+
+| Flag | What it does | Default |
+|---|---|---|
+| `--json` | Print the locks as JSON. | off |
+| `--remote <REMOTE>` | Server to talk to. | `origin` |
+
+With no locks, `lock list` prints `No locks. Lock a file: takewhale lock create <path>`. With `--quiet`, it prints nothing.
+
+The [global options](./README.md#options-every-command-takes) work too.
+
+## Who owns your lock
+
+When you do not pass `--owner`, and always for `unlock`, Takewhale uses your author name. It checks these in order:
+
+1. `TAKEWHALE_AUTHOR_NAME`
+2. `author.name` in the repository's `config.toml`
+3. `author.name` in your user-wide `~/.takewhaleconfig`
+
+If none is set, `lock` stops with `author_missing`. It never guesses a name. Set one with `takewhale config set --global author.name "Your Name"`.
+
+This only matters on a server without logins. A server with logins uses your account. A lock made with a different `--owner` can only be released with `--force`.
+
+## A lock from start to finish
+
+This picture shows a lock taken, blocking a push, then released.
 
 ```mermaid
 sequenceDiagram
-    participant A as alice (CLI)
-    participant S as mediagit-server
-    participant F as .mediagit/locks.jsonl
-    participant B as bob (CLI)
-
-    A->>S: POST /{repo}/locks  {path}
-    S->>S: normalize path, check in-memory map
-    S->>F: rewrite (tmp + rename)
-    S-->>A: 201  lock_id
-
-    B->>S: POST /{repo}/locks  {same path}
-    S-->>B: 409  already locked by alice
-
-    B->>S: push touching that path
-    S-->>B: rejected - 'path' is locked by alice
-
-    A->>S: DELETE /{repo}/locks/{lock_id}
-    S->>F: rewrite without the record
-    S-->>A: 204
+    participant A as You
+    participant S as Server
+    participant B as Teammate
+    A->>S: lock create hero.psd
+    S-->>A: Locked (id 3f2a9c1b)
+    B->>S: push that changes hero.psd
+    S-->>B: Refused: hero.psd is locked by you
+    A->>S: push your changes
+    A->>S: lock unlock hero.psd
+    S-->>A: Unlocked 3f2a9c1b
 ```
-
-Paths are normalized before they are compared — backslashes become forward
-slashes, and a leading `./` or `/` is stripped — so a Windows client locking
-`assets\a.psd` does block a push touching `assets/a.psd`.
-
-### What a push actually checks
-
-Enforcement is not a single yes/no. Three separate conditions let a push
-through *without* consulting the locks, and knowing which one applied is
-usually the difference between "locking is broken" and "locking was switched
-off". Only the last branch rejects:
-
-```mermaid
-flowchart TD
-    P[push arrives] --> E{MEDIAGIT_LOCKS_ENFORCE=0?}
-    E -->|yes| OK1[allow - enforcement disabled]
-    E -->|no| Z{repo has any locks?}
-    Z -->|no| OK2[allow - nothing to check]
-    Z -->|yes| W[walk commits old_oid..new_oid<br/>collecting touched paths]
-    W --> C{range &gt; MEDIAGIT_LOCKS_MAX_COMMITS?}
-    C -->|yes| OK3[allow - FAIL-OPEN, logs a warning]
-    C -->|no| T{a touched path is locked?}
-    T -->|no| OK4[allow]
-    T -->|yes| O{pusher owns that lock?}
-    O -->|yes| OK4
-    O -->|no| REJ[reject - names path, owner, lock id]
-```
-
-The fail-open branch is deliberate and it is loud: a push whose range exceeds
-the cap logs `Lock enforcement fail-open for '<repo>'` and proceeds
-**unchecked**. If lock enforcement matters to you, that warning is the line
-to alert on.
-
-"Pusher owns that lock" needs an identity to compare. With auth enabled it is
-the authenticated user. With auth disabled there is no proven pusher at this
-call site, so the ownership test can never succeed and **any** touched locked
-path rejects the push. That is the safe default, not a bug — but it means an
-unauthenticated server cannot give one client push access past its own locks.
-
-## Subcommands
-
-### `create`
-
-Acquire a lock on a file.
-
-```bash
-mediagit lock create <PATH> [--owner <NAME>] [--remote <REMOTE>]
-```
-
-Arguments:
-- `PATH` — Repo-relative path to lock
-
-Options:
-- `--owner <NAME>` — Identity to attribute the lock to. Required by
-  no-auth servers (they have no other notion of who's asking);
-  authenticated servers derive the owner from the credential and ignore
-  this flag. See [Owner Resolution](#owner-resolution) below.
-- `--remote <REMOTE>` — Remote to talk to (default: `origin`)
-
-Fails with a conflict if the path is already locked by someone else.
-
-### `unlock`
-
-Release a lock, by path or by lock id.
-
-```bash
-mediagit lock unlock [<PATH>] [--id <LOCK_ID>] [--force] [--remote <REMOTE>]
-```
-
-Arguments:
-- `PATH` — Repo-relative path of the lock to release. Resolved to a lock
-  id via `lock list` first, since the server deletes by id, not path.
-
-Options:
-- `--id <LOCK_ID>` — Lock id to release directly, instead of resolving by
-  path
-- `--force` — Force-release someone else's lock. Requires `repo:admin`.
-  Not needed for your own lock: on a no-auth server, `unlock` sends the
-  same identity `lock create` uses (see Owner Resolution) and the server
-  compares it with the lock's owner.
-- `--remote <REMOTE>` — Remote to talk to (default: `origin`)
-
-One of `PATH` or `--id` is required.
-
-### `list`
-
-List active locks.
-
-```bash
-mediagit lock list [--json] [--remote <REMOTE>]
-```
-
-Options:
-- `--json` — Output as JSON
-- `--remote <REMOTE>` — Remote to talk to (default: `origin`)
-
-## Owner Resolution
-
-When `--owner` isn't given to `lock create`, and always for `lock unlock`,
-the owner is resolved in this order:
-
-1. `MEDIAGIT_AUTHOR_NAME` environment variable
-2. `[author].name` in `config.toml`
-3. `$USER` environment variable
-4. `"unknown"` if none of the above are set
-
-This only matters against no-auth servers — an authenticated server
-ignores the supplied owner and uses the authenticated user's identity
-instead. A lock created with an explicit `--owner` that differs from this
-identity can only be released with `--force`.
 
 ## Examples
 
-### Lock a file before editing it
+Lock a file before you edit it:
 
 ```bash
-$ mediagit lock create textures/hero_diffuse.psd
-Locked 'textures/hero_diffuse.psd' as alice (id 3f2a9c1b)
+takewhale lock create textures/hero_diffuse.psd
 ```
 
-### Lock with an explicit owner (no-auth server)
-
-```bash
-$ mediagit lock create scene.blend --owner alice
-Locked 'scene.blend' as alice (id 7d0e441a)
+```text
+✅ Locked 'textures/hero_diffuse.psd' as Sam Lee (id 3f2a9c1b)
 ```
 
-### List active locks
+List locks. Each line shows path, owner, id and time made:
 
 ```bash
-$ mediagit lock list
-textures/hero_diffuse.psd	alice	3f2a9c1b	1731600000
-scene.blend	alice	7d0e441a	1731600120
+takewhale lock list
 ```
 
-### List as JSON
+```text
+textures/hero_diffuse.psd	Sam Lee	3f2a9c1b	1731600000
+```
+
+List as JSON:
 
 ```bash
-$ mediagit lock list --json
+takewhale lock list --json
+```
+
+```json
 [
   {
     "lock_id": "3f2a9c1b",
     "path": "textures/hero_diffuse.psd",
-    "owner": "alice",
+    "owner": "Sam Lee",
     "created_at": 1731600000
   }
 ]
 ```
 
-### Release a lock by path
+Release your lock:
 
 ```bash
-$ mediagit lock unlock textures/hero_diffuse.psd
-Unlocked 3f2a9c1b
+takewhale lock unlock textures/hero_diffuse.psd
 ```
 
-### Force-release someone else's lock (requires repo:admin)
+Release someone else's lock, as an admin:
 
 ```bash
-$ mediagit lock unlock --id 7d0e441a --force
-Unlocked 7d0e441a
+takewhale lock unlock --id 3f2a9c1b --force
 ```
 
-## Exit Status
+## How the server checks a push
 
-- **0**: Success
-- **1**: Network error, lock conflict, not found, or permission denied
+This picture shows how the server decides whether a push may go through.
 
+```mermaid
+flowchart TD
+    P["Push arrives"] --> E{"Locks enforced?"}
+    E -- no --> OK["Allow"]
+    E -- yes --> Z{"Any locks?"}
+    Z -- no --> OK
+    Z -- yes --> C{"Too many versions<br/>to check?"}
+    C -- yes --> W["Allow and log a warning"]
+    C -- no --> T{"Touches a locked file<br/>owned by someone else?"}
+    T -- no --> OK
+    T -- yes --> R["Refuse the push"]
+```
 
-## Common options
+The server's settings:
 
-Accepted by this command in addition to the options above.
+- `TAKEWHALE_LOCKS_ENFORCE=0` turns push checks off. Locks still work, but pushes are never refused. Checks are on by default.
+- `TAKEWHALE_LOCKS_MAX_COMMITS` caps how many versions a push check reads. The default is 1000. A bigger push is allowed unchecked, and the server logs `Lock enforcement fail-open for '<repo>'`.
 
-| Flag | Description |
+> **Warning:** On a server without logins, the server cannot tell who pushes. So any push that touches any locked file is refused, even the lock owner's. Turn on logins if owners need to push their locked files.
+
+Paths are compared after tidying: backslashes become `/`, and a leading `./` or `/` is dropped. So `assets\a.psd` on Windows matches `assets/a.psd`.
+
+The server keeps locks in memory and in `<repo>/.takewhale/locks.jsonl`, so they survive a restart.
+
+## Common errors
+
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-q`, `--quiet` | Suppress output |
-| `-v`, `--verbose` | Enable verbose output |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `takewhale lock unlock requires a PATH or --id <LOCK_ID>` | Give the path or the id. |
+| `No active lock found for '<path>'` | Run `lock list` to check the path. |
+| `cannot lock: author identity is not configured.` | Set your name with [config](./config.md), or pass `--owner`. |
+| A conflict error on `create` | Someone else holds the lock. `lock list` shows who. |
+| `Remote 'origin' not found in configuration` | Add the remote, or pass `--remote`. |
 
-- [mediagit push](./push.md) - Push changes to remote (rejected if it touches a locked path someone else owns)
-- [Authentication](../reference/authentication.md) - Server auth, credentials, and per-repo grants
+## See also
+
+- [push](./push.md): refused when it touches someone else's locked file.
+- [auth](./auth.md): log in to a server.
+- [Authentication](../reference/authentication.md)

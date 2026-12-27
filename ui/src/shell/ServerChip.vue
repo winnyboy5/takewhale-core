@@ -35,8 +35,8 @@ const publish = () => void router.push({ path: '/branches/sync', query: { add: '
 <template>
   <div v-if="sync.loaded" class="chipwrap" data-testid="server-chip">
     <template v-if="none">
-      <span class="chip plain"><span class="none">No server</span></span>
-      <Button size="sm" title="This repository has no server yet. Publish it to one." @click="publish">Publish…</Button>
+      <span class="chip plain"><span class="none">No remote</span></span>
+      <Button size="sm" title="This repository has no remote yet. Publish it to one." @click="publish">Publish…</Button>
     </template>
     <button v-else type="button" class="chip" :class="{ bad, wordonly: narrow && word }" :title="`${text}. Open Sync to pick another server.`" :aria-label="st.state === 'running' ? `${st.label} (running)` : undefined" @click="open">
       <span class="dot" :class="st.state" aria-hidden="true" />
@@ -87,7 +87,7 @@ button.chip:hover {
   flex: none;
   white-space: nowrap;
 }
-/* Narrow headers: "No server" is dropped (the dot-less chip would only crowd Publish…, which carries a title). */
+/* Narrow headers: "No remote" is dropped (the dot-less chip would only crowd Publish…, which carries a title). */
 .txt.sr {
   position: absolute;
   width: 1px;

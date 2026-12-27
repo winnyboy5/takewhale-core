@@ -38,7 +38,7 @@ test('I-02 negative control: the checks can fail', async () => {
   // --- A: one byte flipped in the biggest stored object
   const a = join(root, 'bad-object')
   cpSync(good, a, { recursive: true })
-  const obj = biggest(join(a, '.mediagit', 'objects'))
+  const obj = biggest(join(a, '.takewhale', 'objects'))
   flipByte(obj.f)
   rec.note(`flipped one byte in ${obj.f.slice(a.length)} (${obj.s} bytes)`)
   let r = await rec.cli(a, ['fsck', '--full'])
@@ -55,7 +55,7 @@ test('I-02 negative control: the checks can fail', async () => {
   rec.check(r.code !== 0, 'verify --checksums goes red on a corrupt object', `exit ${r.code}`)
   // restore from the corrupt store: must fail loudly or produce bytes the hash compare rejects
   for (const rel of Object.keys(want)) rmSync(join(a, rel), { force: true })
-  r = await rec.cli(a, ['reset', '--hard', 'HEAD'])
+  r = await rec.cli(a, ['reset', '--hard', '--yes', 'HEAD'])
   const silent: string[] = []
   const probe = await Recorder.start('I-02x', 'probe')
   const same = await hashCompare(probe, a, want, 'probe')
@@ -69,7 +69,7 @@ test('I-02 negative control: the checks can fail', async () => {
   r = await rec.cli(b, ['gc', '--repack', '--yes'])
   rec.note(`gc --repack: exit ${r.code}: ${(r.stdout + r.stderr).trim().split('\n').slice(-4).join(' / ').slice(0, 300)}`)
   rec.check(await intCheck(rec, b, want), 'the repacked repository passes every check before it is damaged')
-  const pk = biggest(join(b, '.mediagit', 'objects'))
+  const pk = biggest(join(b, '.takewhale', 'objects'))
   flipByte(pk.f)
   rec.untouch(b)
   rec.note(`flipped one byte in ${pk.f.slice(b.length)} (${pk.s} bytes)`)
@@ -90,7 +90,7 @@ test('I-02 negative control: the checks can fail', async () => {
   // --- D: a deleted object
   const d = join(root, 'missing-object')
   cpSync(good, d, { recursive: true })
-  rmSync(biggest(join(d, '.mediagit', 'objects')).f)
+  rmSync(biggest(join(d, '.takewhale', 'objects')).f)
   r = await rec.cli(d, ['fsck', '--full'])
   rec.check(r.code !== 0, 'fsck --full goes red on a missing object', `exit ${r.code}`)
   r = await rec.cli(d, ['verify'])

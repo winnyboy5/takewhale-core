@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
-import { Check, ChevronDown, ChevronRight, Folder, Minus } from 'lucide-vue-next'
+import { Check, ChevronDown, ChevronRight, Folder, Minus, Undo2 } from 'lucide-vue-next'
 import FileRow from '@/components/FileRow.vue'
 import { formatBytes } from '@/components/format'
 import type { Row } from '@/lib/fileTree'
@@ -26,6 +26,8 @@ const props = defineProps<{
   checks?: 'all' | 'files'
   /** Explorer rows: folders say "N changed" instead of showing a status. */
   explorer?: boolean
+  /** #223: a Discard button on each file row (and the Delete key). */
+  discard?: boolean
 }>()
 const emit = defineEmits<{
   select: [path: string, mods: Mods]
@@ -33,6 +35,8 @@ const emit = defineEmits<{
   selectAll: []
   /** Include or exclude the row (Space, or its checkbox). */
   check: [path: string]
+  /** Discard this file's changes (its row button, or Delete). The parent confirms. */
+  discard: [path: string]
 }>()
 
 const el = ref<HTMLElement | null>(null)
@@ -114,6 +118,10 @@ function onKey(e: KeyboardEvent) {
       if (r && hasCheck(r)) emit('check', r.node.path)
       else if (r) emit('select', r.node.path, { ctrl: true })
       break
+    case 'Delete':
+      if (!props.discard || !r || r.node.isDir) return
+      emit('discard', r.node.path)
+      break
     case 'a':
     case 'A':
       if (!(e.ctrlKey || e.metaKey)) return
@@ -145,6 +153,7 @@ function onKey(e: KeyboardEvent) {
         class="item"
         role="treeitem"
         :aria-selected="selected.has(key(rows[v.index]!))"
+        :aria-checked="hasCheck(rows[v.index]!) ? aria(rows[v.index]!) : undefined"
         :aria-expanded="rows[v.index]!.node.isDir ? rows[v.index]!.expanded : undefined"
         :aria-level="rows[v.index]!.node.depth + 1"
         :aria-posinset="v.index + 1"
@@ -206,6 +215,18 @@ function onKey(e: KeyboardEvent) {
               :progress="progress && progress.path === rows[v.index]!.node.path ? progress.value : undefined"
               :class="{ nested: rows[v.index]!.node.depth > 0 && !checks }"
             />
+            <!-- Out of the tab order like the checkbox: the tree's Delete key does the same. -->
+            <button
+              v-if="discard"
+              type="button"
+              tabindex="-1"
+              class="rowact"
+              :aria-label="`Discard changes to ${rows[v.index]!.node.name}…`"
+              :title="`Discard changes to ${rows[v.index]!.node.name}… (Delete)`"
+              @click.stop="emit('discard', rows[v.index]!.node.path)"
+            >
+              <Undo2 :size="16" aria-hidden="true" />
+            </button>
           </div>
         </div>
       </div>
@@ -259,6 +280,10 @@ function onKey(e: KeyboardEvent) {
 }
 .dir.selected {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.dir.selected:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .frow {
   display: flex;
@@ -316,5 +341,27 @@ function onKey(e: KeyboardEvent) {
 .sz {
   color: var(--text-muted);
   font-size: var(--fs-sm);
+}
+.rowact {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.rowact:hover {
+  background: var(--surface-3);
+  color: var(--danger);
+}
+.item:hover .rowact,
+.item.cur .rowact,
+.item[aria-selected='true'] .rowact {
+  display: inline-flex;
 }
 </style>

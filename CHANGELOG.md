@@ -1,89 +1,392 @@
 # Changelog
 
-All notable changes to MediaGit will be documented in this file.
+All notable changes to Takewhale will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [v0.9.0-rc.1] - unreleased (release candidate)
+
+This release renames MediaGit to Takewhale. It adds partial clones, a user-wide
+author name and email, and a desktop app that uses plain words. It also fixes
+server bugs with cloud packs and adds size and load limits on the server.
+
 ### Added
-- **User-wide author identity (#128).** `mediagit config set|get|list|unset --global`
-  stores `author.name` and `author.email` in `~/.mediagitconfig` (a single TOML file; home is `HOME`,
-  then `USERPROFILE`); other keys are refused. Precedence: `--author` flag >
-  `MEDIAGIT_AUTHOR_NAME`/`MEDIAGIT_AUTHOR_EMAIL` > repository config > user config.
-  The desktop app asks once when an identity is missing during save, merge or tag,
-  stores it user-wide, and retries. Settings shows the user-wide identity.
-- **`mediagit` on your PATH after installing the desktop app (#127).** The Windows NSIS
-  and MSI installers prepend the install folder to the user PATH (uninstall removes only
-  that entry). The `.deb` installs `/usr/bin/mediagit`. For the dmg and AppImage, Settings
-  has **Add mediagit to PATH** (macOS needs the app in `/Applications` first, then links `/usr/local/bin/mediagit` after an admin
-  prompt; the AppImage copies the CLI to `~/.local/share/mediagit/bin` and links
-  `~/.local/bin/mediagit`, with **Update** when the version drifts).
-- **Several local servers in the desktop app (up to 5).** Server list has
-  **New local server…**, **Add server folder…**, **Find servers on this computer**
-  (127.0.0.1, ports 3000-3099 and 8080-8099) and **Remove server…**. "Remove from
-  list" keeps the files. "Remove and delete its data" needs the name typed, needs
-  the server stopped, and deletes only the server's own files in its folder, never
-  cloud bucket data or data outside the folder.
-- **Error buttons in the desktop app:** **Set name and email**, **Publish branch**
-  and **Add remote**. The top bar shows bytes, speed and time left for push, pull
+- **Tips for git commands (#213).** `branch -d/-D/-m`, `rm`, `mv`, `clean` and
+  `commit --amend` now end with a one-line tip naming the Takewhale command, or
+  saying the command is not supported (inside the error message with `--machine`).
+- **`takewhale switch` (#212).** It runs `branch switch`, like `checkout` and `co`,
+  and the help and the bare `takewhale` command list now name `checkout`.
+- **A reset shows the way back (#209).** When `reset` moves the branch, it ends with
+  `was <old id>; undo: takewhale reset --<mode> <old id>`, always naming the mode
+  you used (`--mixed` for the default).
+  `--quiet` and machine output are unchanged.
+- **Partial clone (#154).** `takewhale clone --partial URL` downloads history and
+  small files only. Each large file downloads the first time a command needs it.
+  `--sparse DIR` checks out only some folders. With both flags, large files
+  outside those folders never download. Push, fetch, pull, fsck, verify and
+  sparse-checkout all understand partial clones.
+- **User-wide author name and email (#128).** `takewhale config set --global
+  author.name "Your Name"` saves to `~/.takewhaleconfig`. Only `author.name` and
+  `author.email` can be saved there. Order of use: `--author` flag, then
+  `TAKEWHALE_AUTHOR_NAME` / `TAKEWHALE_AUTHOR_EMAIL`, then the repository config,
+  then the user-wide config. The desktop app asks once when the name is missing.
+- **`takewhale` on your PATH after installing the desktop app (#127).** The
+  Windows installers add the install folder to your user PATH. The `.deb`
+  installs `/usr/bin/takewhale`. For the dmg and AppImage, Settings has **Add
+  takewhale to PATH**.
+- **Installer warning for an older `takewhale` (#189).** The Windows NSIS
+  installer warns when an older `takewhale.exe` on the system PATH would run
+  first. The MSI installer has no such check yet.
+- **Server load limits (#183).** The server answers 503 with `Retry-After` when
+  it is too busy. `TAKEWHALE_MAX_PACK_JOBS` limits pack jobs running at once
+  (default: number of CPUs, at least 4). `TAKEWHALE_UPLOAD_MEMORY_MB` limits
+  upload bodies held in memory (default 2048, or a quarter of the machine's
+  memory if that is less).
+- **Several local servers in the desktop app (up to 3).** You can add, find and
+  remove local servers. Removing a server's data needs its name typed and the
+  server stopped. It never deletes cloud bucket data.
+- **Desktop error buttons:** **Set name and email**, **Publish branch** and
+  **Add remote**. The top bar shows bytes, speed and time left for push, pull
   and fetch.
-- `--machine` error codes `no_upstream`, `remote_missing` and `branch_not_found`.
-- `--machine` envelope field `gc_due` (present only when true).
+- **Desktop: Undo after a save and after a branch switch (#231).** The success
+  message has an **Undo** button. After a save it removes that version and keeps
+  its changes included. After a switch it switches back. It is not offered for
+  the first version, a version sent straight away or a forced switch. It does
+  nothing, and says so, if the repository has changed since or the version may
+  already have been sent.
+- `--machine` error codes `no_upstream`, `remote_missing`, `branch_not_found`
+  and `gc_running`.
+- `--machine` envelope field `gc_due` (only present when true).
+
+### Changed (breaking)
+- **MediaGit is now Takewhale.** The rename has no fallback. It covers the
+  `takewhale`, `takewhale-server` and `takewhale-desktop` programs, the
+  `.takewhale/` folder, `.takewhaleignore`, `~/.takewhaleconfig`, all
+  `TAKEWHALE_*` variables, `X-Takewhale-*` headers, the `takewhale-*` crates and
+  the app id `com.takewhale.desktop`. Takewhale does not read repositories,
+  settings or saved logins made by MediaGit. Entries for v0.8.0-rc.1 and earlier
+  keep the old name.
+- **The desktop app no longer imports the one-server layout.** A server set up
+  before the app listed several (`server-location.json`, or the app's own `server`
+  folder) is not added by itself. Add its folder by hand.
+- **A bare name after `tag` or `lock` makes nothing (#211).** `takewhale tag v2`
+  and `takewhale lock <path>` used to create; now they stop, like `branch v2`,
+  and print the `create` form. Type `tag create` / `lock create`.
+- **`stash clear` and `tag delete` take `--yes` (`-y`), not `--force` (#192).**
+  Every command that skips a confirmation now uses the same flag. `--force` and
+  `-f` on these two commands are usage errors. `tag delete` still does not ask.
+- **`reset --hard` before the first version asks too (#210).** With files staged
+  and nothing committed, it asks (or needs `--yes`) before it unstages them.
+  `reset` and `reset --hard` there say how many entries they unstaged (also as
+  `unstaged` in `--machine` output); `reset --soft` no longer clears the staged
+  list. Files stay on disk.
+- **`reset --hard` asks before it throws away unsaved work (#208).** It lists up to
+  10 edited or staged files and asks y/N. With no terminal it refuses and says to
+  pass the new `-y`/`--yes`; machine mode answers `needs_input`. A clean tree, or a
+  file that already matches the target, is not asked about. The desktop app
+  already asks, so it passes `--yes`.
+- **Commands show 7-character commit ids (#216).** This covers the lines and
+  listings that name a commit, including `status`, `diff`, `stash show`, `tag
+  show` and `branch show`. `-v` shows the full id, and short ids work wherever a
+  version is asked for. A script that reads a full id from this output must add
+  `-v` or use `--machine`. Ids in commands to paste and in "(was …)" after a
+  delete are always full.
 
 ### Changed
-- **`commit -e` uses `$VISUAL` first, then `$EDITOR`** (#141); before, `$EDITOR` came first. The value
-  may carry arguments and quotes. On Windows a backslash is a literal path character. CI now
-  also runs clippy on macOS and Windows.
-- **One `gc` per repository** (#134). `gc` takes `.mediagit/gc.lock`. A manual `gc` waits
-  about 10 s for another one, then fails with the `--machine` error code `gc_running`.
+- **Large files show progress and size (#220).** `commit --include` shows a byte
+  bar (NDJSON progress with `--machine`) once its files reach 8 MiB, like `add`,
+  and `add` ends with the bytes it staged: "Staged 2 file(s) (48.20 MiB)".
+- **One style for "Created …" lines (#216).** `commit`, `cherry-pick`, `branch
+  create` and `tag create` print a ✅ line. `gc` prints one summary line ("✅ gc:
+  checked N objects, removed M, freed X"); its steps and the statistics table
+  show with `-v`.
+- **Subcommand help leads with its own options (#219).** The options every
+  command shares (`--verbose`, `--color`, `-C`, `--log-format`, `--machine`,
+  `--secret-stdin`) now sit under a "Global options" heading after them.
+- **A missing remote is reported first, the same way everywhere (#217).** `push`,
+  `pull`, `fetch`, `download`, `lock`, `remote ls-tree` and `remote repos` check
+  the remote before they announce any work, and say "Add it with: takewhale
+  remote add <name> <url>" (code `remote_missing` with `--machine`; `fetch`,
+  `download` and `remote` answered `error` before). A branch switch blocked by
+  unsaved changes now says "before you switch branches".
+- **Deleting a branch or tag says what it pointed to (#218).** `branch delete`
+  prints `(was <id>)` and the `branch create` command that brings it back;
+  `tag delete` prints `(was <id>)`. `tag create` now takes a short id or `HEAD~N`
+  as its commit, like `branch create`.
+- **`status -s` is short (#214).** It prints only the `XY path` lines, the same as
+  `--porcelain`, with no header, titles or hints. `-sb` adds one `## <branch>`
+  line first.
+- **Empty lists say so (#215).** `tag`, `remote` and `lock list` with nothing to
+  show print one line with the next step (`No tags. Create one: …`, `No remotes.
+  Add one: …`, `No locks. Lock a file: …`); a tag pattern that matches nothing
+  says `No tags match <pattern>`. With `--quiet`, `remote list`, `lock list`,
+  `tag list`, `stash list` and `reflog show --all` print nothing for an empty
+  list. Machine output is unchanged.
+- **New tagline (#190):** "Version control for media and large files". The old
+  "Git for Media Files" line is gone.
+- **The desktop app uses one set of words (#198, #199, #195, #204, #206).** It
+  says include and exclude, never stage. It says repository, never project.
+  Each page heading matches the tab that opens it. The sidebar buttons now say
+  **Lock encryption** and **Unlock with passphrase…**, so they do not look like
+  file locks. The save panel has only a message box and the **Save version** button.
+  The other commit options stay in `takewhale commit`. You lock a file only from the file
+  itself (**Lock this file**); the typed-path lock form is gone.
+- **Merge, tag, rebase, cherry-pick and reflog use your real identity (#129,
+  #186).** Nothing is guessed from `$USER`. Rebase and cherry-pick check your
+  name and email before they change anything. Reflog entries record who ran the
+  command. A blank `--tagger`, `--email` or `--owner` counts as unset.
+- **`commit -e` uses `$VISUAL` first, then `$EDITOR` (#141).** The value may
+  carry arguments and quotes. CI now runs clippy on macOS and Windows too.
+- **One `gc` at a time per repository (#134).** `gc` holds `.takewhale/gc.lock`.
+  A second manual `gc` waits about 10 seconds, then fails with `gc_running`.
   `gc --auto` skips quietly.
-- **`HOME` / `USERPROFILE` count only when absolute** (#157): signing key, desktop app and
-  the GCS `~` credentials path. The MSI and NSIS installers refuse an install folder
-  whose name contains `;`.
-- **Content-addressed uploads are write-once** (#138): chunks, packs, chunk deltas and loose
-  objects on S3-compatible storage, Azure and GCS. An object that already exists answers 412 or
-  AlreadyThere, and that counts as success.
-- **Control calls retry** (#131): idempotent calls retry transport errors, and a 503 that
-  carries `Retry-After`, within `MEDIAGIT_RETRY_BUDGET_SECS`. Ref updates, locks and
-  multipart start, complete and abort stay single-shot. The server sends `Retry-After: 5`
-  on transient storage 503s.
-- **`MEDIAGIT_PACK_PUT_RETRY_BUDGET_SECS` is now `MEDIAGIT_RETRY_BUDGET_SECS`** (#131); the
-  old name is no longer read.
-- **`fetch` lists branches made on the server after the clone** as tracking refs
-  (`+ New branch on server: <name>`), without downloading them. `branch switch`
-  downloads a server-only branch (upstream remote, else `origin`) and shows
-  progress.
-- **Desktop auto-gc runs after the save, not inside it.** Under `--machine` the
-  scan is left to the caller (`gc_due`); the app then runs `gc --auto` in the
-  background. If the app closes first, the scan waits for the next interval
-  (default 100). The human CLI is unchanged and prints "Cleaning up unused data...".
-- **`status` is faster with many images:** the media summary reads only the image
-  header.
-- **`gc --repack` stores older versions as differences from the next newer
-  version.** The newest version stays whole. Chains are at most 10 deep, a
-  difference is kept only if it is smaller than the object stored whole, and
-  every read is checked against the BLAKE3 hash. Nothing changes on `add` or
-  auto-gc, and `push` and `clone` send whole objects. This adds a new entry
-  kind in packs (`DELTA` entry whose payload starts with `ZP`), so the compat
-  fixture was regenerated. No backward compatibility is promised for older
-  builds reading such packs.
-- **`gc --repack` also stores old versions of large chunked files as
-  differences.** An old version becomes one difference from the next newer
-  version (`deltas/<oid>` with a `.meta` that has a `size` field), and its
-  manifest is deleted last. Chains are at most 4 deep, a difference is kept
-  only if it is smaller than the chunks only that version uses, and with
-  remotes configured only a version that every remote has is converted. The
-  freed chunks wait out `MEDIAGIT_GC_GRACE_SECS` (default 3600) and a later
-  `gc` deletes them. `push` sends a converted version as chunks, so a remote
-  never stores differences. `gc` prints "Large files stored as differences",
-  "Freed from large files" and the "Large files kept: ..." lines, and
-  `--machine` adds `large_stored_as_differences`, `large_bytes_freed`,
-  `large_kept_remote`, `large_kept_depth`, `large_kept_gain` and
-  `chunk_sweep_skipped`. The compat fixture was regenerated.
-- `gc --dry-run --repack` now writes nothing.
-- `gc --machine` reports `packed_objects`, `stored_as_differences`,
-  `pack_bytes`, `pack_bytes_saved` and `loose_objects_removed`. The desktop Maintenance view shows them.
+- **Control calls retry (#131).** Safe calls retry network errors and a 503
+  with `Retry-After`, within `TAKEWHALE_RETRY_BUDGET_SECS`. Ref updates, locks
+  and multipart start, complete and abort run once only. This variable
+  replaces `TAKEWHALE_PACK_PUT_RETRY_BUDGET_SECS`, which is no longer read.
+- **Write-once uploads (#138).** Chunks, packs, chunk deltas and loose objects
+  on S3-compatible storage, Azure and GCS are written once. An object that
+  already exists counts as success.
+- **No chunk is larger than 64 MiB (#114).** The server refuses pack entries
+  over that size and caps how far it decompresses.
+- **Upload size caps (#184).** `PUT` of a chunk or chunk delta takes at most one
+  pack entry. `PUT` of a manifest takes at most 256 MiB. Bigger bodies get 413.
+- **`HOME` and `USERPROFILE` count only when they are absolute paths (#157).**
+  The MSI and NSIS installers refuse an install folder whose name has `;`.
+- **`gc --repack` stores older versions as differences** from the next newer
+  version. The newest version stays whole. Chains are at most 10 deep for
+  ordinary files and 4 deep for large chunked files. Each read is checked
+  against its BLAKE3 hash. `push` and `clone` still send whole objects.
+  `gc --dry-run --repack` writes nothing.
+- **`gc --repack` streams the pack to disk (#122)**, so its memory stays flat.
+- **`fetch` lists branches made on the server** as tracking refs without
+  downloading them. `branch switch` downloads a branch that exists only on the
+  server, with progress.
+- **The desktop app runs auto-gc after a save**, not inside it.
+- **`status` is faster with many images.** The media summary reads only the
+  image header.
+- Log output honours `NO_COLOR` (#187). Logs sent to a pipe or file carry no
+  colour codes, and human-format logs drop the source-location lines (#130).
+
+### Fixed
+- **A short storage fault no longer ends a clone.** The server could answer that
+  a stored chunk is missing when cloud storage failed for a moment, and the
+  client stopped. It now answers "try again" unless storage confirms that the
+  chunk is not there.
+- **`fsck --repair` names the right problem.** With "401" or "403" in the port
+  or in an id, it said the server refused the login when the server could not
+  be reached. Only the status of the answer counts now.
+- **Two commands at once no longer lose files.** An `add` in the terminal and a
+  save in the app could undo each other's list of included files. A command that
+  changes the project now waits up to 10 seconds for another one, then stops and
+  changes nothing. `status`, `log` and `diff` never wait.
+- **Stopping or skipping keeps your other files.** `--skip` and `--abort` of a
+  rebase, merge, cherry-pick or revert no longer drop or replace files you
+  included yourself while it was stopped. In the app, "Skip this version" asks
+  first.
+- **An interrupted `sparse-checkout` can be repeated.** Missing files looked
+  deleted, and the next save could record that for everyone.
+- **`commit --include` takes folders and deleted files.** A path that matches
+  nothing, or only ignored files, is refused before anything is included.
+- **`reset` with several files takes all of them.** The first one was read as a
+  version. A word that is neither a version nor a file stops the command.
+- **`merge --squash --no-commit` saves nothing on a fast-forward.** It prepares
+  the files, as for any other squash.
+- **`pull` no longer replaces your version of another branch.** With the name of
+  a branch that is not the current one, it wrote the server's version over yours,
+  and versions you had not pushed were gone. If both have new versions, it now
+  refuses.
+- **`push` keeps settings that changed during the upload.**
+- **Sign-in and sign-out say what really happened.** If the password store
+  refuses, `auth login` says "not saved" and `auth logout` fails instead of
+  claiming success. A script on a computer without a password store must set
+  `TAKEWHALE_NO_KEYRING=1` to sign out without an error.
+- **An expired sign-in on an encrypted project says "sign in again".** A project
+  with unencrypted data has its own message, not "a different key".
+- **`tag verify` refuses a signed tag under another name,** and a tag whose
+  object is missing.
+- **A server cannot write files outside the project through tag names.** Branch
+  and tag names that are not allowed are skipped with a warning.
+- **The app shows when automatic clean-up stops on damage,** with a button that
+  opens Maintenance.
+- **Screen readers announce the tick of a row in Changes.**
+- **A clean-up no longer deletes what you just saved again.** If `gc` had found
+  an old, unused object and a new version then used it, `gc` still deleted it
+  and that version could not be read. Using an object now renews its age, and
+  `gc` looks once more right before each delete.
+- **Damaged pieces are stored again instead of skipped.** A piece kept as a
+  difference counted as present although the piece it builds on was gone. `add`,
+  `pull` and `push` now notice and store or send it in full. A rebuilt piece is
+  always checked before it is used.
+- **An interrupted merge stays visible.** After a crash or a locked file in the
+  middle of a merge, `merge --continue` refuses and names `merge --abort`, which
+  puts everything back. Before, the next save could forget the other branch.
+  This also holds for a plain `merge` and for `pull`.
+- **Saving over a file that another program holds open reports the error.** It
+  could count as done without having written anything.
+- **A branch file that cannot be read stops the command.** It counted as a
+  missing branch and could be written over.
+- **A temporary file left by a crash is no longer saved into a version.** If
+  Takewhale was stopped while it wrote files, `add .` took the half-written
+  temporary files as if they were yours.
+- **Getting a file no longer writes over your file `<name>.mgtmp`.**
+- **Pushing several large files needs less memory.** At most 8 packs are held at
+  once for the whole push, not for each file.
+- **A project stays closed after its last grant is removed.** It became open to
+  every account. Now only admins get in until someone gets a grant.
+- **The server refuses an encryption key for a project with unencrypted data.**
+  Offering the right key again after its file was lost works without a restart,
+  also if some data is damaged.
+- **Many sign-ins at once no longer block the server.** Password checks run
+  beside other requests, four at a time. After ten seconds without a free place
+  the answer is "try again shortly", not a wrong password. A waiting password
+  change cannot undo a reset by an admin.
+- **Offline admin commands notice a server that listens on all addresses.**
+- **A short storage failure is no longer reported as "not found".** Clients try
+  again instead of giving up.
+- **On Google storage a second upload cannot replace a stored pack.**
+- **A push with more than 2 GB of files under 5 MB works.** They went to the
+  server in one upload, which it refuses above 2 GB, with the advice to try
+  again. `push` and `push --repair` now send them in parts of up to 1 GB. A push
+  that stopped half way does not send again the parts that arrived. If a server
+  still refuses an upload as too large, the message says so.
+- **A rebase no longer writes over edits made while it is stopped.** `rebase
+  --continue` refuses over an edit to another file; `--skip` and `--abort` refuse
+  only when they would write over it. A new file of yours is not replaced. Copy the edit elsewhere and put
+  the file back with `takewhale restore --yes --source <commit> -- <file>`.
+- **A file that cannot be read counts as possibly changed.** A file that another
+  program holds open, or that you may not read, was treated as unchanged and
+  could be written over. Commands that replace files now refuse or ask, `stash
+  apply` and `pop` refuse, and `stash push` names the files it could not read.
+- **Desktop: the network setting waits for a server that is starting**, and is
+  refused while the server runs elsewhere, so it cannot show "this computer only"
+  while the server listens on the network.
+- **Desktop: server setup gives up after 60 seconds** instead of waiting forever.
+- **`reset --soft` over a deleted file keeps the deletion staged (#233).** Going
+  back over a version that deleted a file showed the file as an unsaved deletion,
+  and saving again put it back. Now `status` shows `D  file` and the next commit
+  records the same files.
+- **Desktop: every error banner offers a way on (#231).** On Sync, Locks and
+  Branches, a failed action's banner shows the fix for that error or, if there is
+  none, Retry when the action is safe to repeat.
+- **Desktop: one toast timing (#231).** Plain notices close after 5 seconds
+  everywhere; errors and notices with a button stay until you dismiss them.
+- **Desktop: one word for where versions go, and config keys tucked away (#227).**
+  The start screen says "New repository" (no "(init)"), the top bar says "No
+  remote" like the Sync page, and All settings shows each raw config key and
+  environment name only when "Show config keys" is ticked.
+- **Desktop: Clone and Add remote forms check calmly and say what is missing
+  (#225).** An address or name error waits until you pause typing. While Clone
+  or Add remote is off, a line beside it says what to fill in. The Clone dialog
+  can't be closed by accident while a clone runs; use Cancel clone.
+- **Desktop: larger text by default (#228).** Small text is 14px and body text 15px
+  in the default density; the Compact density keeps 13px and 14px.
+- **Desktop: selected rows are easier to see (#230).** A selected file, version,
+  branch or section row now has a 3px bar on its left edge (3:1 or more in both
+  themes), on top of the light fill.
+- **Desktop: the sidebar's Activity entry shows running jobs (#229).** It has an
+  icon and a count badge while jobs run, and screen readers hear "Activity, 2
+  running".
+- **Desktop: stopping a transfer is no longer red (#226).** Cancel clone, the Sync
+  and Remote files Cancel buttons and Stop including use the plain style; red is
+  kept for actions that throw work away.
+- **Desktop: Discard on each changed file (#223).** Each file row on Changes has a
+  Discard button (shown on hover and on the current or selected row), and the
+  Delete key does the same. Both ask first in the same dialog as Discard selected.
+- **Desktop: keyboard shortcuts are shown (#222).** Each sidebar item shows its
+  shortcut (Ctrl+1 to Ctrl+4, Ctrl+, for Settings) on hover and keyboard focus,
+  and Settings has a Keyboard shortcuts list.
+- **Desktop: Get latest and Send say why they are off (#221).** With no
+  repository open, no remote ("Add a remote first"), a remote being read or
+  changed, a server starting, or a delete with no branch name, a short hint
+  shows under the buttons. The full reason is read by screen readers, and the
+  buttons stay in the tab order.
+- **Desktop: the highlighted menu option is easy to see (#224).** Select and
+  menu options now show a 2px ring (3:1 or more in light and dark) on a stronger
+  fill when you move through them with the keyboard or the mouse.
+- **Pack index lost on first load (#113).** Loading the index now merges with
+  what is in memory instead of replacing it.
+- **Integrity check flagged healthy files (#112).** `push --repair` no longer
+  reports large files whose chunks live only in cloud packs as invalid.
+- **Browse download of cloud-pack files (#115, #185).** `takewhale download` and
+  the server's file download now read chunks that live only in a cloud pack,
+  also after a server restart. They skip lookups that always miss.
+- **Partial clone pushes only to its own server (#180).** Push compares the
+  remote URL, not just its name.
+- **Partial clone downloads (#181, #182).** On-demand downloads reuse one
+  connection per command. Each filtered fetch records the files it left out,
+  so fsck and verify know which missing files are expected.
+- **Config read race (#188).** A config file is read through one handle.
+  `config set` keeps a symlinked config as a link.
+- **Flaky test (#118).** The pack-verify test now waits up to 10 real seconds, so a busy machine no longer fails it.
+- Repack, gc and ODB fixes for packed old versions, stale staging leftovers and
+  chunk-delta files written in the wrong order.
+- **Credentials in URLs stay off screen.** The text output of `remote`,
+  `config list` and `config set`, folder names, download paths, error messages
+  and logs no longer include a password or token from a URL. `config get` and
+  `--machine` output still give the stored value.
+- **`clone` of a URL with no repository path is refused** when you give no folder
+  name.
+- **`reflog show` accepts `-q` after the subcommand.**
+- **A short cloud read no longer drops a healthy pack entry.** The server
+  answers with an error and keeps the entry.
+- **A changed `?token=` in a remote URL is not a different server** for the
+  partial clone push check.
+- **Stalled downloads are cut off.** When a client reads nothing for 60 seconds,
+  the server ends the transfer with an error and frees what it held. Time the
+  server spends fetching the data does not count. Before, a pack download kept
+  its slot for 10 minutes and went on using resources after that.
+- **Whole-file browse downloads count their memory.** They have their own budget,
+  the same size as `TAKEWHALE_UPLOAD_MEMORY_MB`, and answer 503 when no room
+  comes free within about a second.
+  Slow downloads of big files no longer use up all the read turns.
+- **A short cloud read is no longer served as a whole chunk**, and ids that are
+  not hex are refused on the chunk, chunk-delta and manifest routes.
+- **Proxied pack uploads have their own size limit:** the upload memory budget,
+  or about 1.1 GiB (the largest pack a client can build), whichever is larger.
+  Before, it was 2 GiB.
+- **Pack registration refuses ids that are not hex.**
+- **A bad AWS region is refused.** Without an `endpoint`, the region may hold only
+  lowercase letters, digits and `-`, because it becomes part of the host name.
+- **`endpoint = ""` means AWS S3** for the server too, as it did for the CLI.
+- **An interrupted large upload to S3, B2 or Spaces is aborted**, so its parts
+  no longer stay in the bucket and cost money.
+- **A proxied pack upload is checked against its id** and refused with 400 if it
+  does not match. Before, the wrong bytes were kept and blocked the real pack.
+- **An S3, B2 or Spaces reply without an object size is an error**, not size 0,
+  so a healthy pack is no longer taken for a truncated one.
+- **Waiting for gc is visible.** A command that has to wait says "waiting for gc
+  to finish" instead of appearing hung (not with `--quiet` or `--machine`).
+- **`fsck --max-objects` is reliable.** It limits delta objects too and reads the
+  same objects on every run. A run cut short says so and does not report
+  PERFECT. The check after `--repair` always reads everything.
+- **`gc --repack` follows long version histories once** instead of once per
+  object.
+- **`fetch` and `pull` update the list of branches that are not downloaded once,
+  under a lock.** `fetch --prune` removes a pruned branch from it. One branch
+  that cannot be written no longer stops the others.
+- **`reset --hard` says when its undo command cannot bring back the edits** it
+  discarded.
+- **A missing author identity on `lock` and `tag`** no longer talks about commit
+  authorship.
+- **Desktop: Retry is safer.** It never throws away unsaved work without asking
+  again, and it never acts on another repository than the one the action started
+  in.
+- **Desktop: a reset from History or the undo log is refused when the branch has
+  moved.** The app checks the repository, branch and latest version again before
+  it runs, also on Retry: "Nothing was changed: the current branch or its latest
+  version has changed, or could not be read."
+- **Desktop: an action started while another runs says "Still working on the
+  last action"** instead of doing nothing.
+- **Desktop: a refused server stop keeps you signed in.**
+- **Two commands on one computer no longer share temporary files**, in the
+  object store or for downloaded chunks. Two clones could use the same download
+  file, so one could store a cut-off chunk.
+- **Data that needs too much memory to decompress is reported as too large**,
+  not handed on still compressed.
 
 ## [v0.8.0-rc.1] - 2026-12-01
 

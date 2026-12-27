@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectFocusRing, expectNoAxeViolations } from './helpers'
 import { fixture, healthy, ipcCalls, ipcRelease, mockIpc, RECENT } from './ipc-mock'
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
 // Encryption can only be turned on before the first version exists.
 const UNBORN = (() => {
   const s = fixture<{ branch: object }>('status_empty')
@@ -27,7 +27,7 @@ const enc = (page: Page) => page.getByTestId('encryption')
 /** Nothing secret is on the page, in browser storage or in the activity list. */
 async function expectNoTrace(page: Page, ...secrets: string[]) {
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'Activity' }).click()
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Activity' }).click()
   const seen = await page.evaluate(() => document.body.innerText + JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }))
   for (const s of secrets) expect(seen).not.toContain(s)
 }
@@ -37,7 +37,7 @@ test.describe('Security: states', () => {
     await boot(page)
     await expect(account(page)).toContainText('Signed in as mira')
     await expect(account(page)).toContainText('mira@studio.example')
-    await expect(account(page).getByRole('list', { name: 'Projects you can reach' })).toContainText('trailer-cut')
+    await expect(account(page).getByRole('list', { name: 'Repositories you can reach' })).toContainText('trailer-cut')
     await expect(enc(page)).toContainText('This repository is encrypted.')
     await expect(enc(page)).toContainText('OS keychain')
     await expect(enc(page)).toContainText('Set up')
@@ -54,7 +54,7 @@ test.describe('Security: states', () => {
 
   test('signed out: sign in offered', async ({ page }) => {
     await boot(page, { auth_run: fixture('auth_out') })
-    await expect(account(page)).toContainText('You are not signed in to https://mediagit.studio.example.')
+    await expect(account(page)).toContainText('You are not signed in to https://takewhale.studio.example.')
     await expect(account(page).getByRole('button', { name: 'Sign in' })).toBeEnabled()
     await expectNoAxeViolations(page)
   })

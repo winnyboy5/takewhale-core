@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectFocusRing, expectNoAxeViolations } from './helpers'
 import { fixture, healthy, ipcCalls, ipcRelease, mockIpc, RECENT, showHandler } from './ipc-mock'
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
 const SECOND = '0001000100010001000100010001000100010001'
 
 const detail = (page: Page) => page.getByTestId('commit-detail')
@@ -12,6 +12,7 @@ async function boot(page: Page, route: string, heading: string, commands: Record
   await mockIpc(page, {
     commands: healthy({
       repo_log: fixture('log_graph'),
+      branch_list: fixture('branches'),
       repo_extract: { path: '/tmp/p.png', size: 1363148 },
       repo_reset: fixture('reset_ok'),
       repo_reset_hard: { mode: 'hard', oid: SECOND, unstaged: null },
@@ -29,7 +30,7 @@ async function boot(page: Page, route: string, heading: string, commands: Record
 
 /** History with the second version selected, so the undo target differs from HEAD. */
 async function history(page: Page, commands: Record<string, unknown> = {}, scripts: Record<string, unknown[]> = {}) {
-  await boot(page, '/history', 'History', commands, scripts)
+  await boot(page, '/history', 'Versions', commands, scripts)
   await expect(page.getByRole('option')).toHaveCount(11)
   await page.getByRole('option').nth(1).click()
   await expect(undoMenu(page)).toBeEnabled()
@@ -77,7 +78,7 @@ test.describe('Undo: menu and dialogs', () => {
   test('move back, keep changes in files: mixed reset', async ({ page }) => {
     await history(page)
     await choose(page, 'Move branch back here, keep changes in my files')
-    await expect(page.getByRole('alertdialog')).toContainText('not yet staged')
+    await expect(page.getByRole('alertdialog')).toContainText('not yet included')
     await page.getByRole('alertdialog').getByRole('button', { name: 'Move branch back' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'repo_reset')).map((c) => c.args.mode)).toEqual(['mixed'])
   })
@@ -104,6 +105,11 @@ test.describe('Undo: menu and dialogs', () => {
     await expect(banner).toContainText('1 file clashes (art/hero_preview.png)')
     await expectNoAxeViolations(page)
     await banner.getByRole('button', { name: 'Abandon undo' }).click()
+    const ask = page.getByRole('alertdialog')
+    await expect(ask).toContainText('are lost')
+    expect(await ipcCalls(page, 'repo_revert_control')).toHaveLength(0)
+    await expectNoAxeViolations(page)
+    await ask.getByRole('button', { name: 'Abandon undo' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'repo_revert_control')).map((c) => c.args.action)).toEqual(['abort'])
     await expect(banner).toHaveCount(0)
   })
@@ -268,5 +274,46 @@ test.describe('History: copy a version to a branch', () => {
     await expect.poll(async () => (await ipcCalls(page, 'pick_start')).length).toBe(2)
     const second = (await ipcCalls(page, 'pick_start'))[1]!.args as { opts?: { onto?: string } }
     expect(second.opts?.onto).toBeUndefined()
+  })
+})
+
+test.describe('#231 Undo on the success toast', () => {
+  const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film') }
+  const toast = (page: import('@playwright/test').Page) => page.locator('.tw-toast').filter({ has: page.getByRole('button', { name: 'Undo' }) })
+
+  test('after saving a version, Undo moves back to the one before', async ({ page }) => {
+    await mockIpc(page, {
+      commands: healthy({ repo_commit: { oid: 'new', branch: 'main', summary: 'x' }, repo_reset: {} }),
+      storage: REPO,
+      handlers: {
+        repo_log: `(a, calls) => ({ commits: [calls.some((c) => c.cmd === 'repo_commit') ? { oid: 'new', parents: ['old'] } : { oid: 'old', parents: [] }], refs: [] })`,
+        branch_list: `(a) => ({ current: 'main', branches: a.remote ? [] : [{ name: 'main', oid: 'new', remote: false, upstream: null, ahead: null }] })`,
+      },
+    })
+    await page.goto('/#/changes')
+    await page.getByLabel('Message').fill('Grade pass')
+    await page.getByRole('button', { name: 'Save version' }).click()
+    await toast(page).getByRole('button', { name: 'Undo' }).click()
+    await expect(page.getByText('Undone. The files are included again.').first()).toBeVisible()
+    expect((await ipcCalls(page, 'repo_reset')).map((c) => c.args)).toEqual([{ repo: '/repos/hero-film', rev: 'old', mode: 'soft' }])
+  })
+
+  test('after switching branch, Undo switches back', async ({ page }) => {
+    await mockIpc(page, {
+      commands: healthy({ branch_switch: {} }),
+      storage: REPO,
+      handlers: {
+        branch_list: `(a, calls) => {
+          const to = calls.filter((c) => c.cmd === 'branch_switch').at(-1)?.args.name ?? 'main'
+          const b = (name) => ({ name, oid: 'o-' + name, remote: false, protected: false, upstream: null, ahead: null, behind: null })
+          return { current: to, branches: a.remote ? [] : [b('main'), b('feature/grade')] }
+        }`,
+      },
+    })
+    await page.goto('/#/branches')
+    await page.locator('[data-branch="feature/grade"]').getByRole('button', { name: 'Switch to', exact: true }).click()
+    await toast(page).getByRole('button', { name: 'Undo' }).click()
+    await expect(page.getByText('Switched to main').first()).toBeVisible()
+    expect((await ipcCalls(page, 'branch_switch')).map((c) => c.args.name)).toEqual(['feature/grade', 'main'])
   })
 })

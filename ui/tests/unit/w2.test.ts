@@ -520,3 +520,94 @@ describe('compare store', () => {
     expect(c.error?.message).toBe('bad version')
   })
 })
+
+describe('a reset confirmed after the repository moved', () => {
+  const at = (current: string | null, oid: string) => {
+    api.branchList.mockResolvedValue({ current, branches: [] })
+    api.log.mockResolvedValue({ commits: [{ oid }], refs: [] })
+  }
+
+  it.each([
+    ['another branch was switched to', 'main', 'fx', 'aa', 'aa', 'soft' as const],
+    ['a new version was saved', 'main', 'main', 'aa', 'cc', 'mixed' as const],
+    ['a detached HEAD moved', null, null, 'aa', 'cc', 'hard' as const],
+  ])('%s: nothing is reset and it says why', async (_n, branch, later, oid, newOid, mode) => {
+    open()
+    at(branch, oid)
+    const u = useUndoStore()
+    u.ask({ kind: 'reset', mode, rev: 'abcd' })
+    await Promise.resolve()
+    await Promise.resolve()
+    at(later, newOid)
+    expect(await u.confirm()).toBe(false)
+    expect(api.reset).not.toHaveBeenCalled()
+    expect(api.resetHard).not.toHaveBeenCalled()
+    expect(u.error?.message).toBe(REFUSED)
+  })
+
+  const REFUSED = 'Nothing was changed: the current branch or its latest version has changed, or could not be read.'
+  const settled = () => new Promise((r) => setTimeout(r))
+
+  it('the repository is switched while the check is still reading: nothing is reset', async () => {
+    const repo = open()
+    at('main', 'aa')
+    const u = useUndoStore()
+    u.ask({ kind: 'reset', mode: 'soft', rev: 'abcd' })
+    await settled()
+    let answer!: (v: unknown) => void
+    api.branchList.mockReturnValue(new Promise((r) => (answer = r)))
+    const done = u.confirm()
+    await settled()
+    expect(u.busy).toBe(true)
+    repo.path = '/repos/other'
+    answer({ current: 'main', branches: [] })
+    expect(await done).toBe(false)
+    expect(api.reset).not.toHaveBeenCalled()
+  })
+
+  it('a failed reset has no Retry in the activity list; its banner asks again', async () => {
+    open()
+    at('main', 'aa')
+    api.reset.mockRejectedValueOnce({ code: 'error', message: 'index is locked' })
+    const u = useUndoStore()
+    u.ask({ kind: 'reset', mode: 'soft', rev: 'abcd' })
+    expect(await u.confirm()).toBe(false)
+    at('main', 'cc')
+    expect(useOpsStore().ops.find((o) => o.status === 'failed')!.retry).toBeUndefined()
+    u.retry!()
+    await settled()
+    expect(u.open).toBe(true)
+    expect(api.reset).toHaveBeenCalledTimes(1)
+  })
+
+  it('a second action while one runs says so, once however often it is clicked', async () => {
+    const { useToast } = await import('@/components/useToast')
+    useToast().items.value.forEach((t) => useToast().dismiss(t.id))
+    open()
+    at('main', 'aa')
+    let finish!: () => void
+    api.reset.mockReturnValue(new Promise<void>((r) => (finish = r)))
+    const u = useUndoStore()
+    u.ask({ kind: 'reset', mode: 'soft', rev: 'abcd' })
+    const first = u.confirm()
+    await settled()
+    expect(await u.confirm()).toBe(false)
+    expect(await u.confirm()).toBe(false)
+    expect(useToast().items.value.filter((t) => t.title === 'Still working on the last action').map((t) => t.kind)).toEqual(['info'])
+    expect(api.reset).toHaveBeenCalledTimes(1)
+    finish()
+    await first
+  })
+
+  it('the branch cannot be read at confirm: nothing is reset', async () => {
+    open()
+    at('main', 'aa')
+    const u = useUndoStore()
+    u.ask({ kind: 'reset', mode: 'soft', rev: 'abcd' })
+    await settled()
+    api.branchList.mockRejectedValue({ code: 'error', message: 'locked' })
+    expect(await u.confirm()).toBe(false)
+    expect(api.reset).not.toHaveBeenCalled()
+    expect(u.error?.message).toBe(REFUSED)
+  })
+})

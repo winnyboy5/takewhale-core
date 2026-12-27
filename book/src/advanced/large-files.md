@@ -1,223 +1,184 @@
-# Large File Optimization
+# Large Files
 
-Strategies for handling very large files — video masters, high-resolution image sequences, 3D scene files, and game assets.
+This page explains how Takewhale stores very large files, such as video masters, image sequences, 3D scenes and game assets.
+Read it when you work with files of many gigabytes, or when you want to tune speed and memory.
 
-## How MediaGit Handles Large Files
+You do not need any setting to start.
+Takewhale picks the right handling from the file size and type.
 
-MediaGit automatically adapts its behavior based on file size and type. For
-formats without a dedicated parser, content-defined chunking (FastCDC) scales
-its average chunk size with the file size:
+## How a large file is stored
 
-| File size | Average chunk (range) |
-|-----------|------------------------|
-| < 100 MB | 1 MB (512 KB – 4 MB) |
-| 100 MB – 10 GB | 2 MB (1 – 8 MB) |
-| 10 GB – 100 GB | 4 MB (1 – 16 MB) |
-| > 100 GB | 8 MB (1 – 32 MB) |
+Takewhale splits a large file into chunks.
+A chunk is a piece of the file, named by the hash of its bytes.
+A manifest lists the chunks in order, so Takewhale can rebuild the file.
+When you push, Takewhale bundles chunks into packs to send fewer, bigger files.
 
-Formats with a dedicated structure-aware parser split at container
-boundaries instead of the generic size tiers above:
+The diagram shows the path from your file to the server.
 
-| Format | Chunker |
-|--------|---------|
-| MP4 / MOV / M4V / M4A / 3GP | Streaming, frame-aligned at any file size (video samples of 256 KiB or more become their own chunk) |
-| MKV / WebM | Matroska EBML-aware |
-| AVI | RIFF-aware |
-| GLB / glTF / OBJ / STL / PLY / FBX | 3D-model structure-aware |
-| Blender (`.blend`) | BHEAD block walker |
-| PSD / AI / PDF / EPS / INDD | Generic FastCDC, but with small creative-container params (1 MB avg / 512 KB–4 MB) so re-sync after an embedded-stream shift stays quick |
-| PDF / AI / Figma (`.fig`) / Sketch / XD / IDML | Stream-boundary cuts: forced cuts at embedded-stream boundaries (PDF `stream`/`endstream`, ZIP local headers), FastCDC inside each segment. On by default; `MEDIAGIT_STREAM_CUTS=0` disables it (v0.6.0-rc.1) |
+```mermaid
+flowchart LR
+    A["Large file"] --> B["Chunks<br/>(64 MiB max each)"]
+    B --> C["Manifest<br/>(chunk list)"]
+    B --> D["Packs<br/>(64 MiB, 1024 chunks max)"]
+    C --> E["Server storage"]
+    D --> E
+```
 
-The MP4/MOV family is not subject to the size cap; malformed or fragmented
-(`moof`) files fall back to the previous path, and
-`MEDIAGIT_VIDEO_CHUNKER=cdc` restores plain content-defined chunking. The other
-structure-aware parsers fall back to plain FastCDC above
-`MEDIAGIT_CONTAINER_CHUNK_CAP_MB` (default 100 MB) or if parsing fails.
-Stream-boundary cuts follow the same cap, and files under 5 MiB (stored whole) are not cut.
+- A chunk that already exists is stored only once, in any file or version.
+- On push, chunks the server already has are not sent again.
+- A chunk similar to an earlier one may be stored as a difference. See [Store only the differences](#store-only-the-differences).
 
-No configuration is required. MediaGit detects file size and type automatically.
+## Limits
 
----
+| Thing | Limit | Where it comes from |
+|-------|-------|---------------------|
+| One chunk | 64 MiB | Every chunker stays within this. A bigger piece is cut into 64 MiB parts. |
+| One chunk upload to the server | 64 MiB plus 64 KiB and 5 bytes | Room for one chunk with its header and compression. Larger gets `413`. |
+| One manifest upload | 256 MiB | Enough for files of several terabytes |
+| Any other request | 2 GiB | The server's general body limit |
+| One pack | 64 MiB or 1024 chunks | `TAKEWHALE_PACK_BYTES` and `TAKEWHALE_PACK_CHUNKS` |
+| One file | No set limit | Your disk and network |
 
-## Parallel Ingestion
+## When a file is split
 
-The single most effective optimization for large files is parallelism. MediaGit uses all CPU cores by default:
+Only files over a size limit are split.
+The limit is 5 MiB or 10 MiB, depending on the type.
+Already compressed types, such as JPEG, PNG, MP3 and ZIP, are never split.
+
+See [File Formats](../reference/file-formats.md#when-a-file-is-split-into-chunks) for the full table.
+To turn splitting off for one command, use `takewhale add --no-chunking`.
+
+## How big is a chunk
+
+Most files are split by their content.
+The average chunk size grows with the file, so a huge file does not make millions of chunks.
+
+| File size | Average chunk | Smallest to largest |
+|-----------|---------------|---------------------|
+| Up to 100 MB | 1 MiB | 512 KiB to 4 MiB |
+| 100 MB to 10 GB | 2 MiB | 1 MiB to 8 MiB |
+| 10 GB to 100 GB | 4 MiB | 1 MiB to 16 MiB |
+| Over 100 GB | 8 MiB | 1 MiB to 32 MiB |
+
+Some formats use their own chunker instead:
+
+- **MP4, MOV, M4V, M4A, 3GP:** each video frame of 256 KiB or more becomes one chunk. The rest is split by content, with chunks of at most 4 MiB. This works at any file size.
+- **MKV, WebM, AVI, GLB, glTF, OBJ, STL, PLY, Blender:** split at the file's own structure, up to 100 MiB. Larger files are split by content.
+- **PSD, AI, PDF, InDesign and other layout files:** split by content with small chunks, about 1 MiB, so an edit stays cheap.
+
+`TAKEWHALE_CONTAINER_CHUNK_CAP_MB` changes the 100 MiB cap.
+`TAKEWHALE_VIDEO_CHUNKER=cdc` turns off frame chunking for the MP4 family.
+
+## Add many files faster
+
+`takewhale add` works on several files at once.
 
 ```bash
-# Default: uses all cores
-mediagit add assets/
+# Default: one worker per CPU core, up to 8
+takewhale add assets/
 
-# Explicit job count (match to your I/O bandwidth, not just CPU count)
-mediagit add --jobs 8 assets/
+# Choose the number of workers
+takewhale add --jobs 4 assets/
 
-# Disable for debugging or resource-constrained systems
-mediagit add --no-parallel assets/
+# One file at a time, for debugging or a small machine
+takewhale add --no-parallel assets/
 ```
 
-**Expected throughput (release build, measured staging throughput):**
+> **Tip:** For very large files, the disk is often slower than the CPU.
+> More workers do not help then. Try a lower `--jobs` on a slow disk.
 
-| File type | Throughput |
-|-----------|-----------|
-| Pre-compressed (MP4, MOV, JPEG, USDZ) | 25–240 MB/s — store-mode, zero CPU overhead |
-| Compressible (PSD, TIFF, WAV) | 2–120 MB/s — Zstd compression + optional chunking |
-| Chunked large files (GLB, FLAC, AI) | 1.9–5.2 MB/s — CDC chunking + delta encoding |
+## Control memory
 
-For very large files (10–100 GB), I/O tends to be the bottleneck rather than CPU. Use SSDs and tune `--jobs` to match your disk's sequential read throughput divided by average chunk size.
+`add` keeps memory use bounded.
+These environment variables set the limits.
 
----
+| Variable | What it limits | Default |
+|----------|----------------|---------|
+| `TAKEWHALE_ADD_MAX_INFLIGHT_BYTES` | Bytes of files processed at once | 512 MiB |
+| `TAKEWHALE_ADD_INFLIGHT_MB` | MiB of chunks waiting to be written, per file | 128 |
+| `TAKEWHALE_CHUNK_CACHE_BYTES` | Chunks kept so a similar chunk can be stored as a difference | 128 MiB |
+| `TAKEWHALE_ODB_CACHE_MB` | Objects kept in memory | 512 |
 
-## Adding a 1 TB Media Collection
-
-A 1 TB media collection with 16 CPU cores and an SSD:
+On a machine with little memory, lower them:
 
 ```bash
-# Time depends on the content mix: store-mode media stages at up to about 240 MB/s, chunked media at 2–5 MB/s (BENCHMARKS.md, README Performance)
-mediagit add --jobs 16 /media/collection/
+export TAKEWHALE_ODB_CACHE_MB=256
+export TAKEWHALE_ADD_MAX_INFLIGHT_BYTES=268435456
 ```
 
-Progress is shown per-file and per-chunk. The parallel pipeline:
+> **Tip:** A smaller chunk cache can store a few more chunks in full.
+> Your data is always correct. Only the space saved changes.
 
-1. File-level: multiple files processed concurrently (bounded semaphore)
-2. Chunk-level: each file's chunks compressed and stored in parallel (async-channel producer-consumer)
+## Store only the differences
 
----
+When a chunk is similar to one already stored, Takewhale may store only the difference.
+This is called a delta.
 
-## Memory Usage for Large Files
+- A file needs a minimum similarity before Takewhale tries a delta. It is 15% for PSD, AI and PDF, 20% for Office files, 85% for code, and 30% for most other types.
+- A chain of deltas is at most 10 steps long, so reading a version stays fast.
+- `takewhale gc --repack` can store older versions as differences from newer ones. It runs only when you ask.
 
-Each worker holds one uncompressed chunk in memory. Chunk sizes are approximately:
+See [Delta Compression](../guides/delta-compression.md) for more.
 
-- FastCDC medium: 4–32 MB per chunk
-- StreamCDC (>100 MB files): 1–8 MB per chunk (adaptive by file size)
+## Get only the files you need
 
-With `--jobs 16` and 32 MB average chunk size, expect ~512 MB peak memory during add.
-
-Tune the object cache separately from worker memory. It is an **environment
-knob, not a config key** — `[performance.cache]` was removed in
-`config_version` 4 because nothing ever read it:
+A big repository does not have to come down whole.
 
 ```bash
-export MEDIAGIT_ODB_CACHE_MB=1024        # 1 GiB — repositories with many reads
-export MEDIAGIT_CHUNK_CACHE_BYTES=536870912   # 512 MiB delta-base cache (used by add)
+# History and small files now, large files when you open them
+takewhale clone --partial https://host/project
+
+# Only some folders
+takewhale clone --sparse shots,props https://host/project
 ```
 
-Reduce if your system has less than 8 GB RAM:
+With both flags, large files outside the chosen folders are never downloaded.
+See [takewhale clone](../cli/clone.md) and [sparse checkout](../cli/sparse-checkout.md).
+
+## Cloud storage tips
+
+Change how many transfers run at once:
 
 ```bash
-export MEDIAGIT_ODB_CACHE_MB=256
+export TAKEWHALE_UPLOAD_CONCURRENCY=32     # default 32
+export TAKEWHALE_DOWNLOAD_CONCURRENCY=32   # default 32 (24 for pack reads)
+export TAKEWHALE_HTTP_POOL_MAX=64          # default 64
 ```
 
-Defaults are 512 MiB (`MEDIAGIT_ODB_CACHE_MB`) and 128 MiB
-(`MEDIAGIT_CHUNK_CACHE_BYTES`). See [Environment Variables](../reference/environment.md).
+The first two can also be set in `config.toml` under `[performance]`.
 
----
+- Put the bucket in the same region as your machines.
+- On a slow link, raise `TAKEWHALE_DATA_READ_TIMEOUT_SECS` (default 300). It counts time with no bytes, not the whole transfer.
+- If the server answers `503`, it is busy. Takewhale waits for `Retry-After` and tries again by itself.
 
-## Cloud Backend Tips for Large Files
+For a local folder, `sync = true` under `[storage]` waits for the disk after each write.
+It is safer after a crash, but slower.
 
-### S3 / MinIO
+## Clean up and check
 
-Increase connection pool and concurrency for large parallel uploads:
+Free space after you delete branches or files:
 
 ```bash
-MEDIAGIT_UPLOAD_CONCURRENCY=32    # parallel chunk uploads (default 32)
-MEDIAGIT_DOWNLOAD_CONCURRENCY=32  # parallel chunk downloads (default 32; pack range reads 24)
-MEDIAGIT_HTTP_POOL_MAX=64         # idle connections kept per host (default 64)
+takewhale gc
 ```
 
-Equivalent `config.toml` keys exist for the first two
-(`[performance] upload_concurrency` / `download_concurrency`). There is no
-`max_concurrency` key and no `[performance.connection_pool]` section — both were
-removed in v0.4.0 because nothing read them.
-
-Use a bucket in the same region as your workstation or CI runner.
-
-### Azure Blob
-
-The Azure backend uses block upload for large objects. Increase timeout if uploads fail:
+Also bundle loose objects into packs:
 
 ```bash
-MEDIAGIT_DATA_READ_TIMEOUT_SECS=1800
+takewhale gc --repack
 ```
 
-### Local Filesystem
-
-For local storage of very large repos, `sync = true` ensures data safety on crash at the cost of ~30% write throughput:
-
-```toml
-[storage]
-backend = "filesystem"
-base_path = "./data"
-sync = false   # set true for critical data
-```
-
----
-
-## Delta Encoding for Large Files
-
-MediaGit applies delta encoding when a new version of a file has chunks similar to the stored version. For large files, delta encoding can reduce storage from GB to MB per revision:
-
-```
-v1.psd: 500 MB (base)
-v2.psd:  15 MB (delta — only changed layers stored)
-v3.psd:   8 MB (delta — minor touch-up)
-Total:  523 MB (vs 1,500 MB without delta)
-```
-
-Delta chains are capped at depth 10 to prevent slow reads. After 10 revisions, the next version is stored as a new base.
-
-Chain depth is limited when data is written; `mediagit gc` only reclaims unreachable objects.
-
----
-
-## Garbage Collection
-
-After deleting branches or files containing large objects, run GC to reclaim storage:
+Check that everything is intact:
 
 ```bash
-mediagit gc
+takewhale fsck
+takewhale verify --checksums
 ```
 
-To also pack loose objects into pack files:
+## See also
 
-```bash
-mediagit gc --repack
-```
-
----
-
-## Integrity Verification
-
-After adding very large files, verify chunk integrity:
-
-```bash
-# Quick checksum check
-mediagit fsck
-
-# Full chunk-level verification (slower)
-mediagit verify --checksums
-```
-
----
-
-## File Format Recommendations
-
-| File type | Notes |
-|-----------|-------|
-| **MP4 / MOV / MKV** | Already compressed; stored as-is. Deduplication works at GOP level. |
-| **JPEG / PNG / WebP** | Already compressed; stored as-is. No re-compression overhead. |
-| **PSD / PSB** | FastCDC with small creative-container chunk params + Zstd Default. Excellent delta savings per revision. |
-| **TIFF (uncompressed)** | Zstd compresses well. Large but effective delta encoding. |
-| **EXR** | Uncompressed or lightly compressed raster; Zstd Best (stored raw if output is not smaller). |
-| **WAV / AIFF** | FastCDC; Zstd Best (about 40–60% on uncompressed audio). |
-| **PDF / AI / InDesign** | PDF containers with internal compression; PDF and AI get zstd (Default; raw if output is larger), InDesign is stored as-is. |
-| **ZIP / DOCX / XLSX** | ZIP containers; stored as-is. |
-| **3D (OBJ, FBX, GLB, STL)** | Binary 3D data; Zstd Best compression applied. |
-
----
-
-## See Also
-
-- [Performance Optimization](../guides/performance.md)
-- [Delta Compression Guide](../guides/delta-compression.md)
+- [File Formats](../reference/file-formats.md)
+- [Performance](../guides/performance.md)
 - [Storage Backend Configuration](../guides/storage-config.md)
-- [mediagit add](../cli/add.md)
-- [mediagit gc](../cli/gc.md)
+- [takewhale add](../cli/add.md)
+- [takewhale gc](../cli/gc.md)

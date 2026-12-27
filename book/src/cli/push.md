@@ -1,116 +1,149 @@
-# mediagit push
+# takewhale push
 
-Update remote references and send the objects needed to satisfy them.
+`push` sends your saved versions to a server, so other people can get them. You need it after you save work that others should see.
 
-## Synopsis
+## When to use it
+
+- You saved one or more versions and want them on the server.
+- You made a new branch and want to publish it.
+- You want to remove a branch from the server.
+
+## Usage
 
 ```bash
-mediagit push [OPTIONS] [REMOTE] [REFSPEC]...
+takewhale push [OPTIONS] [REMOTE] [REFSPEC]...
 ```
 
-## Description
+- `REMOTE` is the remote name or URL. The default is `origin`.
+- `REFSPEC` is what to send, for example `main` or `main:main`. A bare name is read as a branch first, then as a tag.
+- With no `REFSPEC`, Takewhale sends the branch you are on.
 
-Pushes local commits to `REMOTE` (default `origin`), updating the remote's
-refs to point at the new commits and uploading whatever objects the remote is
-missing. With no `REFSPEC`, pushes the branch HEAD currently points to.
+## How a push works
 
-`REFSPEC` accepts bare names, which are resolved as a branch (`refs/heads/*`)
-first and a tag (`refs/tags/*`) if no matching branch exists locally.
+This picture shows the steps of one push.
 
-Chunk data is uploaded to the storage backend, deduplicated against what the
-remote already has. If the repository is encrypted, its key is escrowed with
-the remote before the first object is uploaded.
+```mermaid
+flowchart LR
+    A["Your versions"] --> B["Find what the server lacks"]
+    B --> C["Upload missing data"]
+    C --> D["Server moves branch"]
+    D --> E["Update your tracking ref"]
+```
 
-Pushing a new, non-default branch (i.e. not `main`/`master`) without
-`-u`/`--set-upstream` or `--no-track` is refused with a suggestion to rerun
-with `-u`. The message is "Branch 'x' is not on the server yet." followed by
-`mediagit push -u <remote> <branch>`. Under `--machine` the error code is
-`no_upstream`.
+1. Takewhale works out which data the server does not have yet.
+2. It uploads only that data. Data the server already has is skipped.
+3. The server moves the branch. A push of several branches is all or nothing on the server.
+4. Takewhale updates your tracking ref, `refs/remotes/<remote>/<branch>`, for each branch the server accepted.
 
-If the remote is not set up, `push` fails with the machine error code
-`remote_missing`. `pull` and `fetch` do the same.
+If the repository is encrypted, Takewhale gives the remote its key before the first upload.
 
-## Options
+## Flags
 
-| Flag | Description |
-|---|---|
-| `-a`, `--all` | Push every local branch |
-| `--tags` | Also push every local tag |
-| `--follow-tags` | Also push tags that are ancestors of a pushed branch tip |
-| `--dry-run` | Report what would be pushed without sending anything |
-| `-f`, `--force` | Force-update remote refs, ignoring divergence |
-| `--force-with-lease` | Force-update, but refuse if the remote branch is no longer where this clone last saw it (`refs/remotes/<remote>/<branch>`). Fetch first if there is no such ref. Branches only |
-| `-d`, `--delete` | Delete the given ref(s) on the remote; requires at least one `REFSPEC` |
-| `-u`, `--set-upstream` | Record the pushed branch's upstream as `REMOTE`/branch |
-| `--no-track` | Push a new branch without setting an upstream |
-| `-q`, `--quiet` | Suppress non-error output |
-| `-v`, `--verbose` | Print remote URL, refspecs, and per-ref detail |
-| `--repair` | Strong-verify (BLAKE3) every chunk reachable from the pushed refs and force re-upload any the remote reports as corrupted, using the local repo as source of truth. Runs even when refs are already up to date |
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
+| Flag | What it does | Default |
+|---|---|---|
+| `-a`, `--all` | Push every local branch. | Off |
+| `--tags` | Also push every local tag. | Off |
+| `--follow-tags` | Also push tags that point into the history you push. | Off |
+| `--dry-run` | Show what would be sent. Nothing is sent. | Off |
+| `-f`, `--force` | Move the server branch even if your history does not include it. This can delete other people's work. | Off |
+| `--force-with-lease` | Force, but only if the server branch is still where your tracking ref says. Branches only. | Off |
+| `-d`, `--delete` | Delete the named branch on the server. Needs at least one name. | Off |
+| `-u`, `--set-upstream` | Remember this remote and branch as the upstream. | Off |
+| `--no-track` | Push a new branch without setting an upstream. | Off |
+| `--repair` | Re-check every chunk the pushed history uses, with a full BLAKE3 hash. Re-upload any chunk the server says is damaged. Runs even when nothing else needs sending. | Off |
+| `-q`, `--quiet` | Print only errors. | Off |
+| `-v`, `--verbose` | Also print the remote URL, refspecs and per-branch detail. | Off |
+
+The global flags `-C`, `--color` and `--machine` work here too.
 
 ## Examples
 
-### Push the current branch
+### Send the branch you are on
 
 ```bash
-mediagit push
+takewhale push
 ```
 
-### Push a new branch and track it
+### Publish a new branch
 
 ```bash
-mediagit push -u origin feature/video-optimization
+takewhale push -u origin feature/hero-shot
 ```
 
-### Push every branch
+With no `REFSPEC`, a new branch other than `main` or `master` needs `-u` or `--no-track` the first time.
+
+### Send every branch and tag
 
 ```bash
-mediagit push --all
+takewhale push --all --tags
 ```
 
-### Push tags reachable from what's being pushed
+### Force safely after a rebase
 
 ```bash
-mediagit push --follow-tags
+takewhale push --force-with-lease
 ```
 
-### Force-push safely
+If someone pushed since your last fetch, the push is refused and nothing changes on the server. Run `takewhale fetch`, look at their work, then try again.
+
+### Delete a branch on the server
 
 ```bash
-mediagit push --force-with-lease
+takewhale push origin --delete feature/old-branch
 ```
 
-If someone pushed since your last fetch, the push is refused and nothing on the
-server changes. Run `mediagit fetch`, look at their work, then try again.
-
-### Delete a remote branch
+### Check before sending
 
 ```bash
-mediagit push origin --delete feature/old-branch
+takewhale push --dry-run
 ```
 
-### Preview without sending
+### Fix a damaged chunk on the server
 
 ```bash
-mediagit push --dry-run
+takewhale push --repair
 ```
 
-### Re-verify and repair remote chunks
+Use this when you think the server holds a broken chunk. Your local copy is the source of truth.
 
-```bash
-mediagit push --repair
-```
+Takewhale repairs everything it can. If something cannot be repaired, the command ends with a non-zero exit code.
+The message shows how many objects were repaired, how many were not, and their first IDs.
+Run the same command on another computer that still has the files.
 
-Use this after a remote is suspected to hold a corrupted chunk (e.g. from an
-interrupted or poisoned upload) — it runs even if every ref is already
-up to date, which ordinary push dedup would otherwise skip.
+With `--machine`, the error code is `unrepairable`, and `details` holds the counts and IDs.
 
-## See Also
+## Partial clones
 
-- [mediagit pull](./pull.md) - Fetch and merge from remote
-- [mediagit fetch](./fetch.md) - Download from remote
-- [mediagit remote](./remote.md) - Manage remote repositories
-- [mediagit branch](./branch.md) - Manage branches
+A partial clone (made with `clone --partial`) does not hold every large file. So these limits apply:
+
+- You can push only to the remote you cloned from.
+- If that remote's URL now points at another server, the push is refused. Clone again from that server.
+- `--repair` is refused. Run it from a full clone.
+
+## Busy or slow servers
+
+- When the server is busy it answers 503 with a wait time. Takewhale waits and tries again.
+- Safe requests also retry after network errors.
+- Retries stop after `TAKEWHALE_RETRY_BUDGET_SECS` seconds. The default is 120.
+- Branch moves, locks and the start or end of a multipart upload are never retried.
+
+## Common errors
+
+| Message | What to do |
+|---|---|
+| `Branch '<name>' is not on the server yet.` | Run `takewhale push -u origin <name>`. Under `--machine` the code is `no_upstream`. |
+| Remote not set up (code `remote_missing`) | Add it with `takewhale remote add origin <url>`. |
+| `--force-with-lease: no remote-tracking ref for '<remote>/<branch>'` | Run `takewhale fetch <remote>` first. |
+| `--force-with-lease only supports branches` | Use it with a branch, not a tag. |
+| `HEAD is detached, please specify a refspec` | Name the branch, for example `takewhale push origin main`. |
+| `Nothing to push - no commits yet` | Save a version first with `takewhale commit`. |
+| `Push failed: ... (already applied: ...)` | A storage error stopped the push part way. The listed branches did move, and their tracking refs are updated. Fix the cause and push again. |
+| A 413 answer that names a size limit | One piece of data is larger than the server accepts. The message names the limit. |
+| `this is a partial clone of '<remote>'` | Push to that remote instead. |
+
+## See also
+
+- [takewhale pull](./pull.md): get versions from a server
+- [takewhale fetch](./fetch.md): download without changing your files
+- [takewhale remote](./remote.md): manage remotes
+- [takewhale branch](./branch.md): manage branches

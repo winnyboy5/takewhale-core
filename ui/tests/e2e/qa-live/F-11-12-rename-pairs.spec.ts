@@ -16,7 +16,7 @@ test('F-11 Rename a 1.7 GB file and move a folder', async () => {
   const rec = await Recorder.start('F-11', 'rename-move', { gui: true })
   const page = rec.page!
   const repo = ensureBig((s) => rec.note(s))
-  await rec.cli(repo, ['reset', '--hard', 'HEAD'], { quietFrame: true })
+  await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'], { quietFrame: true })
   const ls = async () => (JSON.parse((await rec.cli(repo, ['ls-files', '--machine'], { quietFrame: true })).stdout) as { data: { files: LsFile[] } }).data.files
   const before = await ls()
   rec.note(`work\\big holds ${before.length} files, ${mb(before.reduce((n, f) => n + f.size, 0))}; free disk ${freeGb()} GB`)
@@ -24,7 +24,7 @@ test('F-11 Rename a 1.7 GB file and move a folder', async () => {
   for (const f of before) want[f.path] = await sha256(join(repo, f.path))
   const big = before.reduce((a, b) => (b.size > a.size ? b : a))
   const folder = dirname(before.find((f) => f.path !== big.path && dirname(f.path) !== dirname(big.path))?.path ?? before[0]!.path)
-  const store0 = dirSize(join(repo, '.mediagit'))
+  const store0 = dirSize(join(repo, '.takewhale'))
   const newBig = join(dirname(big.path), `renamed_${big.path.split('/').pop()}`).replace(/\\/g, '/')
   rec.note(`biggest file: ${big.path} (${mb(big.size)}); folder to move: ${folder}; store ${mb(store0)}`)
 
@@ -58,7 +58,7 @@ test('F-11 Rename a 1.7 GB file and move a folder', async () => {
   rec.check(!/^( D|\?\?)/m.test(st2.stdout), 'add --all stages both sides of every rename', st2.stdout.slice(0, 300))
   r = await rec.cli(repo, ['commit', '-m', 'Rename the hero plate, archive a folder'])
   rec.check(r.code === 0, 'commit works', out(r).slice(-200))
-  const store1 = dirSize(join(repo, '.mediagit'))
+  const store1 = dirSize(join(repo, '.takewhale'))
   rec.note(`store after the rename commit: ${mb(store1)} (grew ${mb(store1 - store0)})`)
   rec.check(store1 - store0 < 20 * 1048576, 'a rename stores no new file data (store grows under 20 MB)', mb(store1 - store0))
   r = await rec.cli(repo, ['show', 'HEAD'])
@@ -95,7 +95,7 @@ test('F-12 Edited pairs: v1 to v4 of the same file', async () => {
   const versions: { oid: string; want: Record<string, string> }[] = []
   const table: string[] = []
   let raw = 0
-  const store = () => dirSize(join(repo, '.mediagit'))
+  const store = () => dirSize(join(repo, '.takewhale'))
   for (let v = 0; v < 4; v++) {
     const s0 = store()
     let stepRaw = 0
@@ -129,19 +129,19 @@ test('F-12 Edited pairs: v1 to v4 of the same file', async () => {
 
   // --- every version must come back byte for byte
   for (const [i, ver] of [...versions.entries()].reverse()) {
-    const r = await rec.cli(repo, ['reset', '--hard', ver.oid])
+    const r = await rec.cli(repo, ['reset', '--hard', '--yes', ver.oid])
     rec.check(r.code === 0, `checkout of v${i + 1} works (${r.ms} ms, peak ${r.peakMb.toFixed(0)} MB)`, out(r).slice(-300))
     await hashCompare(rec, repo, ver.want, `v${i + 1} equals its originals`)
   }
   const tip = versions[versions.length - 1]!
-  await rec.cli(repo, ['reset', '--hard', tip.oid])
+  await rec.cli(repo, ['reset', '--hard', '--yes', tip.oid])
   await restoreCheck(rec, repo, tip.want)
 
   // --- gc must not break the delta chains
   const g = await rec.cli(repo, ['gc'])
   rec.note(`gc: exit ${g.code}, ${g.ms} ms, store ${mb(store())}: ${out(g).replace(/\n+/g, ' / ').slice(-300)}`)
   for (const [i, ver] of versions.entries()) {
-    const r = await rec.cli(repo, ['reset', '--hard', ver.oid], { quietFrame: true })
+    const r = await rec.cli(repo, ['reset', '--hard', '--yes', ver.oid], { quietFrame: true })
     rec.check(r.code === 0, `after gc: checkout of v${i + 1} works`, out(r).slice(-300))
     await hashCompare(rec, repo, ver.want, `after gc: v${i + 1} equals its originals`)
   }

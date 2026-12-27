@@ -69,6 +69,7 @@ const appendMessage = ref(false)
 
 const confirmOpen = ref(false)
 const abortOpen = ref(false)
+const skipOpen = ref(false)
 const bar = computed(() => (seq.running ? primaryBar(seq.running) : undefined))
 const noun = isRebase ? 'rebase' : 'copy'
 const targetLabel = computed(() => options.value.find((o) => o.value === target.value)?.label ?? target.value)
@@ -94,7 +95,7 @@ const targetLabel = computed(() => options.value.find((o) => o.value === target.
 
     <template v-if="seq.active">
       <div class="summary" :data-testid="`${kind}-summary`">
-        <strong>{{ seq.clashes.length - seq.resolved }} of {{ seq.clashes.length }} files need a decision · {{ seq.resolved }} resolved</strong>
+        <strong role="status">{{ seq.clashes.length - seq.resolved }} of {{ seq.clashes.length }} files need a decision · {{ seq.resolved }} resolved</strong>
         <ProgressBar label="Clashes resolved" :value="seq.resolved" :max="seq.clashes.length || 1" />
         <span class="muted">Stopped while replaying <span class="mono">{{ shortOid(seq.conflictCommit ?? '') }}</span>. Choose a version of each file, then continue.</span>
       </div>
@@ -102,7 +103,7 @@ const targetLabel = computed(() => options.value.find((o) => o.value === target.
         <li v-for="c in seq.clashes" :key="c.path" class="row" :data-file="c.path">
           <StatusBadge status="conflict" />
           <span class="mono path">{{ c.path }}</span>
-          <span v-if="c.resolved" class="chip">Kept {{ c.resolved === 'ours' ? seq.sideNames.ours : seq.sideNames.theirs }}</span>
+          <span v-if="c.resolved" class="chip">{{ c.resolved === 'ours' ? `Kept ${seq.sideNames.ours}` : c.resolved === 'theirs' ? `Kept ${seq.sideNames.theirs}` : 'Resolved' }}</span>
           <div class="acts" role="group" :aria-label="`Choose a version of ${c.path}`">
             <Button size="sm" :variant="c.resolved === 'ours' ? 'primary' : 'secondary'" :aria-pressed="c.resolved === 'ours'" :disabled="seq.busy" @click="seq.resolve(c.path, 'ours')">Keep {{ seq.sideNames.ours }}</Button>
             <Button size="sm" :variant="c.resolved === 'theirs' ? 'primary' : 'secondary'" :aria-pressed="c.resolved === 'theirs'" :disabled="seq.busy" @click="seq.resolve(c.path, 'theirs')">Keep {{ seq.sideNames.theirs }}</Button>
@@ -111,7 +112,7 @@ const targetLabel = computed(() => options.value.find((o) => o.value === target.
       </ul>
       <div class="row-actions">
         <Button variant="primary" :disabled="!seq.canContinue || seq.busy" @click="seq.control('continue')">Continue {{ noun }}</Button>
-        <Button :disabled="seq.busy" @click="seq.control('skip')">Skip this version</Button>
+        <Button :disabled="seq.busy" @click="skipOpen = true">Skip this version</Button>
         <Button variant="danger" :disabled="seq.busy" @click="abortOpen = true">Cancel {{ noun }}</Button>
       </div>
     </template>
@@ -150,10 +151,19 @@ const targetLabel = computed(() => options.value.find((o) => o.value === target.
       @confirm="seq.start(target, { branch: rebaseBranch === CURRENT ? undefined : rebaseBranch, keepEmpty: keepEmpty === true, noCommit: !onto && noCommit === true, appendMessage: appendMessage === true, onto })"
     />
     <AlertDialog
+      v-model:open="skipOpen"
+      title="Skip this version?"
+      description="Its changes are left out, and what you decided for its files is dropped."
+      confirm-label="Skip this version"
+      destructive
+      @confirm="seq.control('skip')"
+    />
+    <AlertDialog
       v-model:open="abortOpen"
       :title="`Cancel the ${noun}?`"
       description="Everything done so far is undone and your branch goes back to how it was."
       :confirm-label="`Cancel ${noun}`"
+      :cancel-label="isRebase ? 'Keep rebasing' : 'Keep copying'"
       destructive
       @confirm="seq.control('abort')"
     />

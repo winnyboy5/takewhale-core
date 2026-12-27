@@ -1,127 +1,94 @@
 # Troubleshooting
 
-Common issues and solutions for MediaGit.
+This page helps you fix common problems with Takewhale.
+Start with the picture below, then jump to the section that matches your problem.
 
-## Push / Upload Issues
+## Find your problem
 
-### "Direct upload to storage backend unreachable; switching to server-proxy upload"
+The diagram is a decision tree. Follow the answers to the right section.
 
-This warning appears during `mediagit push` when the **presigned URL fast path** is unavailable from your machine. The push still completes via the server-proxy route — it is slower but correct.
-
-**Affected backends:** AWS S3, MinIO, Backblaze B2, DigitalOcean Spaces.  
-**Not affected:** local filesystem. GCS fails backend construction (with an actionable error) instead of downgrading when it cannot sign; Azure SAS errors are caught server-side.
-
-The fast path lets the client upload chunk bytes directly to the storage bucket, bypassing the MediaGit server. It requires the client machine to have direct HTTPS access to the bucket endpoint.
-
-**Common causes and fixes:**
-
-| Cause | Fix |
-|---|---|
-| Bucket has a VPC-only policy (production default) | Expected on prod — proxy path is correct. No action needed. |
-| Corporate / ISP firewall blocks outbound S3 HTTPS | Use the proxy path (already the fallback). Or open egress to `*.s3.<region>.amazonaws.com:443`. |
-| S3 bucket policy restricts by IP | Add your machine's public IP: `aws s3api put-bucket-policy` with `aws:SourceIp` condition. |
-| MinIO behind private network | Ensure the repo's `[storage] endpoint` in `.mediagit/config.toml` points to a host the client can reach, or use the proxy path. (There is no `MEDIAGIT_STORAGE_ENDPOINT` env var — storage settings are config-file only.) |
-
-**To verify connectivity from your machine:**
-```bash
-# Should return 403 (auth required) — means network is reachable
-curl -I https://<your-bucket>.s3.<region>.amazonaws.com/
-# "Could not connect" or timeout means network is blocked
+```mermaid
+flowchart TD
+    A[Something failed] --> B{"Which command?"}
+    B -- "commit, merge, tag, lock" --> C["Set your name and email"]
+    B -- "push, pull, clone" --> D{"Error mentions?"}
+    D -- "cannot reach" --> E["Network errors"]
+    D -- "access, credentials" --> F["Storage sign-in errors"]
+    D -- "slow or timeout" --> G["Slow transfers"]
+    B -- "any, odd results" --> H["Check the repository"]
 ```
 
-A 403 response confirms network connectivity is fine; the bucket policy is restricting direct uploads. A connection error means egress is blocked.
+## Set your name and email
 
-**To check your public IP (for IP-allowlist policies):**
-```bash
-curl ifconfig.me
-```
+### "author identity is not configured" (`author_missing`)
 
-If direct uploads are not needed from your environment, the proxy fallback is fully supported and transparent — no configuration change is required.
-
----
-
-## Repository Corruption
-
-### `mediagit fsck` reports errors
-
-Run a full verification to identify the issue:
+`commit`, `merge`, annotated `tag`, `revert`, `rebase`, `cherry-pick`, `lock create`, `lock unlock` and the merge made by `pull` need a name and email.
+Takewhale does not guess them. Set both once for your user account:
 
 ```bash
-mediagit fsck
+takewhale config set --global author.name "Your Name"
+takewhale config set --global author.email you@example.com
 ```
 
-If corruption is found, attempt repair:
+`lock unlock --force` needs no identity.
+In the desktop app, a dialog asks once and saves the answer user-wide.
+
+### The wrong name is on my versions
+
+Takewhale uses the first name it finds, in this order:
+
+1. The `--author "Name <email>"` option
+2. `TAKEWHALE_AUTHOR_NAME` and `TAKEWHALE_AUTHOR_EMAIL`
+3. `[author]` in the repository's `.takewhale/config.toml`
+4. `[author]` in your user-wide `~/.takewhaleconfig`
+
+Check which value is set with `takewhale config get author.name`.
+
+## Network errors
+
+### Push or pull cannot reach the server
+
+1. Check the remote address.
+
+   ```bash
+   takewhale remote show origin
+   ```
+
+2. Check that the server answers.
+
+   ```bash
+   takewhale remote ping http://media-server.example.com:3000
+   ```
+
+3. Fix the address if it is wrong.
+
+   ```bash
+   takewhale remote set-url origin http://media-server.example.com:3000/my-project
+   ```
+
+### "The server does not have that"
+
+The server answered, but has no repository with that name.
+Check the repository name at the end of the remote address.
+An admin can list the hosted repositories with `takewhale remote repos list`.
+
+### Asked to sign in, or "unauthorized"
+
+Log in to the server once:
 
 ```bash
-mediagit fsck --repair
+takewhale auth login --server http://media-server.example.com:3000
+takewhale auth status
 ```
 
-If objects are missing, check if they exist in the remote and fetch them:
+See [Authentication](../reference/authentication.md).
 
-```bash
-mediagit fetch
-mediagit fsck
-```
-
-### Repository is inaccessible after system crash
-
-```bash
-# Verify integrity first
-mediagit fsck
-
-# If OK, run GC to clean up any partial writes
-mediagit gc
-
-# If corrupt, attempt repair
-mediagit fsck --repair
-```
-
-### "Not a mediagit repository" in a valid repo
-
-This usually means the current directory is not inside a MediaGit repository, or the `.mediagit/` directory was deleted.
-
-```bash
-# Check where MediaGit expects the repo root
-ls .mediagit/
-
-# Use -C to point to the repo explicitly
-mediagit -C /path/to/repo status
-```
-
-The `MEDIAGIT_REPO` environment variable can also override the repo path:
-
-```bash
-export MEDIAGIT_REPO=/path/to/repo
-mediagit status
-```
-
----
-
-## Network Errors
-
-### Push / pull fails with connection error
-
-```bash
-# Verify the remote URL is correct
-mediagit remote -v
-
-# Test connectivity
-curl -v http://media-server.example.com/healthz
-```
-
-Check the remote URL in `.mediagit/config.toml`:
-
-```toml
-[remotes.origin]
-url = "http://media-server.example.com/my-project"
-```
+## Storage sign-in errors
 
 ### S3 upload fails with "Access Denied"
 
-Credentials come from `.mediagit/config.toml` — **not** from the environment (`mediagit-server` also reads `MEDIAGIT_S3_ACCESS_KEY_ID` / `MEDIAGIT_S3_SECRET_ACCESS_KEY`).
-Exporting `AWS_ACCESS_KEY_ID` and friends does nothing, so if that is what you
-tried, the shell will look correctly configured while the push keeps failing.
-Check the file:
+The `takewhale` command reads S3 keys from `.takewhale/config.toml` only.
+`AWS_ACCESS_KEY_ID` and similar variables are not read.
 
 ```toml
 [storage]
@@ -132,30 +99,19 @@ access_key_id = "AKIA..."
 secret_access_key = "..."
 ```
 
-Common causes, in the order worth checking:
+Check these, in order:
 
-1. `access_key_id` / `secret_access_key` absent from `[storage]` — the backend
-   refuses to start with "access key cannot be empty".
-2. Keys present but belonging to an identity without `s3:PutObject` on the
-   bucket or prefix.
-3. `region` not matching the bucket's actual region (SigV4 signs over region,
-   so a mismatch reads as an auth failure rather than a routing one).
-4. A misspelled key name. MediaGit rejects unknown keys in `[storage]`, so
-   `acces_key_id` stops the load with an unknown-field error naming the key.
+1. Both keys are set. Without them, Takewhale stops with "S3 credentials are missing".
+2. The keys are allowed to write to the bucket and prefix.
+3. `region` matches the bucket's real region. A wrong region looks like a sign-in failure.
+4. Key names are spelled right. An unknown key stops the load with an error naming it.
 
-For MinIO or other S3-compatible services, the `endpoint` key is what
-distinguishes them from real AWS — it belongs in the same `[storage]` block,
-not in the environment:
+For MinIO and other S3-compatible services, add `endpoint` to the same `[storage]` section.
+`takewhale-server` can also read `TAKEWHALE_S3_ACCESS_KEY_ID` and `TAKEWHALE_S3_SECRET_ACCESS_KEY`.
 
-```toml
-endpoint = "http://localhost:9000"
-```
+### Azure upload fails
 
-### Azure Blob upload fails
-
-`AZURE_STORAGE_CONNECTION_STRING`, `AZURE_STORAGE_ACCOUNT` and
-`AZURE_STORAGE_KEY` are not read. The credential is a tagged `auth` table in
-`.mediagit/config.toml`:
+`AZURE_STORAGE_*` variables are not read. Put the sign-in details in an `auth` block:
 
 ```toml
 [storage]
@@ -164,217 +120,157 @@ container = "my-container"
 auth = { type = "connection_string", value = "DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;EndpointSuffix=core.windows.net" }
 ```
 
-If the error names the "removed flat format", the config still has
-`account_name` / `account_key` directly under `[storage]`; move them inside an
-`auth` block as above.
+### Google Cloud sign-in fails
 
-### Push times out on large files
-
-Large files can take time to upload. Raise the transfer budgets:
-
-```bash
-# Data-plane read timeout: the gap allowed between received bytes (default 300s).
-MEDIAGIT_DATA_READ_TIMEOUT_SECS=1800
-# Wall-clock budget for retrying a single pack PUT (default 120s).
-MEDIAGIT_RETRY_BUDGET_SECS=300
-```
-
-These are environment variables, not config keys. `[performance.timeouts]` was
-accepted in `config.toml` until v0.4.0 but never read by anything; it was removed
-in that release, so raising values there had no effect.
-
----
-
-## Performance Issues
-
-### `mediagit add` is slow
-
-By default, `mediagit add` uses all CPU cores. If your system is under memory pressure:
-
-```bash
-# Limit parallelism
-mediagit add --jobs 4 assets/
-
-# Disable parallelism (for debugging)
-mediagit add --no-parallel assets/
-```
-
-Check if files are being re-compressed unnecessarily. Pre-compressed formats (JPEG, MP4, ZIP, InDesign) should be stored without re-compression — verify with:
-
-```bash
-RUST_LOG=mediagit_compression=debug mediagit add file.jpg
-```
-
-### `mediagit log` is slow in large repos
-
-Run garbage collection to build the commit graph:
-
-```bash
-mediagit gc
-```
-
-### Clone or pull is slow
-
-If the remote is on S3, increase upload concurrency:
-
-```bash
-MEDIAGIT_UPLOAD_CONCURRENCY=32    # parallel chunk uploads (default 32)
-MEDIAGIT_DOWNLOAD_CONCURRENCY=32  # parallel chunk downloads (default 32; 24 on the pack range-GET path)
-MEDIAGIT_HTTP_POOL_MAX=64         # idle connections kept per host (default 64)
-```
-
-Equivalent `config.toml` keys exist for the first two
-(`[performance] upload_concurrency` / `download_concurrency`). There is no
-`max_concurrency` key and no `[performance.connection_pool]` section — both were
-removed in v0.4.0 because nothing read them.
-
----
-
-## Common Command Issues
-
-### `mediagit status` crashes on empty repo
-
-This was fixed in the current release. If you see a crash, ensure you are running the latest binary:
-
-```bash
-mediagit --version
-```
-
-An empty repo correctly shows:
-
-```
-On branch: main (no commits yet)
-```
-
-### `mediagit add --all` says "no files"
-
-`--all` collects all files recursively from the repo root. Ensure you are inside a MediaGit repository:
-
-```bash
-mediagit -C /path/to/repo add --all
-```
-
-### `mediagit log -3` not recognized
-
-Use the `-n` flag directly, or upgrade to the latest binary which preprocesses `-N` shorthand:
-
-```bash
-mediagit log -n 3    # always works
-mediagit log -3      # works in current release
-```
-
-### `mediagit commit` uses wrong author name
-
-The priority chain for author identity is:
-
-1. `--author "Name <email>"` CLI flag
-2. `MEDIAGIT_AUTHOR_NAME` / `MEDIAGIT_AUTHOR_EMAIL` env vars
-3. `[author]` section in `.mediagit/config.toml`
-4. `[author]` section in your user-wide `~/.mediagitconfig`
-
-### "author identity is not configured" (`author_missing`)
-
-`commit`, `merge`, annotated `tag`, `revert` and the merge commit made by `pull` stop with this error when name or email is still missing. MediaGit does not guess from `$USER`. Set both once for every repository:
-
-```bash
-mediagit config set author.name "Your Name" --global
-mediagit config set author.email you@example.com --global
-```
-
-`lock create` and `unlock` raise it too (`unlock --force` needs no identity). In the desktop app, a dialog asks once for save, merge, tag, revert and lock, and stores the identity user-wide.
-
-Set your identity in config:
-
-```toml
-[author]
-name = "Alice Smith"
-email = "alice@example.com"
-```
-
-Or via environment:
-
-```bash
-export MEDIAGIT_AUTHOR_NAME="Alice Smith"
-export MEDIAGIT_AUTHOR_EMAIL="alice@example.com"
-```
-
----
-
-## File Format Issues
-
-### WAV file produces too many chunks
-
-This was a known bug (WAV was routed to the AVI/RIFF chunker) and is fixed in the current release. Verify:
-
-```bash
-mediagit --version
-```
-
-### STL / USDZ / PLY detected as "Unknown"
-
-These 3D formats are now detected correctly in the current release. If you see "Unknown" for a supported format, check your binary version.
-
-Supported 3D extensions: `stl`, `obj`, `fbx`, `glb`, `gltf`, `ply`, `dae`, `abc`, `3ds`, `usd`, `usda`, `usdc`, `usdz`.
-
-### AI / InDesign files inflate in size after add
-
-AI and InDesign (`.indd`) files are PDF containers with embedded compressed streams. InDesign files are stored as-is; AI files get zstd, and any output larger than the input is stored as-is instead, so neither can grow beyond a few header bytes. A size jump after `add` comes from new content, not compression.
-
----
-
-## Storage Backend Issues
-
-### MinIO: "bucket does not exist"
-
-Create the bucket first:
-
-```bash
-mc mb myminio/media-bucket
-```
-
-Or set `create_dirs = true` in config for the filesystem backend.
-
-### GCS: authentication fails
-
-Set the credentials path:
+Set `credentials_path` in `[storage]`, or point Application Default Credentials at a key file:
 
 ```bash
 export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
 ```
 
-For local testing with the fake-gcs-server emulator, MediaGit's own GCS
-integration tests set `STORAGE_EMULATOR_HOST` (for the Google SDK's benefit)
-rather than reading it as a documented user-facing knob:
+### MinIO says the bucket does not exist
+
+Create the bucket first. Takewhale never creates buckets.
 
 ```bash
-export STORAGE_EMULATOR_HOST=http://localhost:4443
+mc mb myminio/media-bucket
 ```
 
-`GCS_EMULATOR_HOST` is not read anywhere in the codebase — setting it has no effect.
+See [Storage Backend Configuration](./storage-config.md).
 
----
+## Slow transfers
 
-## Debug Logging
+### Push goes through the server instead of straight to the bucket
 
-Enable detailed logs to investigate any issue:
+With S3-compatible storage, your computer normally uploads large files straight to the bucket.
+If it cannot reach the bucket, Takewhale sends the data through the server instead. The push still works, but slower.
+With logging on, you see "falling back to proxy".
+
+| Cause | Fix |
+|---|---|
+| The bucket only accepts traffic from a private network | Expected. The server route is correct |
+| A firewall blocks the bucket address | Allow outgoing HTTPS to the bucket, or keep using the server route |
+| The bucket policy only allows some IP addresses | Add your computer's public address to the policy |
+| `endpoint` points to a host only the server can reach | Use an address both can reach, or keep using the server route |
+
+To test if your computer can reach the bucket:
 
 ```bash
-# All MediaGit logs
-RUST_LOG=mediagit=debug mediagit add file.psd
-
-# Specific crate
-RUST_LOG=mediagit_versioning=trace mediagit add file.psd
-
-# Machine-readable logs, for collection rather than reading
-MEDIAGIT_LOG=debug mediagit --log-format json status
+curl -I https://<your-bucket>.s3.<region>.amazonaws.com/
 ```
 
----
+A `403` answer means the network is fine. A timeout means the network is blocked.
 
-## See Also
+### Push times out on large files
 
-- [mediagit fsck](../cli/fsck.md) — full repository verification
-- [mediagit gc](../cli/gc.md) — garbage collection and repair
-- [mediagit verify](../cli/verify.md) — verify specific objects
+Raise the time limits with environment variables:
+
+| Variable | What it does | Default |
+|---|---|---|
+| `TAKEWHALE_DATA_READ_TIMEOUT_SECS` | Longest gap allowed between bytes | `300` |
+| `TAKEWHALE_RETRY_BUDGET_SECS` | Total time to keep retrying one request | `120` |
+
+```bash
+TAKEWHALE_DATA_READ_TIMEOUT_SECS=1800 TAKEWHALE_RETRY_BUDGET_SECS=300 takewhale push
+```
+
+`TAKEWHALE_RETRY_BUDGET_SECS` replaced `TAKEWHALE_PACK_PUT_RETRY_BUDGET_SECS` in 0.9. The old name is no longer read.
+
+### Clone, pull or push is slow
+
+Try more parallel transfers:
+
+```bash
+TAKEWHALE_UPLOAD_CONCURRENCY=64 takewhale push
+TAKEWHALE_DOWNLOAD_CONCURRENCY=64 takewhale pull
+```
+
+For a big repository, clone less data with `clone --partial` or `clone --sparse <DIR>`.
+See [Performance Optimization](./performance.md).
+
+### `add` is slow or uses a lot of memory
+
+`add` uses one worker per CPU core, up to 8. Use fewer workers:
+
+```bash
+takewhale add --jobs 4 assets/
+takewhale add --no-parallel assets/
+```
+
+## Check the repository
+
+### `fsck` reports problems
+
+1. See the full list.
+
+   ```bash
+   takewhale fsck --full
+   ```
+
+2. Preview a repair.
+
+   ```bash
+   takewhale fsck --repair --dry-run
+   ```
+
+3. Repair. Takewhale restores damaged data from your working files or the remote when it can.
+
+   ```bash
+   takewhale fsck --repair
+   ```
+
+Damaged copies are moved to `.takewhale/quarantine`. Delete them later with `takewhale fsck --purge-quarantine`.
+
+### After a crash or power cut
+
+1. Check the repository with `takewhale fsck`.
+2. If it is clean, run `takewhale gc` to remove half-written data.
+3. If it has problems, follow the steps above.
+
+### "Not a takewhale repository"
+
+You are not inside a repository, or its `.takewhale/` folder is missing.
+
+```bash
+ls .takewhale/
+takewhale -C /path/to/repo status
+```
+
+`-C` runs the command as if you were in that folder.
+
+### `gc` says another clean-up is running
+
+Only one `gc` runs per repository at a time. A manual `gc` waits about 10 seconds, then stops with the error code `gc_running`.
+Wait for the other `gc` to finish, then try again.
+
+## File format questions
+
+### Illustrator or InDesign files look bigger after `add`
+
+They are not compressed bigger. InDesign files are stored as they are.
+Illustrator files are compressed with zstd, and kept as they are if that would be bigger.
+A larger repository comes from new content.
+
+### Which 3D files are recognised?
+
+`takewhale media info` reads these 3D extensions: `obj`, `fbx`, `blend`, `gltf`, `glb`, `stl`, `ply`, `usd`, `usda`, `usdc`, `usdz`.
+Other 3D files are still versioned. They just show less detail.
+
+## Turn on detailed logs
+
+Logs go to standard error. Normal output stays the same.
+
+```bash
+TAKEWHALE_LOG=warn,takewhale=debug takewhale push
+TAKEWHALE_LOG=debug takewhale --log-format json status
+```
+
+`TAKEWHALE_LOG` wins over `RUST_LOG` when both are set.
+
+## Related pages
+
+- [takewhale fsck](../cli/fsck.md)
+- [takewhale gc](../cli/gc.md)
+- [takewhale verify](../cli/verify.md)
 - [Configuration Reference](../reference/config.md)
 - [Environment Variables](../reference/environment.md)

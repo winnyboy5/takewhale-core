@@ -52,7 +52,11 @@ defineProps<{ items: { value: string; label: string }[]; label: string }>()
 }
 .it[aria-current='page'] {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
   font-weight: 600;
+}
+.it[aria-current='page']:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .page {
   flex: 1;

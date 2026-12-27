@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectFocusRing, expectNoAxeViolations } from './helpers'
 import { fixture, healthy, ipcCalls, ipcRelease, mockIpc, RECENT } from './ipc-mock'
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
 const card = (page: Page, t: string) => page.locator(`[data-task="${t}"]`)
 
 async function boot(page: Page, commands: Record<string, unknown> = {}, scripts: Record<string, unknown[]> = {}, handlers: Record<string, string> = {}) {
@@ -210,7 +210,7 @@ test.describe('Maintenance: states', () => {
     expect((await ipcCalls(page, 'unlock_repo')).map((c) => c.args.passphrase)).toEqual(['tr0ub4dor&3'])
     expect((await ipcCalls(page, 'repo_fsck')).map((c) => c.args.passphrase)).toEqual([null, null])
     // The activity list shows labels only, never the passphrase.
-    await page.getByRole('button', { name: 'Activity' }).click()
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Activity' }).click()
     expect(await page.evaluate(() => document.body.innerText)).not.toContain('tr0ub4dor')
   })
 

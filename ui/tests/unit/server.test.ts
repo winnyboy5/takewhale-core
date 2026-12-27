@@ -74,7 +74,7 @@ beforeEach(() => {
 
 describe('originOf', () => {
   it('keeps http(s) origins and drops paths and junk', () => {
-    expect(originOf('https://mediagit.studio.example/hero-film')).toBe('https://mediagit.studio.example')
+    expect(originOf('https://takewhale.studio.example/hero-film')).toBe('https://takewhale.studio.example')
     expect(originOf('http://10.0.0.5:3000/x/y')).toBe('http://10.0.0.5:3000')
     expect(originOf('/repos/local')).toBeNull()
     expect(originOf('ssh://host/x')).toBeNull()
@@ -93,7 +93,7 @@ describe('targets', () => {
     expect(s.addServer('https://b.example/whatever')).toBe(true)
     expect(s.addServer('https://a.example')).toBe(true)
     expect(s.targets.map((t) => t.id)).toEqual(['local:a1', NEW, 'https://a.example', 'https://b.example'])
-    expect(JSON.parse(localStorage.getItem('mg.servers')!)).toEqual(['https://b.example'])
+    expect(JSON.parse(localStorage.getItem('tw.servers')!)).toEqual(['https://b.example'])
     expect(s.addServer('not a url')).toBe(false)
   })
 
@@ -375,7 +375,7 @@ describe('several local servers (T11)', () => {
   })
 
   it('a stale saved target (the old single "local") lands on the first local server', async () => {
-    localStorage.setItem('mg.server.target', JSON.stringify('local'))
+    localStorage.setItem('tw.server.target', JSON.stringify('local'))
     api.serverLocalList.mockResolvedValue([second(), status()])
     const s = useServerStore()
     await s.init()
@@ -384,7 +384,7 @@ describe('several local servers (T11)', () => {
   })
 
   it('an empty list lands on the always-present "New local server" entry and talks to nothing', async () => {
-    localStorage.setItem('mg.server.target', JSON.stringify('local'))
+    localStorage.setItem('tw.server.target', JSON.stringify('local'))
     api.serverLocalList.mockResolvedValue([])
     const s = useServerStore()
     await s.init()
@@ -405,8 +405,8 @@ describe('several local servers (T11)', () => {
   })
 
   it('a remote address that is one of our own servers is that server, not a second entry', async () => {
-    localStorage.setItem('mg.server.target', JSON.stringify('http://127.0.0.1:4101'))
-    localStorage.setItem('mg.servers', JSON.stringify(['http://127.0.0.1:4100']))
+    localStorage.setItem('tw.server.target', JSON.stringify('http://127.0.0.1:4101'))
+    localStorage.setItem('tw.servers', JSON.stringify(['http://127.0.0.1:4100']))
     api.serverLocalList.mockResolvedValue([status(), second({ state: 'stopped', url: null, pid: null })])
     const s = useServerStore()
     await s.init()
@@ -431,7 +431,7 @@ describe('several local servers (T11)', () => {
     api.serverLocalList.mockResolvedValue([])
     const s = useServerStore()
     await s.init()
-    api.serverLocalAdopt.mockRejectedValueOnce({ code: 'not_server_folder', message: 'no mediagit-server.toml' })
+    api.serverLocalAdopt.mockRejectedValueOnce({ code: 'not_server_folder', message: 'no takewhale-server.toml' })
     expect(await s.adopt('/x', 'X')).toBe(false)
     expect(s.actionError?.code).toBe('not_server_folder')
     api.serverLocalAdopt.mockResolvedValueOnce(second())
@@ -470,14 +470,14 @@ describe('several local servers (T11)', () => {
   })
 
   it('remove also forgets the saved address, so it does not come back as a remote entry', async () => {
-    localStorage.setItem('mg.servers', JSON.stringify([URL_, 'https://a.example']))
+    localStorage.setItem('tw.servers', JSON.stringify([URL_, 'https://a.example']))
     api.serverLocalList.mockResolvedValue([status({ state: 'stopped' }), second({ state: 'stopped', pid: null })])
     api.authRun.mockResolvedValue({})
     const s = useServerStore()
     await s.init()
     api.serverLocalRemove.mockResolvedValue({ deleted: false, kept: [], outside: [] })
     await s.remove(false, '')
-    expect(JSON.parse(localStorage.getItem('mg.servers')!)).toEqual(['https://a.example'])
+    expect(JSON.parse(localStorage.getItem('tw.servers')!)).toEqual(['https://a.example'])
     expect(s.targets.map((t) => t.id)).toEqual(['local:b2', NEW, 'https://a.example'])
   })
 
@@ -496,10 +496,93 @@ describe('several local servers (T11)', () => {
   it('reposUsing: only known repositories with a remote on that address', async () => {
     const repo = (await import('@/stores/repo')).useRepoStore()
     repo.path = '/repos/hero'
-    localStorage.setItem('mg.recent', JSON.stringify([{ path: '/repos/trailer', name: 'trailer', openedAt: 1 }, { path: '/repos/other', name: 'other', openedAt: 1 }]))
+    localStorage.setItem('tw.recent', JSON.stringify([{ path: '/repos/trailer', name: 'trailer', openedAt: 1 }, { path: '/repos/other', name: 'other', openedAt: 1 }]))
     api.remoteList.mockImplementation(async (p: string) => ({ remotes: [{ name: 'origin', url: p === '/repos/other' ? 'https://x.example/o' : `${URL_}/${p.split('/').pop()}` }] }))
     const s = useServerStore()
     expect((await s.reposUsing(URL_)).sort()).toEqual(['/repos/hero', '/repos/trailer'])
     expect(await s.reposUsing(null)).toEqual([])
+  })
+})
+
+describe('a busy or stopped server', () => {
+  const held = <T>() => {
+    let go!: (v: T) => void
+    return { promise: new Promise<T>((r) => (go = r)), go: (v: T) => go(v) }
+  }
+
+  it('says so when a second action is asked for while one runs', async () => {
+    api.serverLocalList.mockResolvedValue([status({ state: 'stopped', url: null })])
+    const first = held<LocalServer>()
+    api.serverLocalStart.mockReturnValue(first.promise)
+    const s = useServerStore()
+    await s.init()
+    const running = s.start()
+    await s.setNetwork(true)
+    expect(api.serverLocalSetNetwork).not.toHaveBeenCalled()
+    expect(useToast().items.value.map((t) => [t.kind, t.title])).toContainEqual(['info', 'Still working on the last action'])
+    first.go(status())
+    await running
+  })
+
+  it('a who-am-I answer that arrives after Stop does not bring the identity back', async () => {
+    api.serverLocalList.mockResolvedValue([status()])
+    const slow = held<ReturnType<typeof who>>()
+    api.serverWhoami.mockReturnValue(slow.promise)
+    api.serverLocalStop.mockResolvedValue(status({ state: 'stopped', url: null }))
+    const s = useServerStore()
+    const started = s.init()
+    await vi.waitFor(() => expect(api.serverWhoami).toHaveBeenCalled())
+    await s.stop()
+    slow.go(who('admin'))
+    await started
+    expect(s.me).toBeNull()
+  })
+
+  it('a Stop refused as busy or failed keeps who is signed in', async () => {
+    api.serverLocalList.mockResolvedValue([status()])
+    api.serverWhoami.mockResolvedValue(who('admin'))
+    const s = useServerStore()
+    await s.init()
+    const slow = held<LocalServer>()
+    api.serverLocalSetNetwork.mockReturnValue(slow.promise)
+    const running = s.setNetwork(true)
+    await s.stop()
+    expect(api.serverLocalStop).not.toHaveBeenCalled()
+    expect(s.me?.identity?.role).toBe('admin')
+    slow.go(status())
+    await running
+    api.serverLocalStop.mockRejectedValue({ code: 'error', message: 'no' })
+    await s.stop()
+    expect(s.me?.identity?.role).toBe('admin')
+  })
+
+  it('a refused network change reads the server state again', async () => {
+    api.serverLocalList.mockResolvedValue([status({ state: 'stopped', url: null })])
+    api.serverLocalSetNetwork.mockRejectedValue({ code: 'error', message: 'no' })
+    const s = useServerStore()
+    await s.init()
+    const before = api.serverLocalList.mock.calls.length
+    await s.setNetwork(true)
+    expect(api.serverLocalList.mock.calls.length).toBe(before + 1)
+  })
+})
+
+describe('removing a server', () => {
+  it('names a repository whose remotes cannot be read', async () => {
+    const { mount, flushPromises } = await import('@vue/test-utils')
+    const RemoveServerDialog = (await import('@/views/server/RemoveServerDialog.vue')).default
+    const repo = (await import('@/stores/repo')).useRepoStore()
+    repo.path = '/repos/locked'
+    api.serverLocalList.mockResolvedValue([status()])
+    api.serverWhoami.mockResolvedValue(who('admin'))
+    api.serverLocalInfo.mockResolvedValue({ folder: '/data/server', storage: 'filesystem', repo_count: 1, size_bytes: 10, outside: [] })
+    api.remoteList.mockRejectedValue({ code: 'error', message: 'locked' })
+    const s = useServerStore()
+    await s.init()
+    const w = mount(RemoveServerDialog, { attachTo: document.body, props: { open: false } })
+    await w.setProps({ open: true })
+    await flushPromises()
+    expect(document.querySelector('[data-testid="remove-unread"]')?.textContent?.trim()).toBe('Could not check these repositories: locked. If one of them sends to this server, it cannot push or pull after the removal until you point it at another server.')
+    w.unmount()
   })
 })

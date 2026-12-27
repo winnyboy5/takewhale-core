@@ -1,131 +1,125 @@
-# mediagit init
+# takewhale init
 
-Initialize a new MediaGit repository in the current directory.
+`init` makes a new, empty Takewhale repository in a folder.
+You run it once, at the start of a project.
 
-## Synopsis
+## When to use it
+
+- You start a new project on your own computer.
+- You seed an empty repository folder for a server.
+
+If the project is already on a server, use [clone](./clone.md) instead.
+
+## Usage
 
 ```bash
-mediagit init [OPTIONS] [PATH]
+takewhale init [OPTIONS] [PATH]
 ```
 
-## Description
+`PATH` is the folder to use. Leave it out to use the current folder. Takewhale makes the folder if it does not exist.
 
-Creates a new MediaGit repository by setting up the `.mediagit` directory structure with configuration files, object database, and references. This command prepares a directory for version control of media files.
+## Flags
 
-If `PATH` is not specified, initializes the repository in the current directory.
+| Flag | What it does | Default |
+|---|---|---|
+| `--initial-branch <BRANCH>` | Name of the first branch. | `main` |
+| `--bare` | Kept for familiarity. It makes the same layout as a plain `init`. | off |
+| `-q`, `--quiet` | Print less. | off |
+| `-v`, `--verbose` | Print more. | off |
 
-## Options
-
-### `--initial-branch <BRANCH>`
-Name of the initial branch.
-
-- **Default**: `main`
-
-### `--bare`
-Compatibility alias. MediaGit repositories always use the `.mediagit` layout,
-so this creates exactly the same structure as a plain `init`. Commonly used
-when seeding a server-side repository directory
-(`mediagit init --bare <data-dir>/<repo>`).
-
-### `-q, --quiet`
-Quiet mode - minimal output.
-
-### `-v, --verbose`
-Enable verbose output.
-
-### `--color <WHEN>`
-Colored output: `always`, `auto`, or `never`. Default: `auto`. Global option, shared by every
-`mediagit` subcommand.
-
-### `-C, --repository <PATH>`
-Run as if `init` was started in `<PATH>` instead of the current directory. Global option, shared
-by every `mediagit` subcommand.
-
-### `-h, --help`
-Print help for `init` and exit.
-
-### `-V, --version`
-Print the `mediagit` version and exit.
+The [global options](./README.md#options-every-command-takes) work too.
 
 ## Examples
 
-### Initialize in current directory
+Make a repository in the current folder:
+
 ```bash
-$ mediagit init
-✓ Initialized empty MediaGit repository in .mediagit/
+takewhale init
 ```
 
-### Initialize with specific path
+```text
+🎬 Initializing Takewhale repository in /home/sam/my-project
+✅ Initialized empty Takewhale repository in /home/sam/my-project/.takewhale
+  Initial branch: main
+  At-rest encryption: off. `takewhale key init` enables it, and only while the repository is empty
+```
+
+Make a repository in a new folder:
+
 ```bash
-$ mediagit init my-media-project
-✓ Initialized empty MediaGit repository in my-media-project/.mediagit/
+takewhale init my-project
 ```
 
-### Initialize with custom initial branch
+Start on a branch called `develop`:
+
 ```bash
-$ mediagit init --initial-branch develop
-✓ Initialized empty MediaGit repository in .mediagit/
-✓ Created initial branch: develop
+takewhale init --initial-branch develop
 ```
 
-## Repository Structure
+> **Tip:** Want at-rest encryption? Run `takewhale key init` straight after `init`, before your first `add`. See [key](./key.md).
 
-After initialization, the `.mediagit` directory contains:
+## What init creates
 
+This picture shows the folders `init` makes inside your project.
+
+```mermaid
+flowchart TD
+    P["Your project folder"] --> T[".takewhale"]
+    T --> C["config.toml"]
+    T --> H["HEAD"]
+    T --> O["objects"]
+    T --> R["refs: heads, tags, remotes"]
 ```
-.mediagit/
-├── config.toml          # Repository configuration
-├── HEAD                 # Current branch reference
-├── objects/             # Object database
-├── refs/
-│   ├── heads/          # Branch references
-│   └── tags/           # Tag references
-└── index               # Staging area
-```
 
-## Configuration File
+- `config.toml` holds the repository settings.
+- `HEAD` names the branch you are on.
+- `objects/` stores your saved data.
+- `refs/` holds branches, tags and remote branches.
 
-The generated `config.toml` looks like this (values differ per repository):
+The staging area file (`index`) appears after your first `add`.
+
+## The config file
+
+A new `config.toml` looks like this. The seed, namespace and id differ for each repository.
 
 ```toml
-cdc_seed = 14821730546715821354   # random per repository
-repo_namespace = "my-project"     # the directory name
+cdc_seed = 4722926395271223462
+repo_namespace = "my-project"
 layout_version = 2
-repo_id = "a95e89e3a7317b50"
+repo_id = "a57b696b9271814d"
 config_version = 4
 
 [storage]
 backend = "filesystem"
-base_path = ".mediagit/objects"   # relative to the repository root
+base_path = ".takewhale/objects"
 create_dirs = true
 sync = false
 file_permissions = "0644"
 
+[performance]
+
 [author]
-# Set with: mediagit config author.name "Your Name"
-#            mediagit config author.email "you@example.com"
-# Or via env: MEDIAGIT_AUTHOR_NAME, MEDIAGIT_AUTHOR_EMAIL
 
 [remotes]
-# Added by: mediagit remote add origin http://server/repo
+
+[branches]
+
+[protected_branches]
+
+[custom]
 ```
 
-`base_path` is relative, so a copied or moved repository uses its own
-objects. Repositories created before v0.7.0-rc.1 store an absolute path
-here; edit it to `.mediagit/objects` before copying one.
+`base_path` is relative, so a copied or moved repository finds its own objects.
+Change settings with [config](./config.md) rather than by hand.
 
-All backend fields are at the same level as `backend` in `[storage]` (no nested `[storage.filesystem]` subsection).
+## Common errors
 
-There is no `[compression]` section. One used to be written for reference, but it was never read at runtime and was removed in v0.4.0. MediaGit's `SmartCompressor` chooses algorithm and level from the file type (e.g. Zstd Best for PSD/3D models, Store for already-compressed formats like JPEG/MP4).
+| Message | What to do |
+|---|---|
+| `Repository already initialized at <path>` | The folder is already a repository. Use it as it is, or pick another folder. |
 
-## Exit Status
+## See also
 
-- **0**: Successful initialization
-- **1**: Directory already contains a repository
-- **2**: Invalid options or configuration
-
-## See Also
-
-- [mediagit add](./add.md) - Add files to the staging area
-- [mediagit commit](./commit.md) - Record changes to the repository
-- [Configuration Reference](../reference/config.md) - Repository configuration options
+- [config](./config.md): set your name and email.
+- [add](./add.md) and [commit](./commit.md): save your first version.
+- [Configuration reference](../reference/config.md)
