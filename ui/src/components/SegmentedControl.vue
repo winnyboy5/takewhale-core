@@ -32,6 +32,7 @@ function set(v: unknown) {
   background: transparent;
   color: var(--text-muted);
   font: 500 var(--fs-sm) / 1 var(--font-sans);
+  white-space: nowrap;
   cursor: pointer;
 }
 .ct {
@@ -48,6 +49,7 @@ function set(v: unknown) {
 .opt[data-state='on'] {
   background: var(--surface);
   color: var(--text);
-  box-shadow: var(--shadow-1);
+  /* the border carries the state in the dark theme, where the fill barely differs from the track */
+  box-shadow: var(--shadow-1), inset 0 0 0 1px var(--border-strong);
 }
 </style>

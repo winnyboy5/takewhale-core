@@ -2,48 +2,51 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type Page } from '@playwright/test'
-import { MCLI, WORK, pidsOf } from './env'
+import { MCLI, WORK } from './env'
 import { Recorder, closeTerm } from './rec'
-import { dialogText, flat, go, store, toWelcome, visibleErrors } from './gui'
+import { clearLocalServers, dialogText, fillNewServer, flat, go, localServer, openNewServerDialog, serverDir, toWelcome, visibleErrors } from './gui'
 import { copyCorpus, hashCompare, intCheck } from './integrity'
 
-// S-13: server storage on S3-compatible Silo at :9000, set from the app's "Set up local server" form.
+// S-13: server storage on S3-compatible Silo at :9000, set from the app's "New local server" dialog.
 // Uses an existing bucket and a fresh folder (prefix) inside it. Creates no bucket.
 const SRV = join(WORK, 'app-server')
-const S3 = { endpoint: 'http://127.0.0.1:9000', bucket: 'mediagit-qa-suite', region: 'us-east-1', key: 'minioadmin', secret: 'minioadmin' }
+const S3 = { endpoint: 'http://127.0.0.1:9000', bucket: 'takewhale-qa-suite', region: 'us-east-1', key: 'minioadmin', secret: 'minioadmin' }
 const PREFIX = `qa-live-s13-${Date.now()}`
 const ADMIN = { user: 'qaadmin', email: 'qaadmin@example.test', pass: 'Qa-Live!2026-admin' }
-const NOKEY = { MEDIAGIT_NO_KEYRING: '1' }
+const NOKEY = { TAKEWHALE_NO_KEYRING: '1' }
 const BIG = 'video-implementation/DW0001C004_251020_113048_p1I7H.mxf'
 const RAW = /os error|panicked|exit code|stderr|\bErr\(|dispatch failure|SdkError|status code|HTTP \d{3}|\b40[0-9]\b|\b50[0-9]\b/i
 
 const mc = (...args: string[]) => { try { return execFileSync(MCLI!, args, { env: { ...process.env, MC_HOST_s: `http://${S3.key}:${S3.secret}@127.0.0.1:9000` }, encoding: 'utf8', windowsHide: true }) } catch (e) { return `mcli failed: ${String(e).slice(0, 200)}` } }
+const clearPrefix = () => mc('rm', '--recursive', '--force', `s/${S3.bucket}/${PREFIX}/`)
+const prefixObjects = () => mc('ls', '--recursive', `s/${S3.bucket}/${PREFIX}/`).trim().split('\n').filter(Boolean)
 const buckets = () => mc('ls', 's').split('\n').map((l) => l.trim().split(/\s+/).pop() ?? '').filter(Boolean).sort().join(',')
-const local = (page: Page) => store<{ state: string; url: string | null } | null>(page, 'server', 's.local')
+const local = (page: Page) => localServer(page)
 const tree = (dir: string, out: string[] = []): string[] => { for (const n of existsSync(dir) ? readdirSync(dir) : []) { const p = join(dir, n); if (statSync(p).isDirectory()) tree(p, out); else out.push(p) } return out }
+
+// Backstop: a run that stops early still clears the prefix it wrote.
+test.afterAll(() => { if (MCLI && existsSync(MCLI)) clearPrefix() })
 
 test('S-13 Server storage on Silo (S3) from the app', async () => {
   const rec = await Recorder.start('S-13', 'silo-storage', { gui: true })
   const page = rec.page!
   if (!MCLI || !existsSync(MCLI)) {
-    rec.skip(`MG_QA_MCLI not set or missing (${MCLI ?? 'unset'}): the Silo mcli client is needed to list buckets`)
+    rec.skip(`TW_QA_MCLI not set or missing (${MCLI ?? 'unset'}): the Silo mcli client is needed to list buckets`)
     await rec.finish(); await closeTerm(); return
   }
   const health = await fetch(`${S3.endpoint}/minio/health/live`).then((r) => r.status).catch(() => 0)
   rec.check(health === 200, 'setup: Silo answers on :9000', String(health))
   const before = buckets()
   rec.note(`buckets before: ${before}`)
-  if (pidsOf('mediagit-server.exe').length === 0) for (const n of existsSync(SRV) ? readdirSync(SRV) : []) rmSync(join(SRV, n), { recursive: true, force: true })
-  else rec.note('a mediagit-server process is already running; the server folder was not cleared')
 
   await toWelcome(page)
   await rec.step('Open Team > Server', async () => { await go(page, 'team/server'); await page.waitForTimeout(2500) })
-  rec.note(`on arrival: ${JSON.stringify(await local(page))}`)
+  const removed = await rec.step('Remove servers left by earlier cases (with their data), so this case starts from no server', () => clearLocalServers(page))
+  rec.note(`on arrival: servers removed ${removed}, QA server ${JSON.stringify(await local(page))}`)
   const dlg = page.getByRole('dialog')
-  await rec.step('Set up local server…, choose "Amazon S3 or MinIO"', async () => {
-    await page.getByRole('button', { name: 'Set up local server…' }).click(); await page.waitForTimeout(600)
-    await dlg.getByLabel('Admin username').fill(ADMIN.user); await dlg.getByLabel('Admin email').fill(ADMIN.email)
-    await dlg.getByLabel('Password', { exact: true }).fill(ADMIN.pass); await dlg.getByLabel('Repeat password').fill(ADMIN.pass)
+  await rec.step('New local server…, choose "Amazon S3 or MinIO"', async () => {
+    await openNewServerDialog(page); await page.waitForTimeout(300)
+    await fillNewServer(page, ADMIN)
     await dlg.getByText('Amazon S3 or MinIO', { exact: true }).click(); await page.waitForTimeout(500)
   })
   rec.note(`form: ${flat(await dlg.innerText()).slice(0, 600)}`)
@@ -123,7 +126,7 @@ test('S-13 Server storage on Silo (S3) from the app', async () => {
     rec.note(`login ok but no token found; keys: ${text.slice(0, 200).replace(/"[A-Za-z0-9._-]{40,}"/g, '"<hidden>"')}`)
   }
   rec.check(!!tok, 'setup: admin can sign in over HTTP')
-  const env = { ...NOKEY, MEDIAGIT_TOKEN: tok ?? '' }
+  const env = { ...NOKEY, TAKEWHALE_TOKEN: tok ?? '' }
   const root = join(WORK, 'S-13'); rmSync(root, { recursive: true, force: true }); mkdirSync(root, { recursive: true })
   const a = join(root, 'a'); mkdirSync(a)
   const mk = await rec.cli(root, ['remote', 'repos', 'create', 'film', '--server', b], { env })
@@ -139,10 +142,10 @@ test('S-13 Server storage on Silo (S3) from the app', async () => {
   await rec.cli(a, ['remote', 'add', 'origin', `${b}/film`], { env })
   const push = await rec.cli(a, ['push', '-u', 'origin', 'main'], { env })
   rec.check(push.code === 0, `push 1.3 GB to the S3-backed server (${push.ms} ms, peak ${push.peakMb.toFixed(0)} MB)`, flat(push.stdout + push.stderr).slice(-300))
-  const objs = mc('ls', '--recursive', `s/${S3.bucket}/${PREFIX}/`).trim().split('\n').filter(Boolean)
+  const objs = prefixObjects()
   rec.note(`objects under s3://${S3.bucket}/${PREFIX}/ after the push: ${objs.length}; first: ${objs[0]?.trim().slice(0, 160) ?? '(none)'}`)
   rec.check(objs.length > 0 && !/mcli failed/.test(objs[0] ?? ''), 'the pushed data is in the bucket under the chosen folder', `${objs.length} objects`)
-  const onDisk = tree(join(SRV, 'repos')).reduce((n, f) => n + statSync(f).size, 0)
+  const onDisk = tree(join(await serverDir(page, SRV), 'repos')).reduce((n, f) => n + statSync(f).size, 0)
   rec.note(`bytes under the server folder's repos/ after the push: ${onDisk}`)
   rec.check(onDisk < 50e6, 'the server folder did not also store the media on local disk', `${(onDisk / 1e6).toFixed(1)} MB`)
   const c = join(root, 'c')
@@ -157,6 +160,8 @@ test('S-13 Server storage on Silo (S3) from the app', async () => {
   await rec.shot('server-page').catch(() => {})
   await rec.step('Stop server', async () => { await page.getByRole('button', { name: 'Stop server…' }).click(); await page.waitForTimeout(500); await page.getByRole('button', { name: 'Stop server', exact: true }).click(); await page.waitForTimeout(4000) })
   rec.check(!(await fetch(`${b}/health`).then((r) => r.ok).catch(() => false)), 'the server stops')
-  rec.note(`left in Silo for you to clear: s3://${S3.bucket}/${PREFIX}/ (${objs.length} objects)`)
+  rec.note(`clearing s3://${S3.bucket}/${PREFIX}/: ${flat(clearPrefix()).slice(-200)}`)
+  const left = prefixObjects()
+  rec.check(left.length === 0, 'the case removes its folder from the bucket', `${left.length} objects left`)
   await rec.finish(); await closeTerm()
 })

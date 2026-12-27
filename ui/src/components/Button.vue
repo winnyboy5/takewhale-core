@@ -50,7 +50,8 @@ withDefaults(
 .btn:disabled {
   transition: none;
 }
-.btn:disabled:not([aria-busy='true']) {
+.btn:disabled:not([aria-busy='true']),
+.btn[aria-disabled='true'] {
   border-color: var(--border);
   background: var(--surface-2);
   color: var(--text-muted);
@@ -64,7 +65,7 @@ withDefaults(
   background: var(--accent);
   color: var(--on-accent);
 }
-.primary:hover:not(:disabled) {
+.primary:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--accent-hover);
 }
 .secondary {
@@ -72,14 +73,14 @@ withDefaults(
   color: var(--text);
   border-color: var(--border-strong);
 }
-.secondary:hover:not(:disabled) {
+.secondary:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--surface-2);
 }
 .ghost {
   background: transparent;
   color: var(--text);
 }
-.ghost:hover:not(:disabled) {
+.ghost:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--surface-2);
 }
 .danger {
@@ -87,7 +88,7 @@ withDefaults(
   color: var(--danger);
   border-color: var(--danger);
 }
-.danger:hover:not(:disabled) {
+.danger:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--danger);
   color: var(--surface);
 }

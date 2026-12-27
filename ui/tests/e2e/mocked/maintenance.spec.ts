@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectFocusRing, expectNoAxeViolations } from './helpers'
 import { fixture, healthy, ipcCalls, ipcRelease, mockIpc, RECENT } from './ipc-mock'
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
 const card = (page: Page, t: string) => page.locator(`[data-task="${t}"]`)
 
 async function boot(page: Page, commands: Record<string, unknown> = {}, scripts: Record<string, unknown[]> = {}, handlers: Record<string, string> = {}) {
@@ -52,6 +52,71 @@ test.describe('Maintenance: states', () => {
     await page.getByRole('alertdialog').getByRole('button', { name: 'Clean up', exact: true }).click()
     await expect(page.getByTestId('gc-result')).toContainText('Freed 1.3 GB')
     expect((await ipcCalls(page, 'repo_gc')).map((c) => c.args)).toMatchObject([{ dryRun: false, confirmed: true }])
+  })
+
+  test('packing shows what was packed and how much was stored as differences; a plain run does not', async ({ page }) => {
+    await boot(page, { repo_gc: fixture('gc_repacked') })
+    await card(page, 'gc').getByRole('checkbox', { name: 'Preview only' }).click()
+    await card(page, 'gc').getByRole('button', { name: 'Clean up…' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Clean up', exact: true }).click()
+    const res = page.getByTestId('gc-result')
+    await expect(res.locator('dt', { hasText: 'Packed' })).toBeVisible()
+    await expect(res.locator('dt', { hasText: 'Stored as differences' }).locator('+ dd')).toHaveText('800')
+    await expect(res.locator('dt', { hasText: 'Pack size' }).locator('+ dd')).toHaveText('734 MB')
+    await expect(res.locator('dt', { hasText: /^Saved$/ }).locator('+ dd')).toHaveText('300 MB')
+    await expect(res.locator('dt', { hasText: 'Loose objects removed' }).locator('+ dd')).toHaveText('1,200')
+    await expectNoAxeViolations(page)
+  })
+
+  test('large files: stored as differences, bytes freed, why others were kept, sweep skipped', async ({ page }) => {
+    await boot(page, { repo_gc: fixture('gc_large') })
+    await card(page, 'gc').getByRole('checkbox', { name: 'Preview only' }).click()
+    await card(page, 'gc').getByRole('button', { name: 'Clean up…' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Clean up', exact: true }).click()
+    const big = page.getByTestId('gc-large')
+    await expect(big.locator('dt', { hasText: 'Large files stored as differences' }).locator('+ dd')).toHaveText('4')
+    await expect(big.locator('dt', { hasText: 'Freed from large files' }).locator('+ dd')).toHaveText('503 MB')
+    await expect(big.locator('dt', { hasText: 'Large files kept: not on every remote' }).locator('+ dd')).toHaveText('2')
+    await expect(big.locator('dt', { hasText: 'Large files kept: chain too long' }).locator('+ dd')).toHaveText('1')
+    await expect(big.locator('dt', { hasText: 'Large files kept: no space saved' }).locator('+ dd')).toHaveText('3')
+    await expect(page.getByTestId('gc-skipped')).toHaveText('Chunk clean-up skipped: writers are busy. The next clean-up tries again.')
+    await expect(page.getByTestId('gc-grace')).toHaveCount(0)
+    await expectNoAxeViolations(page)
+  })
+
+  test('large files converted but not freed yet: says why, and no skipped line', async ({ page }) => {
+    await boot(page, { repo_gc: fixture('gc_large_grace') })
+    await card(page, 'gc').getByRole('checkbox', { name: 'Preview only' }).click()
+    await card(page, 'gc').getByRole('button', { name: 'Clean up…' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Clean up', exact: true }).click()
+    await expect(page.getByTestId('gc-grace')).toHaveText('Freed after the grace period.')
+    await expect(page.getByTestId('gc-skipped')).toHaveCount(0)
+  })
+
+  test('a later clean-up that converted nothing still shows what it freed', async ({ page }) => {
+    await boot(page, { repo_gc: fixture('gc_large_later') })
+    await card(page, 'gc').getByRole('checkbox', { name: 'Preview only' }).click()
+    await card(page, 'gc').getByRole('button', { name: 'Clean up…' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Clean up', exact: true }).click()
+    const big = page.getByTestId('gc-large')
+    await expect(big.locator('dt', { hasText: 'Freed from large files' }).locator('+ dd')).toHaveText('503 MB')
+    await expect(big.locator('dt', { hasText: 'Large files stored as differences' })).toHaveCount(0)
+    await expect(page.getByTestId('gc-grace')).toHaveCount(0)
+  })
+
+  test('a result with no large-file work has no large-file rows', async ({ page }) => {
+    await boot(page)
+    await card(page, 'gc').getByRole('button', { name: 'Preview clean-up' }).click()
+    await expect(page.getByTestId('gc-result')).toContainText('Objects looked at')
+    await expect(page.getByTestId('gc-large')).toHaveCount(0)
+    await expect(page.getByTestId('gc-skipped')).toHaveCount(0)
+  })
+
+  test('a result with nothing packed has no packing rows', async ({ page }) => {
+    await boot(page)
+    await card(page, 'gc').getByRole('button', { name: 'Preview clean-up' }).click()
+    await expect(page.getByTestId('gc-result')).toContainText('Objects looked at')
+    await expect(page.getByTestId('gc-result')).not.toContainText('Stored as differences')
   })
 
   test('after a preview, "Clean up now" goes through the same confirm', async ({ page }) => {
@@ -145,7 +210,7 @@ test.describe('Maintenance: states', () => {
     expect((await ipcCalls(page, 'unlock_repo')).map((c) => c.args.passphrase)).toEqual(['tr0ub4dor&3'])
     expect((await ipcCalls(page, 'repo_fsck')).map((c) => c.args.passphrase)).toEqual([null, null])
     // The activity list shows labels only, never the passphrase.
-    await page.getByRole('button', { name: 'Activity' }).click()
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Activity' }).click()
     expect(await page.evaluate(() => document.body.innerText)).not.toContain('tr0ub4dor')
   })
 

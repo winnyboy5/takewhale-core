@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, toApiError, type ApiError, type BisectReport, type CherryPickReport, type LogCommitReport, type RebaseReport, type ReflogEntryReport, type ReflogReport } from '@/api'
-import type { Side } from '@/lib/merge'
+import { followStatus, mergeUnresolved } from '@/lib/followStatus'
+import { sideError, type Side } from '@/lib/merge'
 import { useAction } from './action'
 import { useBranchesStore } from './branches'
 import { useRepoStore } from './repo'
@@ -9,7 +10,8 @@ import { useRepoStore } from './repo'
 /** A clash found while replaying versions; same shape as a merge conflict, decided per file. */
 export interface Clash {
   path: string
-  resolved: Side | null
+  /** `staged`: decided outside the app. */
+  resolved: Side | 'staged' | null
 }
 
 /** One report from a sequencer command (`rebase`, `cherry-pick`), reduced to what the UI shows. */
@@ -64,7 +66,7 @@ export const useVersionsStore = defineStore('versions', () => {
       allList.value = all.commits
       loaded.value = true
     } catch (e) {
-      error.value = toApiError(e)
+      if (root === repo.path) error.value = toApiError(e)
     }
   }
   const summaryOf = (oid: string | null) => list.value.find((c) => c.oid === oid)?.summary ?? ''
@@ -111,7 +113,7 @@ function sequencer(command: 'rebase' | 'cherry-pick') {
       conflictCommit.value = s.status === 'conflict' ? s.conflictCommit : null
     }
     /** Stopped on clashes is not a success: it needs the person, so the toast warns. */
-    const stopped = (x: RebaseReport | CherryPickReport) => x.status === 'conflict'
+    const stopped = (x: RebaseReport | CherryPickReport) => x.status === 'conflict' && 'decide'
     const stepOf = (r: RebaseReport | CherryPickReport): Step => ({ status: r.status, conflicts: r.conflicts, conflictCommit: r.conflict_commit })
 
     async function start(targetName: string, extra: SequencerExtra = {}) {
@@ -154,7 +156,8 @@ function sequencer(command: 'rebase' | 'cherry-pick') {
         return false
       }
       const names = sideNames.value
-      const r = await run(`Keep ${side === 'ours' ? names.ours : names.theirs} of ${path}`, (root) => api.mergeResolve(root, path, side, ours, theirs), () => 'Kept')
+      const name = side === 'ours' ? names.ours : names.theirs
+      const r = await run(`Keep ${name} of ${path}`, (root) => api.mergeResolve(root, path, side, ours, theirs).catch(sideError(path, name)), () => 'Kept', undefined, false, true, true)
       if (r) clashes.value = clashes.value.map((c) => (c.path === path ? { ...c, resolved: side } : c))
       return !!r
     }
@@ -165,8 +168,35 @@ function sequencer(command: 'rebase' | 'cherry-pick') {
         active.value = false
         clashes.value = []
         conflictCommit.value = null
+        target.value = null
         last.value = null
         error.value = null
+      },
+    )
+    // Found stopped, for example after a restart: the status names the files and the replayed commit.
+    followStatus(
+      command === 'rebase' ? 'rebase' : 'cherry_pick',
+      busy,
+      (s) => {
+        const theirs = s.operation!.theirs
+        // Another commit: the operation moved on without the app (a terminal), so nothing here still applies.
+        if (!active.value || (conflictCommit.value && theirs !== conflictCommit.value)) {
+          active.value = true
+          clashes.value = (s.unresolved ?? []).map((path) => ({ path, resolved: null }))
+          conflictCommit.value = theirs
+          target.value = null
+          last.value = null
+        } else if (s.unresolved) {
+          clashes.value = mergeUnresolved<Clash>(clashes.value, s.unresolved, (path) => ({ path, resolved: null }))
+        }
+      },
+      () => {
+        // Still held as stopped, so it ended elsewhere: "Stopped: ..." is no longer true.
+        if (active.value) last.value = null
+        active.value = false
+        clashes.value = []
+        conflictCommit.value = null
+        target.value = null
       },
     )
 

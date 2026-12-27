@@ -6,7 +6,8 @@
 #   ./scripts/bump-version.sh 0.3.0
 #
 # What it does:
-#   1. Updates workspace version in Cargo.toml (all crates inherit it)
+#   1. Updates workspace version in Cargo.toml (all crates inherit it),
+#      the crate path-dependency pins, ui/package.json and the Chocolatey package
 #   2. Updates all hardcoded version strings in docs (.md files)
 #   3. Updates example config files
 #   4. Prints a summary of changes
@@ -77,6 +78,19 @@ for f in "$ROOT"/crates/*/Cargo.toml; do
     if grep -q "version = \"$OLD\"" "$f" 2>/dev/null; then
         sed -i "s/version = \"$OLD_RE\"/version = \"$NEW\"/g" "$f"
         echo "  ✓ $(realpath --relative-to="$ROOT" "$f") (dependency pin)"
+    fi
+done
+
+# 2c. Non-Rust version pins: the desktop UI package and the Chocolatey package.
+#     These carry the release version too and were missed before 0.9.0-rc.1.
+if [ -f "$ROOT/ui/package.json" ]; then
+    sed -i "0,/\"version\": \"$OLD_RE\"/s//\"version\": \"$NEW\"/" "$ROOT/ui/package.json"
+    echo "  ✓ ui/package.json"
+fi
+for f in "$ROOT/packaging/chocolatey/takewhale.nuspec" "$ROOT/packaging/chocolatey/tools/chocolateyinstall.ps1"; do
+    if [ -f "$f" ] && grep -qF "$OLD" "$f"; then
+        sed -i "s/$OLD_RE/$NEW/g" "$f"
+        echo "  ✓ $(realpath --relative-to="$ROOT" "$f")"
     fi
 done
 

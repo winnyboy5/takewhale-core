@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { TriangleAlert } from 'lucide-vue-next'
 import Button from '@/components/Button.vue'
 import { formatEta } from '@/components/format'
 import ProgressBar from '@/components/ProgressBar.vue'
@@ -26,6 +27,7 @@ const STATE = { queued: 'Waiting', running: 'Running', done: 'Done', failed: 'Fa
     <div class="head">
       <strong class="label">{{ op.label }}</strong>
       <span v-if="op.status === 'running' && hasBytes" class="meta mono">ETA {{ formatEta(eta) }}</span>
+      <span v-else-if="op.warn" class="meta need"><TriangleAlert :size="14" aria-hidden="true" /> {{ op.warn === 'decide' ? 'Needs you' : 'Warning' }}</span>
       <span v-else-if="op.status === 'done' && took" class="meta mono">{{ took }}</span>
       <span v-else class="meta">{{ STATE[op.status] }}</span>
     </div>
@@ -67,6 +69,12 @@ const STATE = { queued: 'Waiting', running: 'Running', done: 'Done', failed: 'Fa
   padding: var(--space-4) var(--space-5);
   border-bottom: 1px solid var(--border);
   list-style: none;
+}
+.need {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text);
 }
 .op.failed {
   background: var(--danger-soft);

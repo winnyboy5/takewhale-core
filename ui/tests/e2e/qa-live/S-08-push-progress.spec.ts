@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { test } from '@playwright/test'
 import { ensureBig } from './big'
 import { Recorder, closeTerm } from './rec'
-import { go, openRepo, sampleProgress, visibleErrors, type ProgressSample } from './gui'
+import { go, openRepo, sampleProgress, visibleErrors, type ProgressSample, addressField } from './gui'
 import { corpusHash, intCheck } from './integrity'
 import { startServer } from './server'
 import { OUT, WORK, freeGb } from './env'
@@ -40,18 +40,18 @@ test('S-08 push with progress, then clone and compare', async () => {
       await page.getByRole('button', { name: 'Add remote' }).first().waitFor()
     })
     rec.note(`Sync page with no remote: ${(await page.locator('#app').innerText()).replace(/\n+/g, ' / ').slice(0, 400)}`)
-    rec.check(await page.getByRole('button', { name: /Send/ }).first().isDisabled(), 'header Send is disabled while there is no remote')
+    rec.check(await page.getByRole('group', { name: 'Share work' }).getByRole('button', { name: /^(Send|Publish branch)/ }).first().isDisabled(), 'header Send is disabled while there is no remote')
 
     const dlg = page.getByRole('dialog')
     await rec.step('Add remote: a bad address is refused in the form', async () => {
       await page.getByRole('button', { name: 'Add remote' }).first().click()
       await dlg.waitFor()
-      await dlg.getByLabel('Name').fill('origin')
-      await dlg.getByLabel('Address').fill('not a url')
+      await dlg.getByLabel('Name', { exact: true }).fill('origin')
+      await (await addressField(page, dlg)).fill('not a url')
     })
     rec.check(await dlg.getByRole('button', { name: 'Add remote' }).isDisabled(), 'Add remote is disabled for "not a url"')
     await rec.step('Add remote: the real address', async () => {
-      await dlg.getByLabel('Address').fill(srv.url('big'))
+      await (await addressField(page, dlg)).fill(srv.url('big'))
       await dlg.getByRole('button', { name: 'Add remote' }).click()
       await dlg.waitFor({ state: 'hidden' })
       await page.getByTestId('sync-state').waitFor()
@@ -65,7 +65,7 @@ test('S-08 push with progress, then clone and compare', async () => {
     await rec.liveCapture(async () => {
       await rec.step('Click Send and watch the progress', async () => {
         const t0 = Date.now()
-        await page.getByRole('group', { name: 'Share work' }).getByRole('button', { name: /Send/ }).click()
+        await page.getByRole('group', { name: 'Share work' }).getByRole('button', { name: /^(Send|Publish branch)/ }).click()
         let lastShot = 0
         let seen = false
         for (;;) {

@@ -7,7 +7,7 @@ import { dialogText, flat, go, openRepo, refocus, toWelcome, visibleErrors } fro
 import { copyCorpus, walk } from './integrity'
 
 // Settings gaps from the first pass: repair from the app (T-06), encryption lock and unlock (T-08).
-const NOKEY = { MEDIAGIT_NO_KEYRING: '1' }
+const NOKEY = { TAKEWHALE_NO_KEYRING: '1' }
 const fresh = (name: string) => { const d = join(WORK, name); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); return d }
 const alerts = async (page: Page) => flat((await visibleErrors(page)).join(' || ')).slice(0, 400)
 const openAll = (page: Page) => page.evaluate(() => document.querySelectorAll('details').forEach((d) => { d.open = true }))
@@ -21,7 +21,7 @@ test('T-06b Repair from the app on a damaged store', async () => {
   await copyCorpus(repo, { 'freepik__talk__71826.jpeg': 'photo.jpeg', 'creative-pairs/ai/banner_v1.ai': 'banner.ai' })
   await run('init'); await run('add', '--all'); await run('commit', '-m', 'v1')
   // Damage: flip one byte in the middle of the largest stored object.
-  const objs = walk(join(repo, '.mediagit'), () => false).filter((f) => /objects/i.test(f)).sort((a, b) => statSync(b).size - statSync(a).size)
+  const objs = walk(join(repo, '.takewhale'), () => false).filter((f) => /objects/i.test(f)).sort((a, b) => statSync(b).size - statSync(a).size)
   const victim = objs[0]!
   const fd = openSync(victim, 'r+'); const pos = Math.floor(statSync(victim).size / 2); const b = Buffer.alloc(1); readSync(fd, b, 0, 1, pos); b[0] = b[0]! ^ 0xff; writeSync(fd, b, 0, 1, pos); closeSync(fd)
   rec.note(`damaged one byte at ${pos} of ${victim.replace(repo, '')} (${statSync(victim).size} bytes)`)
@@ -63,7 +63,7 @@ test('T-06b Repair from the app on a damaged store', async () => {
   rec.note(`repair result in the app: ${r3} | alerts ${await alerts(page)}`)
   await rec.shot('after-repair').catch(() => {})
   const f2 = await rec.cli(repo, ['fsck', '--full'], { env: NOKEY })
-  const co = await rec.cli(repo, ['reset', '--hard', 'HEAD'], { env: NOKEY })
+  const co = await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'], { env: NOKEY })
   const claims = /Repaired\s*\/?\s*[1-9]/i.test(r3)
   rec.note(`truth after the repair: fsck exit ${f2.code}; reset --hard exit ${co.code} ${flat(co.stdout + co.stderr).slice(-160)}`)
   rec.check(!(claims && f2.code !== 0), 'the app does not claim a repair while the store is still damaged (BUG-007 from the app)', `app: ${r3} | fsck exit ${f2.code}`)
@@ -144,10 +144,10 @@ test('T-08b Encryption with a passphrase: lock, unlock, wrong passphrase', async
   await go(page, 'settings/security'); await page.waitForTimeout(2000)
   rec.note(`card at the end: ${await card()}`)
   rec.check(await enc.getByRole('button', { name: 'Lock now' }).isVisible().catch(() => false), '"Lock now" is offered once the session is unlocked', await card())
-  const noPass = await rec.cli(repo, ['reset', '--hard', 'HEAD'], { env: NOKEY })
+  const noPass = await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'], { env: NOKEY })
   rec.note(`CLI reset --hard with no passphrase given: exit ${noPass.code} ${flat(noPass.stdout + noPass.stderr).slice(-200)}`)
-  const plain = walk(join(repo, '.mediagit'), () => false).filter((f) => statSync(f).size < 5e6).filter((f) => { const fd = openSync(f, 'r'); const buf = Buffer.alloc(Math.min(statSync(f).size, 5e6)); readSync(fd, buf, 0, buf.length, 0); closeSync(fd); return buf.includes(PASS) })
-  rec.check(plain.length === 0, 'the passphrase is in no file under .mediagit', plain.join(', '))
+  const plain = walk(join(repo, '.takewhale'), () => false).filter((f) => statSync(f).size < 5e6).filter((f) => { const fd = openSync(f, 'r'); const buf = Buffer.alloc(Math.min(statSync(f).size, 5e6)); readSync(fd, buf, 0, buf.length, 0); closeSync(fd); return buf.includes(PASS) })
+  rec.check(plain.length === 0, 'the passphrase is in no file under .takewhale', plain.join(', '))
   await toWelcome(page)
   await rec.finish(); await closeTerm()
 })
@@ -162,7 +162,7 @@ test('T-08e Cancel on "Unlock this repository": refresh and focus stay quiet, Un
   const enc = page.getByTestId('encryption')
   const dlg = page.getByRole('dialog')
   const asking = () => dlg.getByText('Unlock this repository').first().isVisible().catch(() => false)
-  const unlockBtn = page.getByRole('button', { name: 'Unlock this repository' })
+  const unlockBtn = page.getByRole('button', { name: "Unlock this repository's encryption" })
 
   await toWelcome(page)
   await rec.step('Open the project, turn on encryption with a passphrase, close the recovery code', async () => {

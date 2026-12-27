@@ -89,6 +89,7 @@
   white-space: nowrap;
 }
 .chip {
+  white-space: nowrap;
   padding: 2px var(--space-2);
   border-radius: var(--radius-pill);
   background: var(--surface-3);

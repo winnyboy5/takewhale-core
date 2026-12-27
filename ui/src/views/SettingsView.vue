@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import { identitySaved } from '@/lib/errorActions'
 import { SETTING_COPY } from '@/lib/settingCopy'
 import AlertDialog from '@/components/AlertDialog.vue'
 import Button from '@/components/Button.vue'
@@ -11,12 +12,17 @@ import SegmentedControl from '@/components/SegmentedControl.vue'
 import SkeletonRows from '@/components/SkeletonRows.vue'
 import Textarea from '@/components/Textarea.vue'
 import TextField from '@/components/TextField.vue'
+import { api, toApiError, type PathStatus } from '@/api'
 import { primaryBar } from '@/stores/ops'
+import { useServerStore } from '@/stores/server'
 import SettingRow from './settings/SettingRow.vue'
+import ShortcutsCard from './settings/ShortcutsCard.vue'
 import { useLookStore, useRepoSettingsStore, type Density, type Theme } from '@/stores/settings'
 
 const look = useLookStore()
 const rs = useRepoSettingsStore()
+const servers = useServerStore()
+const autoStart = computed({ get: () => servers.autoStart, set: (v) => servers.setAutoStart(v === true) })
 onMounted(() => void rs.refresh())
 
 const THEMES = [
@@ -30,6 +36,45 @@ const DENSITIES = [
 ]
 const theme = computed({ get: () => look.theme, set: (v: string) => (look.theme = v as Theme) })
 const density = computed({ get: () => look.density, set: (v: string) => (look.density = v as Density) })
+
+// Command line (macOS dmg and Linux AppImage only; the installers and the deb do it themselves) ----
+// #227: config keys and env names are for advanced users; one switch shows them.
+const showKeys = ref(false)
+const cli = ref<PathStatus | null>(null)
+const cliBusy = ref(false)
+const cliError = ref('')
+onMounted(() => void Promise.resolve().then(() => api.pathStatus()).then((s) => (cli.value = s), () => {}))
+const CLI_LABEL = { missing: 'Add takewhale to PATH', linked: '', update: 'Update', broken: 'Repair', blocked: '' } as const
+const cliLabel = computed(() => (cli.value ? CLI_LABEL[cli.value.state] : ''))
+async function installCli() {
+  cliBusy.value = true
+  cliError.value = ''
+  try {
+    cli.value = await api.pathInstall()
+  } catch (e) {
+    const err = toApiError(e)
+    if (err.code !== 'cancelled') cliError.value = err.message
+  } finally {
+    cliBusy.value = false
+  }
+}
+
+// The name and email saved for every repository on this computer (`config list --global`).
+const userWide = ref<{ name: string | null; email: string | null } | null>(null)
+const loadUserWide = () =>
+  void Promise.resolve()
+    .then(() => api.configListGlobal())
+    .then((r) => {
+      const get = (k: string) => r?.entries?.find((e) => e.key === k)?.value ?? null
+      userWide.value = { name: get('author.name'), email: get('author.email') }
+    }, () => {})
+onMounted(loadUserWide)
+watch(identitySaved, loadUserWide)
+
+const userWideText = computed(() => {
+  const u = userWide.value
+  return u?.name || u?.email ? `${u.name ?? '(no name)'} <${u.email ?? 'no email'}>` : 'not set yet'
+})
 
 // Author ----------------------------------------------------------------
 const name = ref('')
@@ -127,6 +172,25 @@ const leaveGo = () => {
         <p class="muted">Kept on this computer only.</p>
       </section>
 
+      <ShortcutsCard />
+
+      <section class="card" aria-labelledby="srv-h" data-testid="local-servers">
+        <h2 id="srv-h">Local servers</h2>
+        <Checkbox v-model="autoStart" label="Start local servers without asking" />
+        <p class="muted">When Send or Get latest needs a stopped local server, start it instead of asking first. Kept on this computer only.</p>
+      </section>
+
+      <section v-if="cli && cli.kind !== 'none'" class="card" aria-labelledby="cli-h" data-testid="command-line">
+        <h2 id="cli-h">Command line</h2>
+        <p v-if="cli.state === 'linked'" class="muted">The takewhale command is set up ({{ cli.link }}).</p>
+        <p v-else-if="cli.state === 'blocked'" class="muted">Something else is already at {{ cli.link }}, so it was left alone. Remove it to set up the takewhale command from this app.</p>
+        <p v-else class="muted">Lets you run takewhale from any terminal, using the version that came with this app.</p>
+        <p v-if="cli.state === 'broken'" class="muted">The existing link points to a file that is gone.</p>
+        <p v-if="cli.state !== 'blocked' && !cli.binDirOnPath" class="muted" data-testid="path-line">Add this line to your shell profile so terminals find it: <code>{{ cli.pathLine }}</code></p>
+        <p v-if="cliError" class="muted" role="alert">{{ cliError }}</p>
+        <Button v-if="cliLabel" variant="primary" :loading="cliBusy" @click="installCli">{{ cliLabel }}</Button>
+      </section>
+
       <section class="card" aria-labelledby="id-h" data-testid="identity">
         <h2 id="id-h">Your name on saved versions</h2>
         <div v-if="!rs.loaded && !rs.error"><SkeletonRows :count="2" /></div>
@@ -134,14 +198,18 @@ const leaveGo = () => {
         <form v-else class="form" @submit.prevent="saveAuthor">
           <TextField v-model="name" label="Name" placeholder="Mira Okafor" />
           <TextField v-model="email" label="Email" placeholder="mira@studio.example" :error="emailError" />
-          <p class="muted">Also used to recognise your file locks. If this computer sets MEDIAGIT_AUTHOR_NAME or MEDIAGIT_AUTHOR_EMAIL, those are used instead.</p>
+          <p class="muted">Also used to recognise your file locks. If this computer sets TAKEWHALE_AUTHOR_NAME or TAKEWHALE_AUTHOR_EMAIL, those are used instead.</p>
           <Button type="submit" variant="primary" :disabled="!canSave" :loading="rs.busy && !rs.running">Save</Button>
         </form>
+        <p v-if="userWide" class="muted" data-testid="user-wide-identity">
+          For every repository on this computer: {{ userWideText }}. A repository's own name above wins.
+        </p>
       </section>
 
       <section class="card wide" aria-labelledby="cfg-h" data-testid="config">
         <h2 id="cfg-h">All settings</h2>
         <p class="muted">Every setting this repository understands. An empty box uses the default. Secret values are never shown.</p>
+        <Checkbox v-model="showKeys" class="showkeys" label="Show config keys" />
         <ErrorState v-if="rs.error && !rs.loaded" :code="rs.error.code" :message="rs.error.message" :details="rs.error.details" @retry="rs.refresh()" />
         <div v-else-if="!rs.loaded"><SkeletonRows :count="3" /></div>
         <p v-else-if="!groups.length" class="muted" data-testid="no-schema">The list of settings could not be read. Close and reopen the repository to try again.</p>
@@ -156,6 +224,7 @@ const leaveGo = () => {
               :label="fieldLabel(f)"
               :description="SETTING_COPY[f.spec.key]?.description"
               :env="SETTING_COPY[f.spec.key]?.env"
+              :show-key="showKeys"
               @dirty="onDirty"
               :value="f.value"
               :busy="rs.busy"
@@ -168,7 +237,7 @@ const leaveGo = () => {
 
       <section class="card wide" aria-labelledby="sp-h" data-testid="sparse">
         <h2 id="sp-h">Keep only some files on disk</h2>
-        <p class="muted">For a big project, choose folders (one per line) to keep here. Everything else stays in the project and comes back when you add it.</p>
+        <p class="muted">For a big repository, choose folders (one per line) to keep here. Everything else stays in the repository and comes back when you add it.</p>
         <p v-if="rs.sparse" class="state">{{ rs.sparse.enabled ? `On, ${rs.sparse.mode === 'pattern' ? 'by pattern' : 'by folder'}` : 'Off: every file is on disk' }}</p>
         <Textarea v-model="patterns" label="Folders or patterns" :rows="5" :error="sparseError" hint="One per line, like art/ or video/shots/" />
         <Checkbox v-model="patternMode" label="Treat lines as patterns, not folders" />
@@ -186,14 +255,14 @@ const leaveGo = () => {
     <AlertDialog
       v-model:open="applyOpen"
       title="Change which files are on disk?"
-      description="Files outside your choice are removed from this computer's folder, and files inside it are brought back. They stay safe in the project. Unsaved changes to a file that is removed are not kept."
+      description="Files outside your choice are removed from this computer's folder, and files inside it are brought back. They stay safe in the repository. Unsaved changes to a file that is removed are not kept."
       confirm-label="Apply"
       @confirm="rs.applySparse(list, patternMode === true)"
     />
     <AlertDialog
       v-model:open="disableOpen"
       title="Keep every file on disk?"
-      description="Every file in the project is brought back to this computer's folder. For a big project that can take a while and a lot of space."
+      description="Every file in the repository is brought back to this computer's folder. For a big repository that can take a while and a lot of space."
       confirm-label="Bring everything back"
       @confirm="rs.disableSparse()"
     />
@@ -306,5 +375,8 @@ h2 {
 .group h3 {
   margin: 0;
   font-size: var(--fs-md);
+}
+.showkeys {
+  justify-self: start;
 }
 </style>

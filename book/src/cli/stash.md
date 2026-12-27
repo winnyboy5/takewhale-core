@@ -1,176 +1,124 @@
-# mediagit stash
+# takewhale stash
 
-Save and restore uncommitted changes.
+`stash` sets your unsaved changes aside and gives you clean files. Later you bring the changes back. Use it when you must switch tasks but are not ready to save a version.
 
-## Synopsis
+## When to use it
 
-```bash
-mediagit stash save [-m <MESSAGE>] [-u] [PATHS...]
-mediagit stash push [-m <MESSAGE>] [-u] [PATHS...]
-mediagit stash list
-mediagit stash show [<STASH>]
-mediagit stash apply [<STASH>]
-mediagit stash pop [<STASH>]
-mediagit stash drop [<STASH>]
-mediagit stash clear [--force]
-```
+- You need to switch branch, but your work is half done.
+- You want to pull, but your changes are in the way.
+- You want to try something and keep your current edits safe.
 
-## Description
-
-Stash allows you to save uncommitted changes to a stack and restore them later.
-Useful when you need to switch branches without committing work-in-progress.
-
-Stash entries are stored in `.mediagit/stash/` as numbered entries.
-
-## Subcommands
-
-### `save` / `push`
-
-Save current changes to the stash. `push` is the git-style form of `save`: both take `-m`, `-u` and `PATHS`; only `save` also accepts the message as a bare argument (`stash save "WIP"`).
+## Usage
 
 ```bash
-mediagit stash save [-m <MESSAGE>] [-u] [PATHS...]
+takewhale stash push [-m <MESSAGE>] [PATHS]...
+takewhale stash save [MESSAGE] [PATHS]...
+takewhale stash list
+takewhale stash show [STASH]
+takewhale stash apply [STASH] [--index] [--force]
+takewhale stash pop [STASH] [--index] [--force]
+takewhale stash drop [STASH]
+takewhale stash clear [--yes]
 ```
 
-Options:
-- `-m`, `--message <MESSAGE>` — Descriptive message for the stash entry
-- `-u`, `--include-untracked` — Accepted for compatibility. New files are always stashed, with or without it
-- `PATHS` — Stash only specific files/directories (optional)
-- `-q`, `--quiet` — Suppress output
+`STASH` is a number. `0` is the newest stash and the default. `stash list` shows each one as `stash@{n}`, but you type only the number.
 
-### `list`
+## Stash in, stash out
 
-Show all stash entries.
+This picture shows changes going into the stash and coming back.
 
-```bash
-mediagit stash list
+```mermaid
+flowchart LR
+    A["Unsaved changes"] -->|"stash push"| S["Stash list"]
+    S -->|"stash apply"| B["Changes back, stash kept"]
+    S -->|"stash pop"| C["Changes back, stash removed"]
+    S -->|"stash drop"| D["Stash removed"]
 ```
 
-### `show`
+New files are always stashed. The list of stashes is kept in `.takewhale/STASH_LIST`.
 
-Show the diff of a stash entry.
+## Subcommands and flags
 
-```bash
-mediagit stash show [<STASH>]
-```
+| Subcommand | What it does |
+|---|---|
+| `push` | Set aside your changes. With `PATHS`, only those files or folders. |
+| `save` | Same as `push`. It also takes the message as a plain word: `stash save "WIP"`. |
+| `list` | List stashes as `stash@{n}: <message>`. `-v` adds branch, id and date. |
+| `show` | Show one stash: message, branch, id and date. The id is 7 characters; `-v` shows it in full. |
+| `apply` | Bring one stash back. The stash stays in the list. |
+| `pop` | Bring one stash back and remove it from the list. |
+| `drop` | Remove one stash without bringing it back. |
+| `clear` | Remove every stash. Asks first. |
 
-`STASH` defaults to `stash@{0}` (most recent).
-
-### `apply`
-
-Apply a stash entry without removing it from the stack.
-
-```bash
-mediagit stash apply [<STASH>]
-```
-
-### `pop`
-
-Apply and remove the most recent (or specified) stash entry.
-
-```bash
-mediagit stash pop [<STASH>]
-```
-
-### `drop`
-
-Remove a stash entry without applying it.
-
-```bash
-mediagit stash drop [<STASH>]
-```
-
-### `clear`
-
-Remove all stash entries. Prompts for confirmation unless `--force` is specified.
-
-```bash
-mediagit stash clear [--force]
-```
-
-Options:
-- `-f`, `--force` — Skip confirmation prompt (useful in scripts/CI)
+| Flag | Used with | What it does | Default |
+|---|---|---|---|
+| `-m`, `--message <MESSAGE>` | `push`, `save` | Message for the stash. | `WIP on branch` |
+| `-u`, `--include-untracked` | `push`, `save` | Accepted for old scripts. New files are always stashed anyway. | Off |
+| `--index` | `apply`, `pop` | Also bring back which changes were staged. | Off |
+| `-f`, `--force` | `apply`, `pop` | Overwrite unsaved changes that differ from the stash. | Off |
+| `-p`, `--patch` | `show` | Not supported yet. It is refused with an error. | Off |
+| `-y`, `--yes` | `clear` | Clear without asking. Needed outside a terminal. | Off |
+| `-q`, `--quiet` | all | Print only errors. | Off |
 
 ## Examples
 
-### Save current changes
+### Set work aside
 
 ```bash
-$ mediagit stash save -m "WIP: texture adjustments"
-Stashed changes in stash@{0}: WIP: texture adjustments
+takewhale stash push -m "WIP: texture tweaks"
 ```
 
-### List stashes
+### Set aside only one folder
 
 ```bash
-$ mediagit stash list
-stash@{0}: WIP: texture adjustments (3 files, 145 MB)
-stash@{1}: Experimental lighting rig
-stash@{2}: Audio sync fixes
+takewhale stash push -m "audio only" audio/
 ```
 
-### Apply and remove latest stash
+### See your stashes
 
 ```bash
-$ mediagit stash pop
-Applying stash@{0}: WIP: texture adjustments
-3 files restored
+takewhale stash list
 ```
 
-### Apply an older stash
+### Bring back the newest stash and remove it
 
 ```bash
-$ mediagit stash apply stash@{2}
+takewhale stash pop
 ```
 
-### Stash including untracked files
+### Bring back an older stash and keep it
 
 ```bash
-$ mediagit stash save --include-untracked -m "Work in progress"
+takewhale stash apply 2
 ```
 
-### Clear all stashes in a script
+### Clear every stash in a script
 
 ```bash
-$ mediagit stash clear --force
-All stash entries cleared.
+takewhale stash clear --yes
 ```
 
-## Exit Status
+## Your unsaved work is safe
 
-- **0**: Success
-- **1**: No stash entries found or stash index out of range
+`apply` and `pop` refuse when your current unsaved changes differ from what the stash would write. This keeps work that exists nowhere else. For `pop` it also keeps the stash, so nothing is lost. Add `--force` only if you are sure.
 
+Stashes have a fixed internal author, so `stash` works even before you set your name and email.
 
-## Subcommand options
+A file that cannot be read, for example because another program holds it open, counts as possibly changed. `apply` and `pop` refuse over it. `push` names it and leaves it where it is.
 
-`push`:
-- `-m`, `--message <MESSAGE>` — Stash message
-- `-u`, `--include-untracked` — Accepted for compatibility. New files are always stashed
+## Common errors
 
-`show`:
-- `-p`, `--patch` — Not supported yet: refused with an error
-
-`pop` and `apply`:
-- `--index` — Reinstate index (staged) changes as well as the working tree
-- `-f`, `--force` — Overwrite uncommitted changes that differ from the stash.
-  Without it these refuse rather than destroying work that exists nowhere else;
-  for `pop` in particular, which is apply-then-drop, an unguarded clobber would
-  lose both the working edit and the stash entry that could have restored it.
-
-## Common options
-
-Accepted by this command in addition to the options above.
-
-| Flag | Description |
+| Message | What to do |
 |---|---|
-| `--color <WHEN>` | Colored output: `always`, `auto`, or `never` (default `auto`) |
-| `-C`, `--repository <PATH>` | Run as if invoked in `PATH` |
-| `-v`, `--verbose` | Enable verbose output |
-| `-h`, `--help` | Print help |
-| `-V`, `--version` | Print version |
-## See Also
+| `No changes to stash` | There is nothing to set aside. |
+| `No stashes found` | The stash list is empty. With `--quiet`, `list` prints nothing. |
+| `Stash entry <n> not found` | Check the number with `takewhale stash list`. |
+| `stash show --patch is not supported yet` | Leave out `-p`. Use `takewhale diff` after `stash apply`. |
+| `not a terminal. Use 'takewhale stash clear --yes'` | Add `--yes` in scripts. |
+| A refusal that lists files that would be overwritten | Save or restore those files, or add `--force`. |
 
-- [mediagit status](./status.md) - Show working tree status
-- [mediagit branch](./branch.md) - Switch branches
-- [mediagit reset](./reset.md) - Reset working tree changes
+## See also
+
+- [takewhale status](./status.md): see your unsaved changes
+- [takewhale branch](./branch.md): switch branch
+- [takewhale restore](./restore.md): throw away changes instead

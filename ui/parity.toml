@@ -1,4 +1,4 @@
-# GUI parity contract. crates/mediagit-cli/tests/parity_contract_test.rs fails on any CLI
+# GUI parity contract. crates/takewhale-cli/tests/parity_contract_test.rs fails on any CLI
 # command or argument missing here, and on any entry here the CLI no longer has.
 #
 # [cmd."<path>"]       gui = "<View>"            where the command is surfaced
@@ -54,6 +54,12 @@ gui = "WelcomeView"
 [arg."clone --branch"]
 gui = "WelcomeView/more"
 
+[arg."clone --partial"]
+gui = "TODO:WelcomeView"
+
+[arg."clone --sparse"]
+gui = "TODO:WelcomeView"
+
 [cmd."add"]
 gui = "ChangesView"
 
@@ -62,6 +68,9 @@ gui = "ChangesView"
 
 [arg."add --all"]
 gui = "ChangesView/more"
+
+[arg."add --keep-markers"]
+gui = "TODO:ChangesView"
 
 [arg."add --dry-run"]
 gui = "ChangesView/more"
@@ -129,6 +138,9 @@ gui = "SettingsView"
 [arg."config get KEY"]
 excluded = "presentation only: the GUI renders this information itself"
 
+[arg."config get --global"]
+gui = "TODO:SettingsView"
+
 [cmd."config schema"]
 gui = "SettingsView"
 
@@ -141,13 +153,24 @@ gui = "SettingsView"
 [arg."config set VALUE"]
 gui = "SettingsView"
 
+# Reached from the ask-once identity dialog, which any view opens when a save,
+# merge, tag, revert or lock action returns author_missing.
+[arg."config set --global"]
+gui = "ChangesView/identity-dialog"
+
 [cmd."config unset"]
 gui = "SettingsView"
 
 [arg."config unset KEY"]
 gui = "SettingsView"
 
+[arg."config unset --global"]
+gui = "TODO:SettingsView"
+
 [cmd."config list"]
+gui = "SettingsView"
+
+[arg."config list --global"]
 gui = "SettingsView"
 
 [cmd."push"]
@@ -239,6 +262,9 @@ gui = "RemoteView"
 
 [arg."download --output"]
 gui = "RemoteView"
+
+[arg."download --force"]
+excluded = "the app downloads into a folder the artist picks and shows the refusal; replacing a file stays a terminal choice"
 
 [cmd."media"]
 gui = "HistoryView"
@@ -444,7 +470,7 @@ gui = "TagsStashView"
 [arg."tag delete NAME"]
 gui = "TagsStashView"
 
-[arg."tag delete --force"]
+[arg."tag delete --yes"]
 gui = "TagsStashView"
 
 [cmd."tag show"]
@@ -837,7 +863,7 @@ gui = "TagsStashView/more"
 [cmd."stash clear"]
 gui = "TagsStashView"
 
-[arg."stash clear --force"]
+[arg."stash clear --yes"]
 gui = "TagsStashView"
 
 [cmd."bisect"]
@@ -896,6 +922,9 @@ gui = "HistoryView"
 
 [arg."log PATHS"]
 gui = "HistoryView"
+
+[arg."log PATH"]
+excluded = "paths after `--`: the same path filter as PATHS, a terminal spelling the GUI never needs"
 
 [arg."log --max-count"]
 gui = "HistoryView"
@@ -1158,6 +1187,9 @@ gui = "ChangesView"
 [arg."reset --hard"]
 gui = "ChangesView"
 
+[arg."reset --yes"]
+gui = "ChangesView"
+
 [arg."reset --mixed"]
 gui = "ChangesView"
 
@@ -1329,3 +1361,9 @@ gui = "ChangesView"
 
 [arg."ls-files --ignored"]
 gui = "ChangesView/more"
+
+[cmd."remote ping"]
+gui = "ServerView"
+
+[arg."remote ping URL"]
+gui = "ServerView"

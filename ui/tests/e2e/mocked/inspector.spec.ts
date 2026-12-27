@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectNoAxeViolations } from './helpers'
 import { fixture, healthy, ipcCalls, mockIpc, RECENT } from './ipc-mock'
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT, 'mg.changes.mode': JSON.stringify('flat') }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT, 'tw.changes.mode': JSON.stringify('flat') }
 const status = fixture<{ modified: string[] }>('status_populated')
 const withImage = { ...status, modified: [...status.modified, 'art/hero_preview.png'] }
 
@@ -81,10 +81,18 @@ test.describe('Inspector', () => {
     await expect.poll(async () => (await ipcCalls(page, 'lock_create')).map((c) => c.args.path)).toEqual(['audio/vo_take3.wav'])
   })
 
+  test('a refused lock shows the server message in the Lock section (#206: locking happens only here)', async ({ page }) => {
+    await boot(page, { lock_list: fixture('locks'), lock_create: { __error: { code: 'error', message: 'Already locked by Dev Rao.' } } })
+    await unstaged(page).getByRole('treeitem', { name: /vo_take3/ }).click()
+    const lock = insp(page).getByTestId('lock-state')
+    await lock.getByRole('button', { name: 'Lock this file' }).click()
+    await expect(lock.getByRole('alert')).toContainText('Already locked by Dev Rao.')
+  })
+
   test('lock owned by another person (identity known) has no unlock, only a pointer to Locks', async ({ page }) => {
     await mockIpc(page, {
       commands: healthy({ repo_status: withImage, lock_list: fixture('locks') }),
-      storage: { ...REPO, 'mg.lock.owner': JSON.stringify('Someone Else') },
+      storage: { ...REPO, 'tw.lock.owner': JSON.stringify('Someone Else') },
     })
     await page.goto('/#/changes', { waitUntil: 'domcontentloaded' })
     await staged(page).getByRole('treeitem', { name: /hero\.psd/ }).click()

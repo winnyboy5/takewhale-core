@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown, ArrowUp, Cloud, Download, Ellipsis, Plus, RefreshCw, Upload } from 'lucide-vue-next'
 import AlertDialog from '@/components/AlertDialog.vue'
 import Button from '@/components/Button.vue'
@@ -12,12 +13,15 @@ import EmptyState from '@/components/EmptyState.vue'
 import ErrorState from '@/components/ErrorState.vue'
 import IconButton from '@/components/IconButton.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
+import ServerPicker from '@/components/ServerPicker.vue'
 import Select from '@/components/Select.vue'
 import SkeletonRows from '@/components/SkeletonRows.vue'
 import TextField from '@/components/TextField.vue'
 import TransferStats from '@/components/TransferStats.vue'
+import { bannerAction } from '@/lib/errorActions'
 import { refNameError } from '@/lib/inspect'
-import { timeAgo } from '@/lib/persist'
+import { lateError, missingHint } from '@/lib/lateError'
+import { baseName, timeAgo } from '@/lib/persist'
 import { etaOf, primaryBar, rateOf, useOpsStore } from '@/stores/ops'
 import { useRepoStore } from '@/stores/repo'
 import { useSyncStore, type TransferKind } from '@/stores/sync'
@@ -25,6 +29,8 @@ import { useSyncStore, type TransferKind } from '@/stores/sync'
 const sync = useSyncStore()
 const repo = useRepoStore()
 const ops = useOpsStore()
+const route = useRoute()
+const router = useRouter()
 onMounted(() => void sync.refresh())
 
 const firstLoad = computed(() => !sync.loaded && !sync.error)
@@ -45,6 +51,9 @@ const verbs: { kind: TransferKind; label: string; hint: string; icon: typeof Dow
   { kind: 'push', label: 'Send', hint: 'Share your saved versions (push)', icon: Upload },
 ]
 const fetchVerb = verbs[0]!
+const bannerAct = computed(() => (sync.actionError ? bannerAction(sync.actionError.code, sync.retry ? () => sync.retry?.() : undefined) : undefined))
+// Same words as the header button: a branch with no upstream is published, not just sent.
+const pushLabel = computed(() => (branch.value?.name && !branch.value.detached && !up.value ? 'Publish' : 'Send'))
 
 // The transfer in flight, with every bar that is still moving.
 const active = computed(() => sync.active)
@@ -60,22 +69,58 @@ const nameError = computed(() => (name.value ? (refNameError(name.value) ?? (syn
 const urlError = computed(() =>
   url.value && !/^https?:\/\/[^\s/]+/.test(url.value) && !/^([a-zA-Z]:)?[\\/]/.test(url.value) ? 'Use an http(s) address or a local folder path' : undefined,
 )
+// #225: errors wait for a pause in typing; the disabled Add remote says what is missing.
+const addNameLate = lateError(nameError)
+const addUrlLate = lateError(urlError)
 function openAdd() {
   sync.actionError = null
+  addNameLate.reset()
+  addUrlLate.reset()
   addOpen.value = true
 }
+// "Publish…" in the top bar lands here with the Add remote form open (also when Sync is already showing).
+// Below openAdd and its refs: the immediate run would otherwise hit them before they exist.
+watch(
+  () => route.query.add,
+  (v) => {
+    if (!v) return
+    void router.replace({ path: route.path })
+    openAdd()
+  },
+  { immediate: true },
+)
+const repoBase = computed(() => baseName(repo.path ?? ''))
 const fetchNow = ref(false)
+// The picker chose "A new repository…": made on the server after the local step.
+const addCreates = ref(false)
+const urlCreates = ref(false)
 const token = ref('')
 const canAdd = computed(() => !!name.value && !!url.value && !nameError.value && !urlError.value && !sync.busy)
+// The disabled Add remote says what is missing.
+const addWhy = computed(() =>
+  sync.busy
+    ? ''
+    : missingHint([
+        [!!name.value, 'Enter a name for the remote.'],
+        [!nameError.value, 'Fix the name.'],
+        [!!url.value, 'Enter the address or pick a server.'],
+        [!urlError.value, 'Fix the address.'],
+      ]),
+)
 async function add() {
+  addNameLate.now()
+  addUrlLate.now()
   if (!canAdd.value) return
-  if (await sync.addRemote(name.value, url.value, { fetch: fetchNow.value, token: token.value })) {
-    addOpen.value = false
-    url.value = ''
-    name.value = ''
-    token.value = ''
-    fetchNow.value = false
-  }
+  const sent = { name: name.value, url: url.value }
+  await sync.addRemote(sent.name, sent.url, { fetch: fetchNow.value, token: token.value, create: addCreates.value }, () => closeAdd(sent))
+}
+function closeAdd(sent: { name: string; url: string }) {
+  if (name.value !== sent.name || url.value !== sent.url) return // a Retry: the form holds something else by now
+  addOpen.value = false
+  url.value = ''
+  name.value = ''
+  token.value = ''
+  fetchNow.value = false
 }
 
 // `removing` outlives the dialog: the confirm click closes it before our handler runs.
@@ -128,7 +173,7 @@ async function rename() {
 const newUrlError = computed(() => (newUrl.value && !/^https?:\/\/[^\s/]+/.test(newUrl.value) && !/^([a-zA-Z]:)?[\\/]/.test(newUrl.value) ? 'Use an http(s) address or a local folder path' : undefined))
 const canSetUrl = computed(() => !!newUrl.value && !newUrlError.value && !sync.busy)
 async function setUrl() {
-  if (canSetUrl.value && target.value && (await sync.setRemoteUrl(target.value.name, newUrl.value, pushOnly.value))) urlOpen.value = false
+  if (canSetUrl.value && target.value && (await sync.setRemoteUrl(target.value.name, newUrl.value, pushOnly.value, urlCreates.value))) urlOpen.value = false
 }
 
 // Transfer options ------------------------------------------------------
@@ -169,6 +214,7 @@ function go(kind: TransferKind) {
 
     <div v-if="sync.actionError" class="banner" role="alert">
       <span>{{ sync.actionError.message }}</span>
+      <Button v-if="bannerAct" size="sm" variant="secondary" @click="bannerAct.run">{{ bannerAct.label }}</Button>
       <Button size="sm" variant="ghost" @click="sync.actionError = null">Dismiss</Button>
     </div>
 
@@ -177,7 +223,7 @@ function go(kind: TransferKind) {
       <ErrorState :code="sync.error.code" :message="sync.error.message" :details="sync.error.details" @retry="sync.refresh()" />
     </div>
     <div v-else-if="!sync.remotes.length" class="pad">
-      <EmptyState title="No remote yet" description="Add the address of your studio’s MediaGit server or bucket to share versions.">
+      <EmptyState title="No remote yet" description="Add the address your team shares versions through.">
         <template #icon><Cloud :size="24" /></template>
         <Button variant="primary" @click="openAdd">Add remote</Button>
       </EmptyState>
@@ -190,7 +236,7 @@ function go(kind: TransferKind) {
           <p class="branchline">
             <span>{{ branch?.name ?? 'No branch' }}</span>
             <template v-if="up"> follows <span>{{ up.name }}</span></template>
-            <template v-else> is not shared yet. Send it to share it.</template>
+            <template v-else> is not shared yet. {{ pushLabel }} it to share it.</template>
           </p>
         </div>
         <dl class="counts">
@@ -226,7 +272,7 @@ function go(kind: TransferKind) {
 
         <MoreOptions data-testid="sync-more">
           <p class="hint">These options apply to Fetch and to Get latest and Send at the top of the page.</p>
-          <SegmentedControl v-model="optKind" label="Options for" :options="verbs.map((v) => ({ value: v.kind, label: v.label }))" />
+          <SegmentedControl v-model="optKind" label="Options for" :options="verbs.map((v) => ({ value: v.kind, label: v.kind === 'push' && pushLabel === 'Publish' ? 'Publish branch' : v.label }))" />
           <div v-if="optKind === 'fetch'" class="opts">
             <TextField v-model="sync.form.fetch.branch" label="Only this branch" hint="Leave empty for the current branch." placeholder="main" mono :disabled="sync.form.fetch.all" />
             <OptionCheck v-model="sync.form.fetch.all" label="Every branch" flag="--all" />
@@ -266,7 +312,7 @@ function go(kind: TransferKind) {
           <div class="rhead">
             <strong>{{ active.label }}</strong>
             <span class="phase">{{ active.phase || 'Connecting…' }}</span>
-            <Button v-if="active.cancel" size="sm" variant="danger" @click="ops.cancel(active.id)">Cancel</Button>
+            <Button v-if="active.cancel" size="sm" variant="secondary" @click="ops.cancel(active.id)">Cancel</Button>
           </div>
           <ul v-if="bars.length">
             <li v-for="b in bars" :key="b.id">
@@ -303,23 +349,24 @@ function go(kind: TransferKind) {
 
     <Dialog v-model:open="addOpen" title="Add remote" description="The address your team shares versions through.">
       <form id="add-remote" class="form" @submit.prevent="add">
-        <TextField v-model="name" label="Name" placeholder="origin" :error="nameError" mono />
-        <TextField v-model="url" label="Address" placeholder="https://mediagit.studio.example/hero-film" :error="urlError" mono />
+        <TextField v-model="name" label="Name" placeholder="origin" :error="addNameLate.shown.value" mono />
+        <ServerPicker v-model="url" v-model:creates="addCreates" :default-name="repoBase" :typed-error="addUrlLate.shown.value" />
         <MoreOptions data-testid="remote-more">
           <OptionCheck v-model="fetchNow" label="Fetch right after adding" flag="--fetch" />
           <TextField
             v-model="token"
             type="password"
             label="Access token"
-            hint="Optional. Saved in your system keychain, not in this project’s files. Other projects on the same server use it too, and removing this remote keeps it." flag="--token-stdin"
+            hint="Optional. Saved in your system keychain, not in this repository’s files. Other repositories on the same server use it too, and removing this remote keeps it." flag="--token-stdin"
             mono
           />
         </MoreOptions>
         <p v-if="sync.actionError && addOpen" class="derr" role="alert">{{ sync.actionError.message }}</p>
       </form>
       <template #footer>
+        <p v-if="addWhy" id="add-why" class="why">{{ addWhy }}</p>
         <Button @click="addOpen = false">Cancel</Button>
-        <Button type="submit" form="add-remote" variant="primary" :disabled="!canAdd" :loading="sync.busy">Add remote</Button>
+        <Button type="submit" form="add-remote" variant="primary" :disabled="!canAdd" :loading="sync.busy" :aria-describedby="addWhy ? 'add-why' : undefined">Add remote</Button>
       </template>
     </Dialog>
 
@@ -336,7 +383,7 @@ function go(kind: TransferKind) {
 
     <Dialog v-model:open="urlOpen" :title="`Change address of ${target?.name ?? ''}`" description="Where this remote lives.">
       <form id="seturl-remote" class="form" @submit.prevent="setUrl">
-        <TextField v-model="newUrl" label="Address" :error="newUrlError" mono />
+        <ServerPicker v-model="newUrl" v-model:creates="urlCreates" :default-name="repoBase" :typed-error="newUrlError" />
         <MoreOptions data-testid="url-more">
           <OptionCheck v-model="pushOnly" label="Only where versions are sent" hint="Fetching keeps using the old address." flag="--push" />
         </MoreOptions>
@@ -373,7 +420,7 @@ function go(kind: TransferKind) {
     <AlertDialog
       v-model:open="removeOpen"
       :title="`Remove ${removing ?? ''}?`"
-      description="This project forgets the address. The saved sign-in for that server is kept; use Sign out in Security to remove it. Nothing is deleted on the server and your versions stay here."
+      description="This repository forgets the address. The saved sign-in for that server is kept; use Sign out in Security to remove it. Nothing is deleted on the server and your versions stay here."
       confirm-label="Remove remote"
       destructive
       @confirm="removing && sync.removeRemote(removing)"
@@ -616,6 +663,11 @@ h2 {
 .derr {
   margin: 0;
   color: var(--danger);
+  font-size: var(--fs-sm);
+}
+.why {
+  margin: 0 auto 0 0;
+  color: var(--text-muted);
   font-size: var(--fs-sm);
 }
 </style>

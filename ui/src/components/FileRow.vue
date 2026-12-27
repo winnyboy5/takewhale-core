@@ -43,6 +43,10 @@ const name = computed(() => props.path.slice(slash.value + 1))
 }
 .row.selected {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.row.selected:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .path {
   flex: 1;

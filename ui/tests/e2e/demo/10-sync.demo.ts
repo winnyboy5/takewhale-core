@@ -71,24 +71,14 @@ test('10 Share work with your team', async () => {
     await ch.pace(800)
     await ch.caption('Get latest brings their work into your project', 3000)
 
+    await go(page, 'files/all')
+    await page.getByRole('searchbox', { name: 'Find a file' }).fill('plate_010.mxf')
+    await ch.pace(800)
+    await page.getByRole('tree', { name: 'All files' }).getByRole('treeitem', { name: /plate_010\.mxf/ }).first().click()
+    await page.getByTestId('inspector').getByTestId('lock-state').getByRole('button', { name: 'Lock this file' }).click()
+    await ch.pace(2500)
     await go(page, 'team/locks')
     await ch.pace(1500)
-    await page.getByRole('button', { name: 'Lock a file' }).first().click()
-    await dlg.waitFor()
-    await ch.type(dlg.getByLabel('File path'), 'plate_010.mxf')
-    await dlg.getByRole('button', { name: 'Lock file' }).click()
-    await ch.pace(2500)
-    if (!(await page.locator('tr[data-lock]').count())) { // a server without sign-in needs a name for the lock
-      if (!(await dlg.isVisible().catch(() => false))) {
-        await page.getByRole('button', { name: 'Lock a file' }).first().click()
-        await dlg.getByLabel('File path').fill('plate_010.mxf')
-      }
-      const more = page.getByTestId('lock-more')
-      await more.locator('summary, button').first().click()
-      await more.getByLabel('Lock as').fill('you')
-      await dlg.getByRole('button', { name: 'Lock file' }).click()
-      await ch.pace(2500)
-    }
     await ch.caption('Lock a file while you work on it, so nobody overwrites your changes', 3500)
     await page.locator('tr[data-lock="plate_010.mxf"]').getByRole('button', { name: 'Unlock' }).click()
     await ch.pace(2000)

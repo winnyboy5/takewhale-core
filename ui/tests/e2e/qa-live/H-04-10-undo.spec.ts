@@ -84,14 +84,14 @@ async function choose(page: Page, label: string, option: RegExp) {
 const STALE = ['MERGE_HEAD', 'MERGE_MSG']
 /** BUG-020 leaves merge files behind; they break the app (BUG-021). Record, then remove so later steps can run. */
 function clearStale(rec: Recorder, when: string): boolean {
-  const left = STALE.filter((n) => existsSync(join(repo, '.mediagit', n)))
+  const left = STALE.filter((n) => existsSync(join(repo, '.takewhale', n)))
   if (left.length) rec.note(`stale after ${when}: ${left.join(', ')} (removed by the harness)`)
-  for (const n of left) rmSync(join(repo, '.mediagit', n))
+  for (const n of left) rmSync(join(repo, '.takewhale', n))
   return left.length === 0
 }
 const need = () => {
-  if (!existsSync(join(repo, '.mediagit'))) throw new Error('needs the repository made by H-04')
-  for (const n of STALE) rmSync(join(repo, '.mediagit', n), { force: true })
+  if (!existsSync(join(repo, '.takewhale'))) throw new Error('needs the repository made by H-04')
+  for (const n of STALE) rmSync(join(repo, '.takewhale', n), { force: true })
 }
 const entries = (out: string) => out.split('\n').filter((l) => l.includes('@{')).length
 
@@ -199,7 +199,7 @@ test('H-05 Compare staged versus working', async () => {
   await rec.step('Edit notes.txt outside the app, then refocus', async () => { writeFileSync(join(repo, 'notes.txt'), 'final\n'); await choose(page, 'To', /Working folder/); await refocus(page); await page.waitForTimeout(3000) })
   got = ((await store<{ path: string }[]>(page, 'compare', 's.files')) ?? []).map((f) => f.path).sort()
   rec.check(!got.includes('notes.txt'), 'a file put back outside the app leaves the list after refocus', got.join(','))
-  await rec.cli(repo, ['reset', '--hard', 'HEAD'])
+  await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'])
   rec.note(`after cleanup: ${await status(rec)}`)
   await rec.finish()
   await closeTerm()
@@ -308,7 +308,7 @@ test('H-07 Revert a version', async () => {
   const rec = await Recorder.start('H-07', 'revert', { gui: true })
   const page = rec.page!
   need()
-  await rec.cli(repo, ['reset', '--hard', 'HEAD'], { quietFrame: true })
+  await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'], { quietFrame: true })
   const base = await head(rec)
   const before = await tree()
   const toHistory = async () => { await go(page, 'history/versions'); await list(page).getByRole('option').first().waitFor({ timeout: 30_000 }) }
@@ -325,14 +325,14 @@ test('H-07 Revert a version', async () => {
   await page.getByPlaceholder('Search versions').fill(''); await page.waitForTimeout(1200)
   const top = flat(await list(page).getByRole('option').first().innerText())
   rec.check(top.includes(now[0]!.summary.slice(0, 12)), 'the list shows the new version at the top without a manual refresh', top)
-  await rec.cli(repo, ['reset', '--hard', base], { quietFrame: true })
+  await rec.cli(repo, ['reset', '--hard', '--yes', base], { quietFrame: true })
 
   await rec.step('Undo v3 while v5 changed the same file (conflict)', async () => { await refocus(page); await toHistory(); await pick(page, SUM[2]!); await undoMenu(page, /adds a new one/); await page.getByRole('dialog').getByRole('button', { name: /^Undo this version/ }).click(); await page.waitForTimeout(5000) })
   let banner = flat(await page.getByTestId('revert-stopped').innerText().catch(() => ''))
   rec.note(`stopped banner: ${banner} | alerts ${JSON.stringify(await visibleErrors(page)).slice(0, 400)} | status ${await status(rec)}`)
   rec.check(banner.length > 0, 'a conflicting undo stops with a banner and choices', JSON.stringify(await visibleErrors(page)).slice(0, 200))
   rec.check(!/os error|panicked|exit code/i.test(banner), 'banner is in plain words')
-  await rec.step('Abandon undo', async () => { await page.getByRole('button', { name: 'Abandon undo' }).click().catch(() => rec.note('no Abandon button')); await page.waitForTimeout(4000) })
+  await rec.step('Abandon undo', async () => { await page.getByRole('button', { name: 'Abandon undo' }).click().catch(() => rec.note('no Abandon button')); await page.getByRole('alertdialog').getByRole('button', { name: 'Abandon undo' }).click().catch(() => rec.note('no Abandon dialog')); await page.waitForTimeout(4000) })
   rec.check((await head(rec)) === base, 'abandon leaves the branch where it was')
   const afterAbort = await tree()
   rec.check(sameTree(before, afterAbort), 'abandon restores every file byte for byte', Object.keys(afterAbort).filter((k) => before[k] !== afterAbort[k]).concat(Object.keys(before).filter((k) => !(k in afterAbort))).join(','))
@@ -356,7 +356,7 @@ test('H-07 Revert a version', async () => {
   rec.check(readFileSync(join(repo, 'notes.txt'), 'utf8') === 'resolved\n' && (await sha256(join(repo, 'art/photo.jpeg'))) === (await sha256(join(CORPUS, 'freepik__talk__71826.jpeg'))), 'result: my fixed notes and the photo from before v3')
   rec.check(banner === '', 'the stopped banner is gone')
   rec.check(clearStale(rec, 'continue'), 'continue leaves no operation in progress (BUG-020)')
-  await rec.cli(repo, ['reset', '--hard', base], { quietFrame: true })
+  await rec.cli(repo, ['reset', '--hard', '--yes', base], { quietFrame: true })
 
   await rec.step('Undo v5 with "Let me look before it is saved"', async () => {
     await refocus(page); await toHistory(); await pick(page, SUM[4]!); await undoMenu(page, /adds a new one/)
@@ -373,7 +373,7 @@ test('H-07 Revert a version', async () => {
   rec.check(ch.includes('notes.txt'), 'Changes shows notes.txt waiting', ch.slice(0, 300))
   const ab = await rec.cli(repo, ['revert', '--abort'])
   rec.note(`revert --abort after --no-commit: exit ${ab.code} ${flat(ab.stdout + ab.stderr).slice(0, 200)}`)
-  await rec.cli(repo, ['reset', '--hard', base], { quietFrame: true })
+  await rec.cli(repo, ['reset', '--hard', '--yes', base], { quietFrame: true })
   rec.check(sameTree(before, await tree()), 'cleanup: tree equals the start')
   await intCheck(rec, repo)
   await rec.finish()
@@ -384,12 +384,12 @@ test('H-08 Reset soft, mixed, hard', async () => {
   const rec = await Recorder.start('H-08', 'reset', { gui: true })
   const page = rec.page!
   need()
-  await rec.cli(repo, ['reset', '--hard', 'HEAD'], { quietFrame: true })
+  await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'], { quietFrame: true })
   const all = await log(rec)
   const base = all[0]!.oid
   const v4 = all.find((c) => c.summary === SUM[3])!.oid
   const v3 = all.find((c) => c.summary === SUM[2])!.oid
-  const back = async () => { rmSync(join(repo, 'video/clip.mp4'), { force: true }); await rec.cli(repo, ['reset', '--hard', base], { quietFrame: true }); await refocus(page); await go(page, 'history/versions'); await page.getByPlaceholder('Search versions').fill(''); await page.waitForTimeout(1500) }
+  const back = async () => { rmSync(join(repo, 'video/clip.mp4'), { force: true }); await rec.cli(repo, ['reset', '--hard', '--yes', base], { quietFrame: true }); await refocus(page); await go(page, 'history/versions'); await page.getByPlaceholder('Search versions').fill(''); await page.waitForTimeout(1500) }
   await rec.step('Open History, pick v4, "Move branch back here, keep changes ready to save"', async () => { await open(page, 'history/versions'); await pick(page, SUM[3]!); await undoMenu(page, /ready to save/) })
   rec.note(`soft dialog: ${await dialogText(page)}`)
   await rec.step('Cancel once', async () => { await page.getByRole('alertdialog').getByRole('button', { name: /Cancel|Keep/ }).click(); await page.waitForTimeout(700) })
@@ -477,7 +477,7 @@ test('H-09 Undo log (reflog) recovers the work', async () => {
   rec.note(`after restore: top "${now[0]?.summary}" (${now.length} versions), notes.txt ${JSON.stringify(readFileSync(join(repo, 'notes.txt'), 'utf8'))}, alerts ${JSON.stringify(await visibleErrors(page)).slice(0, 300)}`)
   rec.check(now[0]?.summary === SUM[4] && now.length === 5, 'the undo log brings v5 back as the tip')
   rec.check(readFileSync(join(repo, 'notes.txt'), 'utf8') === 'line3\n', 'the undo log restore is a soft move: files are not touched, as its dialog says', JSON.stringify(readFileSync(join(repo, 'notes.txt'), 'utf8')))
-  await rec.cli(repo, ['reset', '--hard', 'HEAD'])
+  await rec.cli(repo, ['reset', '--hard', '--yes', 'HEAD'])
   rec.check(readFileSync(join(repo, 'notes.txt'), 'utf8') === 'final\n', 'after a discard the files of v5 are back')
   await rec.step('Look at: every branch and tag', async () => { await page.getByLabel('Look at').click(); await page.waitForTimeout(400); rec.note(`"Look at" options: ${JSON.stringify(await page.getByRole('option').allInnerTexts())}`); await page.getByRole('option').last().click(); await page.waitForTimeout(1500) })
   rec.note(`after picking the last option: ${flat(await page.locator('#app').innerText()).slice(0, 400)}`)

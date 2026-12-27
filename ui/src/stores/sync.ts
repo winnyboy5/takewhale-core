@@ -3,13 +3,19 @@ import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { api, toApiError, type ApiError, type FetchReport, type MergeReport, type PullReport, type PushReport, type RemoteReport, type RemoteShowReport } from '@/api'
 import { load, save } from '@/lib/persist'
 import { mergeSummary } from '@/lib/merge'
+import { expireUndo } from '@/lib/undoOffer'
 import { emptyForm, pushIsRisky, summarizeTransfer, transferOpts } from '@/lib/sync'
+import { useToast } from '@/components/useToast'
 import { router } from '@/router'
 import { useMergeStore } from './merge'
 import { useOpsStore, type OpKind } from './ops'
 import { useRepoStore } from './repo'
+import { useServerStore } from './server'
+import { lateError, sameRepo, stillOpen } from '@/lib/sameRepo'
 
-const KEY = 'mg.lastsync'
+const KEY = 'tw.lastsync'
+/** The Sync page shows a failed transfer in its own banner, with the same action button. */
+const onSyncPage = () => router.currentRoute.value.path === '/branches/sync'
 export type TransferKind = Extract<OpKind, 'fetch' | 'pull' | 'push'>
 const TRANSFERS: readonly OpKind[] = ['fetch', 'pull', 'push']
 /** A pull that hit a clash reports the same shape as a merge that stopped. */
@@ -20,6 +26,8 @@ const LABEL: Record<TransferKind, string> = { fetch: 'Fetch', pull: 'Get latest'
 export const useSyncStore = defineStore('sync', () => {
   const repo = useRepoStore()
   const ops = useOpsStore()
+  const server = useServerStore()
+  const toast = useToast()
 
   const remotes = shallowRef<RemoteReport[]>([])
   const loaded = ref(false)
@@ -44,7 +52,18 @@ export const useSyncStore = defineStore('sync', () => {
   })
   const active = computed(() => ops.running.find((o) => TRANSFERS.includes(o.kind)))
   const last = computed(() => (repo.path ? (lastSync.value[repo.path] ?? null) : null))
-  const busy = computed(() => editing.value || !!active.value)
+  /** Checking or starting the server before a transfer. */
+  const preflighting = ref(false)
+  const working = computed(() => editing.value || !!active.value || preflighting.value)
+  /** Buttons stay off while a transfer runs, a remote is edited, or the server is being checked or started. */
+  const busy = computed(() => working.value || server.gating)
+  /** The address of the main remote (`remote`): what the top bar chip shows and what Send / Get latest talk to. */
+  const mainUrl = computed(() => remotes.value.find((r) => r.name === remote.value)?.url ?? null)
+  /** Where Send goes: the remote's own send address when it has one, else its address. The chip shows this one. */
+  const sendUrl = computed(() => {
+    const r = remotes.value.find((x) => x.name === remote.value)
+    return r ? (r.push_url ?? r.url) : null
+  })
 
   async function refresh() {
     if (!repo.path) return
@@ -63,18 +82,29 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
-  async function edit(label: string, run: (root: string) => Promise<{ remotes: RemoteReport[] }>) {
+  /** `safe`: offer Retry (never for a call that carries a token, or that removes or replaces something). */
+  async function edit(label: string, run: (root: string) => Promise<{ remotes: RemoteReport[] }>, safe = false) {
     if (!repo.path || busy.value) return false
     const root = repo.path
     editing.value = true
     actionError.value = null
+    const again = safe ? sameRepo(root, () => void edit(label, run, safe)) : undefined
     try {
-      const r = await ops.track({ kind: 'other', label }, () => run(root))
+      const r = await ops.track({ kind: 'other', label, bannered: true, retry: again }, () => run(root))
+      if (!stillOpen(root)) return false
       token++ // a refresh still in flight must not put back an older list
       remotes.value = r.remotes
+      loaded.value = true
+      error.value = null
       return true
     } catch (e) {
+      if (!stillOpen(root)) {
+        lateError(label, root, e)
+        return false
+      }
       actionError.value = toApiError(e)
+      // #231: the banner's Retry redoes this edit, never an older transfer.
+      retry.value = again
       // A failure can still change the list: `remote add --fetch` keeps the
       // remote when only the fetch fails.
       void refresh()
@@ -84,8 +114,33 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
-  const addRemote = (name: string, url: string, opts: { fetch?: boolean; token?: string } = {}) =>
-    edit(`Add remote ${name}`, (root) => api.remoteAdd(root, name, url, opts))
+  /** `create`: the picker chose "A new repository…"; it is made on the server after the add (nothing to fetch yet). */
+  /** `done`: what the view does once the remote is added; here so that a Retry does it too. */
+  const addRemote = (name: string, url: string, opts: { fetch?: boolean; token?: string; create?: boolean } = {}, done?: () => void) =>
+  {
+    const fetch = !opts.create && !!opts.fetch
+    let tried = false
+    return edit(`Add remote ${name}`, async (root) => {
+      // `remote add --fetch` keeps the remote when only the fetch fails, and adding it again is refused.
+      if (tried && fetch) {
+        const now = await api.remoteList(root)
+        if (now.remotes.some((r) => r.name === name && r.url === url)) {
+          await api.fetch(root, name, crypto.randomUUID(), () => {})
+          done?.()
+          return now
+        }
+      }
+      tried = true
+      const added = await server.withNewRepo(
+        url,
+        !!opts.create,
+        () => api.remoteAdd(root, name, url, { token: opts.token, fetch }),
+        () => api.remoteRemove(root, name),
+      )
+      done?.()
+      return added
+    }, !opts.token)
+  }
   const removeRemote = (name: string) => edit(`Remove remote ${name}`, (root) => api.remoteRemove(root, name))
 
   /** Rename / change address: the CLI returns no remote set, so read it again. */
@@ -95,8 +150,18 @@ export const useSyncStore = defineStore('sync', () => {
       return api.remoteList(root)
     })
   const renameRemote = (from: string, to: string) => change(`Rename remote ${from}`, (root) => api.remoteRename(root, from, to))
-  const setRemoteUrl = (name: string, url: string, push: boolean) =>
-    change(`Change address of ${name}`, (root) => api.remoteSetUrl(root, name, url, push))
+  const setRemoteUrl = (name: string, url: string, push: boolean, create = false) => {
+    const old = remotes.value.find((r) => r.name === name)
+    const back = old && (push ? (old.push_url ?? old.url) : old.url)
+    return change(`Change address of ${name}`, (root) =>
+      server.withNewRepo(
+        url,
+        create,
+        () => api.remoteSetUrl(root, name, url, push),
+        async () => back && api.remoteSetUrl(root, name, back, push),
+      ),
+    )
+  }
 
   /** Ask the server about a remote; `detail` is null while it loads and after a failure. */
   async function showRemote(name: string) {
@@ -104,11 +169,19 @@ export const useSyncStore = defineStore('sync', () => {
     const root = repo.path
     detail.value = null
     actionError.value = null
+    const again = sameRepo(root, () => void showRemote(name))
     try {
-      detail.value = await ops.track({ kind: 'other', label: `Check remote ${name}` }, () => api.remoteShow(root, name), () => `Checked ${name}`)
+      const d = await ops.track({ kind: 'other', label: `Check remote ${name}`, bannered: true, retry: again }, () => api.remoteShow(root, name), () => `Checked ${name}`)
+      if (!stillOpen(root)) return false
+      detail.value = d
       return true
     } catch (e) {
+      if (!stillOpen(root)) {
+        lateError(`Check remote ${name}`, root, e)
+        return false
+      }
       actionError.value = toApiError(e)
+      retry.value = again
       return false
     }
   }
@@ -119,19 +192,46 @@ export const useSyncStore = defineStore('sync', () => {
   const confirmPushOpen = ref(false)
   const pushDeleteNeedsName = computed(() => form.push.delete && !form.push.refspecs.trim())
 
-  async function run(kind: TransferKind, confirmed = false) {
-    if (!repo.path || busy.value) return false
+  /** Repeats the failed transfer, for the button that fixes the error (such as the missing author after a pull merges). */
+  const retry = ref<(() => void) | undefined>()
+
+  /** `asked`: a Retry sends where and with what it was first asked. */
+  async function run(kind: TransferKind, confirmed = false, publish?: string, asked?: { target?: string | null; opts?: object; after?: () => unknown }) {
+    if (!repo.path || working.value || server.gating) return false
+    // #231: a version that may have been sent must not be undone.
+    if (kind === 'push') expireUndo()
     const root = repo.path
-    const target = remote.value
+    const target = asked?.opts ? (asked.target ?? null) : remote.value
     // Frozen now: the form may change while the transfer runs, and a retry repeats what was asked.
-    const opts = transferOpts(kind as 'push', form, confirmed)
+    const opts = asked?.opts ?? (publish ? { refspecs: [publish], setUpstream: true } : transferOpts(kind as 'push', form, confirmed))
+    // No Retry for a confirmed send over the server's copy, nor for a rebase: both rewrite versions.
+    const safe = !('confirmed' in opts) && !('rebase' in opts)
+    const again = safe ? sameRepo(root, () => void run(kind, confirmed, publish, { target, opts, after: asked?.after })) : undefined
+    retry.value = again
     actionError.value = null
     stopped.value = null
+    // A stopped local server is started first (after asking); a server that does not answer stops the transfer here.
+    preflighting.value = true
+    try {
+      const gate = await server.preflight(kind === 'push' ? sendUrl.value : mainUrl.value, kind === 'push' ? 'send' : kind === 'pull' ? 'get' : 'fetch')
+      if (!gate.ok) {
+        if (!stillOpen(root)) {
+          if (gate.reason !== 'cancelled' && gate.error) lateError(LABEL[kind], root, gate.error)
+          return false
+        }
+        if (gate.reason !== 'cancelled') actionError.value = gate.error ?? null
+        return false
+      }
+    } finally {
+      preflighting.value = false
+    }
+    // An op without a banner raises its own error toast.
+    const bannered = onSyncPage()
     let id = ''
     const cancel = () => api.cancelOp(id)
     try {
       const done = await ops.track<FetchReport | PullReport | PushReport | MergeReport>(
-        { kind, label: `${LABEL[kind]}${target ? ` ${target}` : ''}`, cancel, retry: () => void run(kind, confirmed) },
+        { kind, bannered, label: publish ? `Publish branch ${publish}` : `${LABEL[kind]}${target ? ` ${target}` : ''}`, cancel, retry: again },
         (report, opId) => {
           id = opId
           return kind === 'fetch'
@@ -141,10 +241,10 @@ export const useSyncStore = defineStore('sync', () => {
               : api.push(root, target, opId, report, opts as never)
         },
         (r) => (stoppedOnConflict(r) ? mergeSummary(r) : summarizeTransfer(kind as never, r as never)),
-        stoppedOnConflict,
+        (r) => stoppedOnConflict(r) && 'decide',
       )
       // A pull that meets a clash stops like Merge does: send the person to resolve it.
-      if (stoppedOnConflict(done)) {
+      if (stoppedOnConflict(done) && stillOpen(root)) {
         useMergeStore().apply(done, null, null)
         void router.push('/branches/merge')
       }
@@ -153,12 +253,28 @@ export const useSyncStore = defineStore('sync', () => {
       return true
     } catch (e) {
       const err = toApiError(e)
+      if (!stillOpen(root)) {
+        if (bannered) lateError(LABEL[kind], root, err)
+        return false
+      }
       if (err.code !== 'cancelled') actionError.value = err
       else stopped.value = `${LABEL[kind]} cancelled. Nothing is lost; run it again to continue.`
       return false
     } finally {
       await repo.refresh()
+      await asked?.after?.()
     }
+  }
+
+  /** Push the current branch and make it follow the remote (`push --set-upstream`). */
+  const publish = () => {
+    const b = repo.status?.branch
+    if (!b?.name || b.detached) return Promise.resolve(false)
+    if (busy.value) {
+      toast.push({ kind: 'warning', title: `Publish branch ${b.name}`, description: 'Wait for the current transfer to finish, then try again.' })
+      return Promise.resolve(false)
+    }
+    return run('push', false, b.name)
   }
 
   watch(
@@ -174,5 +290,5 @@ export const useSyncStore = defineStore('sync', () => {
     },
   )
 
-  return { remotes, remote, chosen, loaded, loading, error, actionError, stopped, active, busy, last, refresh, form, detail, pushNeedsConfirm, confirmPushOpen, pushDeleteNeedsName, addRemote, removeRemote, renameRemote, setRemoteUrl, showRemote, run }
+  return { remotes, remote, mainUrl, sendUrl, chosen, loaded, loading, error, actionError, retry, stopped, active, busy, editing, preflighting, last, refresh, form, detail, pushNeedsConfirm, confirmPushOpen, pushDeleteNeedsName, addRemote, removeRemote, renameRemote, setRemoteUrl, showRemote, run, publish }
 })

@@ -68,3 +68,9 @@ export function stagingStats(op: Op): StagingStats {
     pct: main?.len ? Math.min(100, Math.round((main.pos / main.len) * 100)) : null,
   }
 }
+
+/** Files status could not read, in words; null when it read them all. Then nothing may be called safe to lose. */
+export function unreadableFiles(status: { unreadable?: string[] } | null | undefined) {
+  const n = status?.unreadable?.length
+  return n ? { said: `${n} ${n === 1 ? 'file' : 'files'} could not be read`, them: n === 1 ? 'that file' : 'those files' } : null
+}

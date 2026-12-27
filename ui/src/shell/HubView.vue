@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // One page per hub: the hub name, one section control, hub-wide actions, then the section.
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SegmentedControl from '@/components/SegmentedControl.vue'
 import ActivityPill from './ActivityPill.vue'
@@ -18,13 +18,34 @@ const current = computed({
   set: (id: string) => void router.push(`/${hub.value.id}/${id}`),
 })
 const listed = computed(() => hub.value.layout === 'list')
+
+// The tab row scrolls sideways when a transfer pill needs the room: fade the cut edge, keep the active tab in view.
+// Never smooth-scrolled, so reduced motion is respected.
+const tabs = ref<{ $el: HTMLElement } | null>(null)
+const fade = ref(false)
+const measure = () => {
+  const el = tabs.value?.$el
+  fade.value = !!el && el.scrollWidth > el.clientWidth + 1 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1
+}
+const showActive = async () => {
+  await nextTick()
+  tabs.value?.$el?.querySelector<HTMLElement>('[data-state="on"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+  measure()
+}
+let ro: ResizeObserver | undefined
+onMounted(() => {
+  if (tabs.value?.$el && typeof ResizeObserver !== 'undefined') (ro = new ResizeObserver(() => void showActive())).observe(tabs.value.$el)
+  void showActive()
+})
+onBeforeUnmount(() => ro?.disconnect())
+watch(current, showActive)
 </script>
 
 <template>
   <div class="hub">
     <header class="hubhead">
       <h1>{{ hub.label }}</h1>
-      <SegmentedControl v-if="!listed && options.length > 1" v-model="current" label="Section" :options="options" />
+      <SegmentedControl v-if="!listed && options.length > 1" ref="tabs" class="seg" :class="{ fade }" v-model="current" @scroll.passive="measure" label="Section" :options="options" />
       <span class="grow" />
       <ActivityPill />
       <HubActions v-if="hub.sync" />
@@ -65,13 +86,41 @@ const listed = computed(() => hub.value.layout === 'list')
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
+/* At the smallest window the section tabs need the room more than the gaps do. */
+@media (max-width: 1100px) {
+  .hubhead {
+    gap: var(--space-3);
+    padding: 0 var(--space-4);
+  }
+  /* No room for the server chip beside a transfer pill: it would be squeezed to an empty box under the
+     buttons. The Sync page names the server. A chip with a problem keeps its word and stays. */
+  .hubhead:has([data-activity-pill]) :deep(.chipwrap:has(button.chip:not(.wordonly))) {
+    display: none;
+  }
+  /* A problem word and Publish… are never squeezed under the buttons: the tabs scroll instead. */
+  .hubhead :deep(.chipwrap:has(.wordonly, .plain)) {
+    flex-shrink: 0;
+  }
+}
 h1 {
+  flex: none;
   margin: 0;
   font-size: var(--fs-xl);
   font-weight: 600;
 }
 .grow {
   flex: 1;
+}
+/* Tabs scroll sideways when a transfer pill needs the room. */
+.seg {
+  flex: 0 1 auto;
+  min-width: 96px;
+  overflow-x: auto;
+  scroll-padding-inline: 24px;
+  scrollbar-width: none;
+}
+.seg.fade {
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
 }
 .body {
   display: flex;
@@ -107,7 +156,11 @@ h1 {
 }
 .it[aria-current='page'] {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
   font-weight: 600;
+}
+.it[aria-current='page']:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .listed > :not(.list) {
   flex: 1;

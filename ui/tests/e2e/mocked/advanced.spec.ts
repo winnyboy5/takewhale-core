@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectFocusRing, expectNoAxeViolations } from './helpers'
 import { fixture, healthy, ipcCalls, ipcRelease, mockIpc, RECENT } from './ipc-mock'
 
-const REPO = { 'mg.repo': JSON.stringify('/repos/hero-film'), 'mg.recent': RECENT }
+const REPO = { 'tw.repo': JSON.stringify('/repos/hero-film'), 'tw.recent': RECENT }
 const C = '0004000400040004000400040004000400040004'
 const OURS = '0009000900090009000900090009000900090009'
 const OLDEST = fixture<{ commits: { oid: string }[] }>('log_graph').commits.at(-1)!.oid
@@ -21,7 +21,7 @@ async function boot(page: Page, tab: string, commands: Record<string, unknown> =
     storage: REPO,
   })
   await page.goto('/#/advanced', { waitUntil: 'domcontentloaded' })
-  await expect(page.getByRole('heading', { name: 'Advanced', level: 2 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Advanced tools', level: 2 })).toBeVisible()
   if (tab !== 'Rebase') await page.getByRole('tab', { name: tab }).click()
 }
 
@@ -65,8 +65,11 @@ test.describe('Advanced: rebase', () => {
 
   test('a clash lists the files; each is decided with the replayed version as "theirs"; continue finishes', async ({ page }) => {
     // Status names the rebase, the branch being moved, and the commit holding the other side.
-    const status = { ...fixture<Record<string, unknown>>('status_conflict'), operation: { kind: 'rebase', ours: 'main', ours_commit: OURS, theirs: C } }
-    await boot(page, 'Rebase', { rebase_start: fixture('rebase_conflict'), sequencer_control: fixture('rebase_done'), repo_status: status })
+    const status = { ...fixture<Record<string, unknown>>('status_conflict'), operation: { kind: 'rebase', ours: 'main', ours_commit: OURS, theirs: C }, unresolved: ['art/hero.psd', 'scenes/opening.blend'] }
+    // The status shows the rebase only while it runs: a stopped one would show before it is started.
+    // A decided file is added, so the engine no longer reports it as unresolved.
+    const running = `(a, calls) => { const s = ${JSON.stringify(status)}; const done = calls.filter((c) => c.cmd === 'merge_resolve').map((c) => c.args.path); return calls.some((c) => c.cmd === 'rebase_start') && !calls.some((c) => c.cmd === 'sequencer_control') ? { ...s, unresolved: s.unresolved.filter((p) => !done.includes(p)) } : ${JSON.stringify(fixture('status_empty'))} }`
+    await boot(page, 'Rebase', { rebase_start: fixture('rebase_conflict'), sequencer_control: fixture('rebase_done') }, {}, { repo_status: running })
     await page.getByRole('button', { name: 'Start rebase…' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Start rebase' }).click()
     const sum = page.getByTestId('rebase-summary')
@@ -94,7 +97,7 @@ test.describe('Advanced: rebase', () => {
     const dlg = page.getByRole('alertdialog')
     await expect(dlg).toContainText('Everything done so far is undone')
     await expectNoAxeViolations(page)
-    await dlg.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await dlg.getByRole('button', { name: 'Keep rebasing' }).click()
     expect(await ipcCalls(page, 'sequencer_control')).toHaveLength(0)
     await page.getByRole('button', { name: 'Cancel rebase' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel rebase' }).click()
@@ -107,6 +110,8 @@ test.describe('Advanced: rebase', () => {
     await page.getByRole('button', { name: 'Start rebase…' }).click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Start rebase' }).click()
     await page.getByRole('button', { name: 'Skip this version' }).click()
+    expect(await ipcCalls(page, 'sequencer_control')).toHaveLength(0)
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Skip this version' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'sequencer_control')).map((c) => c.args.action)).toEqual(['skip'])
   })
 
@@ -146,6 +151,21 @@ test.describe('Advanced: cherry-pick', () => {
     await page.getByRole('alertdialog').getByRole('button', { name: 'Copy version' }).click()
     await expect(page.getByTestId('pick-result')).toContainText('Copied.')
     expect((await ipcCalls(page, 'pick_start')).map((c) => c.args)).toMatchObject([{ repo: '/repos/hero-film', commits: ['0000000000000000000000000000000000000000'] }])
+  })
+
+  test('1024x768: a long history stays inside the window and its last version can be chosen', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 })
+    const log = fixture<{ commits: Record<string, unknown>[] }>('log_graph')
+    const commits = Array.from({ length: 60 }, (_, i) => ({ ...log.commits[i % log.commits.length], oid: (i + 1).toString(16).padStart(7, '0').padEnd(40, '0'), summary: `Version number ${i + 1}` }))
+    await boot(page, 'Cherry-pick', { repo_log: { ...log, commits } })
+    await page.getByLabel('Copy this version').click()
+    const list = page.getByRole('listbox')
+    await expect(list).toBeVisible()
+    await expect.poll(async () => { const b = (await list.boundingBox())!; return b.y >= 0 && b.y + b.height <= 768 }, { message: 'the list lies inside the window' }).toBe(true)
+    await list.hover()
+    await page.mouse.wheel(0, 10_000)
+    await list.getByRole('option', { name: /Version number 60$/ }).click()
+    await expect(page.getByLabel('Copy this version')).toContainText('Version number 60')
   })
 
   test('Copy onto another branch sends --onto and hides "let me look first"', async ({ page }) => {

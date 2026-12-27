@@ -3,7 +3,7 @@ import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 
 const api = vi.hoisted(() => ({ pull: vi.fn(), repoStatus: vi.fn(), cancelOp: vi.fn(), mergeControl: vi.fn(), mergeResolve: vi.fn(), merge: vi.fn(), tagCreate: vi.fn(), branchList: vi.fn(), branchSwitch: vi.fn(), tagList: vi.fn(), stashList: vi.fn(), log: vi.fn() }))
 vi.mock('@/api', async (orig) => ({ ...(await orig<typeof import('@/api')>()), api }))
-vi.mock('@/router', () => ({ router: { push: vi.fn() } }))
+vi.mock('@/router', () => ({ router: { push: vi.fn(), currentRoute: { value: { path: '/' } } } }))
 
 import { useMergeStore } from '@/stores/merge'
 import { useRepoStore } from '@/stores/repo'
@@ -37,7 +37,7 @@ it('S-10: after Get latest conflicts, their commit comes from the repo operation
   const keep = w.findAll('button').filter((b) => b.text().startsWith('Keep') && b.text().includes('their'))
   expect(keep.length).toBe(1)
   expect(keep[0]!.attributes('disabled')).toBeUndefined()
-})
+}, 20_000) // cold import of MergeView: slow while the full suite runs in parallel
 
 // QA B-04: merge --no-commit leaves a waiting merge with no conflicts; Finish must be offered.
 it('B-04: a not_committed merge is active with nothing to decide and Finish runs continue', async () => {

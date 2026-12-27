@@ -168,7 +168,8 @@ describe('track', () => {
       if (calls === 1) throw { code: 'json_unsupported', message: 'not yet' }
       return 'ok'
     }
-    await expect(ops.track({ kind: 'add', label: 'Add' }, fn)).rejects.toMatchObject({ code: 'json_unsupported' })
+    const again = () => void ops.track({ kind: 'add', label: 'Add' }, fn)
+    await expect(ops.track({ kind: 'add', label: 'Add', retry: again }, fn)).rejects.toMatchObject({ code: 'json_unsupported' })
     const failed = ops.finished[0]!
     expect(failed).toMatchObject({ status: 'failed', error: { code: 'json_unsupported', details: 'not yet' } })
     failed.retry!()
@@ -224,5 +225,18 @@ describe('taskbar', () => {
     const id = ops.begin({ kind: 'commit', label: 'Save' }, 0)
     ops.finish(id, undefined, 500)
     expect(ops.taskbarValue).toBeUndefined()
+  })
+})
+
+describe('history pruning', () => {
+  it('does not grow the op list past the history window and keeps running ops', () => {
+    const live = ops.begin({ kind: 'push', label: 'Live' }, 0)
+    for (let i = 0; i < 100; i++) {
+      const id = ops.begin({ kind: 'add', label: `Stage ${i}` }, i)
+      ops.finish(id, undefined, i + 1)
+    }
+    expect(ops.ops.length).toBeLessThanOrEqual(21)
+    expect(ops.ops.some((o) => o.id === live && o.status === 'running')).toBe(true)
+    expect(ops.finished[0]!.label).toBe('Stage 99')
   })
 })

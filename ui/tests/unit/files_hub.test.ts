@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
 vi.mock('@/api', async (orig) => ({ ...(await orig<typeof import('@/api')>()), api }))
 
 import { buildTree, flattenTree, type FileEntry } from '@/lib/fileTree'
+import { plainError } from '@/lib/errorText'
 import { includeAction, mergeChanges, ProgressJoin, stagingStats, tickOf } from '@/lib/staging'
 import { useChangesStore } from '@/stores/changes'
 import { filterEntries, toEntries, useFilesStore } from '@/stores/files'
@@ -80,9 +81,9 @@ describe('include mapping', () => {
     expect(c.selectedCount).toBe(2)
     await c.includeSelected()
     expect(api.add.mock.calls[0]![1]).toEqual(['c.png', 'art/b.psd'])
-    c.select('c.png')
+    c.select('art/a.psd')
     await c.excludeSelected()
-    expect(api.unstage).toHaveBeenLastCalledWith('/repos/hero', ['c.png'])
+    expect(api.unstage).toHaveBeenLastCalledWith('/repos/hero', ['art/a.psd'])
   })
 })
 
@@ -168,5 +169,56 @@ describe('explorer', () => {
     const t1 = performance.now()
     filterEntries(e, 's42 f4')
     expect(performance.now() - t1).toBeLessThan(250)
+  })
+})
+
+describe('Include in batches', () => {
+  const paths = Array.from({ length: 450 }, (_, i) => `art/${i}.psd`)
+  const ok = { added: 0, modified: 0, deleted: 0, bytes: 0 }
+  const locked = { code: 'locked', message: 'Another program is using the project.' }
+
+  it('a later batch failing says what the earlier batches included', async () => {
+    await open()
+    const c = useChangesStore()
+    api.add.mockResolvedValueOnce(ok).mockRejectedValueOnce(locked)
+    api.repoStatus.mockClear()
+    await c.setIncluded(paths, true)
+    expect(c.error).toMatchObject({ code: 'locked', message: 'The first 200 of 450 files were included. Another program is using the project.' })
+    expect(api.repoStatus).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['include', 'add', true, 'The first 200 of 450 files were included.'],
+    ['exclude', 'unstage', false, 'Only 200 of 450 files were excluded.'],
+  ] as const)('%s: a known code keeps the count in front of its own words, however long', async (_n, call, on, count) => {
+    const staged = paths.map((path) => ({ path, kind: 'added' }))
+    if (!on) api.repoStatus.mockResolvedValue({ branch: { name: 'main', upstream: null }, staged, modified: [], deleted: [], untracked: [] })
+    await open()
+    const c = useChangesStore()
+    api[call].mockResolvedValueOnce({ ...ok, unstaged: 200 }).mockRejectedValueOnce({ code: 'conflict_markers', message: '2 file(s) still hold conflict markers and were not staged: a, b.' })
+    await c.setIncluded(paths, on)
+    const reason = plainError('conflict_markers', '').text
+    expect(c.error?.code).toBe('conflict_markers')
+    expect(c.error?.message).toBe(`${count} ${reason}`)
+    // What a second reading (the error view) shows.
+    expect(plainError(c.error!.code, c.error!.message, c.error!.details).text).toBe(`${count} ${reason}`)
+    expect(c.error?.details).toContain('still hold conflict markers')
+  })
+
+  it('a first batch failing adds nothing to the message', async () => {
+    await open()
+    const c = useChangesStore()
+    api.add.mockRejectedValue(locked)
+    await c.setIncluded(paths, true)
+    expect(c.error?.message).toBe('Another program is using the project.')
+  })
+
+  it('stopped midway says how far it got', async () => {
+    await open()
+    const c = useChangesStore()
+    api.add.mockResolvedValueOnce(ok).mockRejectedValueOnce({ code: 'cancelled', message: 'Cancelled' })
+    await c.setIncluded(paths, true)
+    expect(c.error).toBeNull()
+    expect(c.preview).toBe('Stopped. 200 of 450 files were included. You can include the rest later.')
   })
 })

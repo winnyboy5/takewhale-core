@@ -151,7 +151,33 @@ function runGc() {
             <dt>Still needed</dt><dd class="mono">{{ n(m.gc.report.reachable_objects) }}</dd>
             <dt>Not needed</dt><dd class="mono">{{ n(m.gc.report.unreachable_objects) }}</dd>
             <dt>{{ m.gc.preview ? 'Would be removed' : 'Removed' }}</dt><dd class="mono">{{ n(m.gc.report.objects_deleted + m.gc.report.chunks_deleted + m.gc.report.deltas_deleted) }}</dd>
+            <template v-if="m.gc.report.packed_objects">
+              <dt>Packed</dt><dd class="mono">{{ n(m.gc.report.packed_objects) }}</dd>
+              <dt>Stored as differences</dt><dd class="mono">{{ n(m.gc.report.stored_as_differences) }}</dd>
+              <dt>Pack size</dt><dd class="mono">{{ formatBytes(m.gc.report.pack_bytes) }}</dd>
+              <dt>Saved</dt><dd class="mono">{{ formatBytes(m.gc.report.pack_bytes_saved) }}</dd>
+              <dt>Loose objects removed</dt><dd class="mono">{{ n(m.gc.report.loose_objects_removed) }}</dd>
+            </template>
           </dl>
+          <dl v-if="m.gc.report.large_stored_as_differences || m.gc.report.large_bytes_freed || m.gc.report.large_kept_remote || m.gc.report.large_kept_depth || m.gc.report.large_kept_gain" class="kv" data-testid="gc-large">
+            <template v-if="m.gc.report.large_stored_as_differences">
+              <dt>Large files stored as differences</dt><dd class="mono">{{ n(m.gc.report.large_stored_as_differences) }}</dd>
+            </template>
+            <template v-if="m.gc.report.large_stored_as_differences || m.gc.report.large_bytes_freed">
+              <dt>Freed from large files</dt><dd class="mono">{{ formatBytes(m.gc.report.large_bytes_freed) }}</dd>
+            </template>
+            <template v-if="m.gc.report.large_kept_remote">
+              <dt>Large files kept: not on every remote</dt><dd class="mono">{{ n(m.gc.report.large_kept_remote) }}</dd>
+            </template>
+            <template v-if="m.gc.report.large_kept_depth">
+              <dt>Large files kept: chain too long</dt><dd class="mono">{{ n(m.gc.report.large_kept_depth) }}</dd>
+            </template>
+            <template v-if="m.gc.report.large_kept_gain">
+              <dt>Large files kept: no space saved</dt><dd class="mono">{{ n(m.gc.report.large_kept_gain) }}</dd>
+            </template>
+          </dl>
+          <p v-if="m.gc.report.large_stored_as_differences && !m.gc.report.large_bytes_freed && !m.gc.report.chunk_sweep_skipped" class="muted" data-testid="gc-grace">Freed after the grace period.</p>
+          <p v-if="m.gc.report.chunk_sweep_skipped" class="muted" data-testid="gc-skipped">Chunk clean-up skipped: writers are busy. The next clean-up tries again.</p>
           <ul v-if="m.gc.report.errors.length" class="issues" aria-label="Clean-up problems">
             <li v-for="e in m.gc.report.errors" :key="e">{{ e }}</li>
           </ul>

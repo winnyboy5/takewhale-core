@@ -5,7 +5,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 import { readState, type E2EState } from './setup'
 
 // Gate G4, wave W5: the Server panel in the REAL app. The app starts its own local
-// mediagit-server (bundled sidecar, isolated data folder). Flow: set up -> start -> add a
+// takewhale-server (bundled sidecar, isolated data folder). Flow: set up -> start -> add a
 // person -> make an API key -> create a repository -> push to it and clone it with that key
 // -> revoke the key -> stop. Every step cross-checks the CLI. Runs after w3.spec.ts.
 
@@ -20,7 +20,7 @@ let page: Page
 let url = ''
 let apiKey = ''
 
-const env = (extra: Record<string, string> = {}) => ({ ...process.env, ...st.env, MEDIAGIT_CDC_SEED: '20260716', ...extra })
+const env = (extra: Record<string, string> = {}) => ({ ...process.env, ...st.env, TAKEWHALE_CDC_SEED: '20260716', ...extra })
 const cli = (cwd: string, extra: Record<string, string>, ...args: string[]) => execFileSync(st.cli, args, { cwd, env: env(extra), encoding: 'utf8' })
 const cliJson = (...args: string[]) => (JSON.parse(cli(st.root, {}, '--machine', ...args)) as { ok: boolean; data: Record<string, any> }).data // eslint-disable-line @typescript-eslint/no-explicit-any
 const shot = (name: string) => page.screenshot({ path: join(shots, `${name}.png`) })
@@ -63,8 +63,9 @@ test.afterAll(async () => {
 
 test('a. set up the local server: first admin, running, signed in', async () => {
   await go()
-  await page.getByRole('button', { name: 'Set up local server…' }).click()
-  const dlg = page.getByRole('dialog', { name: 'Set up local server' })
+  await page.getByRole('button', { name: 'Add server…' }).click()
+  await page.getByRole('menuitem', { name: /^New local server/ }).click()
+  const dlg = page.getByRole('dialog', { name: 'New local server' })
   await dlg.getByLabel('Admin username').fill(ADMIN)
   await dlg.getByLabel('Admin email').fill('e2e-admin@example.test')
   await dlg.getByLabel('Password', { exact: true }).fill(ADMIN_PASSWORD)
@@ -123,7 +124,7 @@ test('d. repositories: create one, push to it and clone it with the key', async 
   const hosted = cliJson('remote', 'repos', 'list', `--server=${url}`).repos as { name: string }[]
   expect(hosted.map((r) => r.name)).toContain('e2e-repo')
 
-  const key = { MEDIAGIT_API_KEY: apiKey }
+  const key = { TAKEWHALE_API_KEY: apiKey }
   const work = join(st.root, 'w5-work')
   const copy = join(st.root, 'w5-clone')
   mkdirSync(work)
@@ -151,7 +152,7 @@ test('e. revoking the key stops it working', async () => {
   writeFileSync(join(work, 'more.txt'), 'after revoke\n')
   cli(work, {}, 'add', '.')
   cli(work, {}, 'commit', '-m', 'second')
-  expect(() => cli(work, { MEDIAGIT_API_KEY: apiKey }, 'push', 'origin', 'main')).toThrow()
+  expect(() => cli(work, { TAKEWHALE_API_KEY: apiKey }, 'push', 'origin', 'main')).toThrow()
 })
 
 test('f. stop the server: it stops answering', async () => {

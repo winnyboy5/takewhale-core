@@ -1,126 +1,141 @@
-# mediagit reset
+# takewhale reset
 
-Reset the current branch to a specified commit.
+`reset` moves your branch back to an older version, or unstages files. Use it to undo versions you have not pushed yet.
 
-## Synopsis
+## When to use it
+
+- You saved a version too early and want to redo it.
+- You want to throw away your last few versions.
+- You staged a file by mistake and want to unstage it.
+
+> **Tip:** If you already pushed the versions, use [revert](./revert.md) instead. It undoes a version without changing history.
+
+## Usage
 
 ```bash
-mediagit reset [--soft | --hard] [<COMMIT>]
-mediagit reset <COMMIT> [--] <PATHS>...
+takewhale reset [--soft | --hard [--yes]] [COMMIT]
+takewhale reset [COMMIT] <PATHS>...
 ```
 
-## Description
+- `COMMIT` is the version to move to. The default is `HEAD`, your latest version.
+- `COMMIT` can be a full or short id, a branch, a tag, `HEAD~N` or `HEAD^`.
+- `HEAD^^`, `HEAD^2` and a bare `HEAD~` are refused.
+- With `PATHS`, Takewhale only unstages those files. The branch does not move.
 
-Moves the current branch pointer to the specified commit. How the working tree
-and staging area are affected depends on the reset mode.
+## The three modes
 
-When paths are specified, only those files are affected (path-specific reset
-does not move the branch pointer).
+This picture shows what each mode changes.
 
-## Arguments
+```mermaid
+flowchart LR
+    S["--soft"] --> B["Branch moves"]
+    D["default"] --> B
+    D --> I["Staged list reset"]
+    H["--hard"] --> B
+    H --> I
+    H --> W["Files on disk reset"]
+```
 
-#### `[COMMIT]`
-Target commit (default: `HEAD`). Accepts full 64-char OIDs, short hashes (e.g.,
-`abc1234`), branch names, tags, or `HEAD~N` / `HEAD^` notation. `HEAD^^`, `HEAD^2` and a bare `HEAD~` are refused with an error; older versions silently used the first parent.
+| Mode | Branch | Staged changes | Files on disk |
+|---|---|---|---|
+| `--soft` | Moves | Kept. Undone versions show as staged. | Kept |
+| default (no flag) | Moves | Reset. Undone versions show as unstaged. | Kept |
+| `--hard` | Moves | Reset | Reset. Unsaved changes are lost, so Takewhale asks first. |
 
-#### `[PATHS]`
-Specific files to reset. Cannot be combined with `--soft` or `--hard`.
+## Flags
 
-## Options
+| Flag | What it does | Default |
+|---|---|---|
+| `--soft` | Move the branch only. | Off |
+| `--hard` | Move the branch, reset the staged list and reset your files. | Off |
+| `-y`, `--yes` | With `--hard`, discard unsaved changes without asking. Scripts need it, because they cannot answer the question. | Off |
+| `-q`, `--quiet` | Print only errors. | Off |
 
-#### `--soft`
-Move the branch pointer to `<COMMIT>`. Working tree and staging area are
-unchanged — changes from undone commits appear as staged.
-
-Passing neither `--soft` nor `--hard` moves the branch pointer and resets the staging area to
-match `<COMMIT>` (this is the default mode); the working tree is unchanged and those changes
-appear as unstaged.
-
-#### `--hard`
-Move the branch pointer, reset staging area, and discard all working tree
-changes. **Destructive — cannot be undone without the reflog.**
-
-#### `-q`, `--quiet`
-Suppress output.
-
-#### `-v`, `--verbose`
-Enable verbose output.
-
-#### `--color <WHEN>`
-Colored output: `always`, `auto`, or `never`. Default: `auto`. Global option, shared by every
-`mediagit` subcommand.
-
-#### `-C`, `--repository <PATH>`
-Run as if `reset` was started in `<PATH>` instead of the current directory. Global option, shared
-by every `mediagit` subcommand.
-
-#### `-h`, `--help`
-Print help for `reset` and exit.
-
-#### `-V`, `--version`
-Print the `mediagit` version and exit.
+`--soft` and `--hard` cannot be used with `PATHS`.
 
 ## Examples
 
-### Undo last commit, keep changes staged
+### Undo the last version, keep it staged
 
 ```bash
-$ mediagit reset --soft HEAD~1
+takewhale reset --soft HEAD~1
 ```
 
-### Undo last commit, unstage changes (default)
+### Undo the last version, keep the files unstaged
 
 ```bash
-$ mediagit reset HEAD~1
+takewhale reset HEAD~1
 ```
 
-### Discard last commit and all changes
+### Throw away the last version and its changes
 
 ```bash
-$ mediagit reset --hard HEAD~1
+takewhale reset --hard HEAD~1
 ```
 
-### Reset to a specific commit
+If you have unsaved edits or staged files, Takewhale lists up to 10 of them and asks before it throws them away. Answer `y` to go on. A file that already matches the version you reset to is not listed, because nothing in it is lost.
+
+A file that cannot be read, for example because another program holds it open, counts as possibly changed. `reset --hard` lists it and says it could not be read.
+
+Before your first version there is nothing to go back to:
+
+- `reset` and `reset --hard` only unstage files, and say how many. Your files stay on disk.
+- `reset --hard` asks first if anything is staged, because the staged list is all the first save would hold.
+- `reset --soft` changes nothing.
+
+In a script, or anywhere Takewhale cannot ask, add `--yes`:
 
 ```bash
-$ mediagit reset --hard abc1234def
-HEAD is now at abc1234d Previous stable state
+takewhale reset --hard --yes HEAD~1
 ```
 
-### Unstage specific files
+### Unstage one file
 
 ```bash
-$ mediagit reset -- textures/hero.psd
-Unstaged: textures/hero.psd
+takewhale reset textures/hero.psd
 ```
 
-### Recover from an accidental hard reset
+The file on disk does not change. If the name is not a version, Takewhale treats it as a file when that file exists or is staged.
+
+### Unstage everything
 
 ```bash
-# Find the lost commit in the reflog
-$ mediagit reflog
-HEAD@{0}: reset: moving to HEAD~1
-HEAD@{1}: commit: Add hero texture
-
-# Restore the lost commit
-$ mediagit reset --hard HEAD@{1}
+takewhale reset
 ```
 
-## Reset Modes Comparison
+### Get back after a reset
 
-| Mode | Branch pointer | Staging area | Working tree |
-|------|---------------|--------------|--------------|
-| `--soft` | Moved | Unchanged | Unchanged |
-| default (neither flag) | Moved | Reset | Unchanged |
-| `--hard` | Moved | Reset | Reset (destructive) |
+Every reset that moves the branch ends with the way back:
 
-## Exit Status
+```text
+✓ HEAD is now at 1a2b3c4 (working tree updated)
+  → First plates for the dragon shot
+  was 3f9a2c1; undo: takewhale reset --hard 3f9a2c1d8e07b5a4c6f1902e7d3b8a5c4e6f0b1a2d9c8e7f6a5b4c3d2e1f0a9b
+```
 
-- **0**: Success
-- **1**: Commit not found or invalid options
+Run the undo command to return. It uses the same mode you used. It brings back the version, not unsaved edits that `--hard` threw away; when that happened, `reset` says so under the command. If the line has scrolled away, find the id in the reflog:
 
-## See Also
+```bash
+takewhale reflog -n 5
+takewhale reset --hard 3f9a2c1
+```
 
-- [mediagit revert](./revert.md) - Undo a commit by creating an inverse commit
-- [mediagit reflog](./reflog.md) - Recover from accidental resets
-- [mediagit stash](./stash.md) - Stash changes without committing
+Copy the id from the reflog line. `HEAD@{1}` is not accepted as a version name.
+
+> **Warning:** `--hard` deletes unsaved changes for good. The reflog can bring back saved versions, but not unsaved edits.
+
+## Common errors
+
+| Message | What to do |
+|---|---|
+| `No commits yet, cannot reset to a specific revision` | Save a first version, or run `takewhale reset` with no version to unstage. |
+| `Not staged: <path>` | The file was not staged. Nothing to do. |
+| `reset --hard would discard uncommitted changes to: …` `Not a terminal; pass --yes` | Takewhale could not ask you. Save or stash the files first, or add `--yes` to discard them. |
+| A version name that cannot be found | Check the id with `takewhale log` or `takewhale reflog`. |
+
+## See also
+
+- [takewhale revert](./revert.md): undo a pushed version safely
+- [takewhale restore](./restore.md): put single files back
+- [takewhale reflog](./reflog.md): find lost versions
+- [takewhale stash](./stash.md): set changes aside

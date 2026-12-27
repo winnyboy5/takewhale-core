@@ -71,7 +71,7 @@ const open = (e: { kind: string; path: string }) => void (e.kind === 'dir' ? rb.
   <section class="rv" :aria-busy="rb.loading || undefined">
     <header class="head">
       <div class="ttl">
-        <h2 class="pt sr-only">Remote Browser</h2>
+        <h2 class="pt sr-only">Remote files</h2>
       </div>
       <div class="tools">
         <Select v-model="remoteValue" label="Remote" :options="remoteOptions" :disabled="!sync.remotes.length" />
@@ -151,7 +151,7 @@ const open = (e: { kind: string; path: string }) => void (e.kind === 'dir' ? rb.
             <span>{{ rb.active.label }}</span>
             <TransferStats v-if="bar && bar.unit === 'bytes'" :done="bar.pos" :total="bar.len" :rate="rateOf(bar)" :eta="etaOf(bar)" />
             <ProgressBar :label="rb.active.label" :value="bar && bar.len ? bar.pos : null" :max="bar?.len ?? 100" />
-            <Button size="sm" variant="danger" @click="ops.cancel(rb.active.id)">Cancel</Button>
+            <Button size="sm" variant="secondary" @click="ops.cancel(rb.active.id)">Cancel</Button>
           </div>
           <Button v-else variant="primary" :loading="rb.downloading" @click="save">Download to…</Button>
           <p v-if="rb.downloadError" class="err" role="alert">{{ rb.downloadError.message }}</p>
@@ -286,6 +286,10 @@ h2 {
 }
 .row.sel {
   background: var(--accent-soft);
+  box-shadow: var(--sel-bar);
+}
+.row.sel:focus-visible {
+  box-shadow: var(--sel-bar), var(--focus-halo);
 }
 .nm {
   overflow-wrap: anywhere;

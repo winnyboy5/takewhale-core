@@ -82,7 +82,7 @@ export const useCompareStore = defineStore('compare', () => {
       if (from.value) void compare()
       else from.value = r.commits[0]?.oid ?? ''
     } catch (e) {
-      commitsError.value = toApiError(e)
+      if (root === repo.path) commitsError.value = toApiError(e)
     }
   }
 
