@@ -793,3 +793,57 @@ async fn a_refused_resume_hides_the_stored_password() {
         .stderr(predicates::str::contains(format!("({shown} @ main)")))
         .stderr(predicates::str::contains("made-up").not());
 }
+
+/// #238: renaming the remote a partial clone came from keeps its left-out
+/// large files downloadable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renaming_the_remote_keeps_large_files_downloadable() {
+    let (_server, parent, url, versions) = three_versions().await;
+    let part = parent.path().join("part");
+    run(
+        parent.path(),
+        &["clone", "--partial", &url, part.to_str().unwrap()],
+    );
+    run(&part, &["remote", "rename", "origin", "other"]);
+    let marker = fs::read_to_string(part.join(".takewhale/partial")).unwrap();
+    assert!(marker.contains("remote other\n"), "{marker}");
+
+    let before = dir_bytes(&part.join(".takewhale"));
+    run(&part, &["restore", "--source", "HEAD~2", "-y", "scene.bin"]);
+    assert_eq!(fs::read(part.join("scene.bin")).unwrap(), versions[0]);
+    assert!(
+        dir_bytes(&part.join(".takewhale")) > before + 4 * MIB as u64,
+        "restoring v1 must have downloaded it"
+    );
+    run(&part, &["fsck"]);
+}
+
+/// #238: a rename the partial clone cannot record changes neither name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_rename_leaves_both_names_unchanged() {
+    let (_server, parent, url, versions) = three_versions().await;
+    let part = parent.path().join("part");
+    run(
+        parent.path(),
+        &["clone", "--partial", &url, part.to_str().unwrap()],
+    );
+    let config = fs::read_to_string(part.join(".takewhale/config.toml")).unwrap();
+    let marker = fs::read_to_string(part.join(".takewhale/partial")).unwrap();
+    takewhale()
+        .args(["remote", "rename", "origin", "my remote"])
+        .current_dir(&part)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("nothing was renamed"));
+    assert_eq!(
+        fs::read_to_string(part.join(".takewhale/config.toml")).unwrap(),
+        config
+    );
+    assert_eq!(
+        fs::read_to_string(part.join(".takewhale/partial")).unwrap(),
+        marker
+    );
+    // Still a working partial clone under the old name.
+    run(&part, &["restore", "--source", "HEAD~2", "-y", "scene.bin"]);
+    assert_eq!(fs::read(part.join("scene.bin")).unwrap(), versions[0]);
+}

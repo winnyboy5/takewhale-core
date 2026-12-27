@@ -784,6 +784,19 @@ impl RemoteCmd {
             anyhow::bail!("Remote '{}' already exists", new_name);
         }
 
+        // #238: a partial clone records the remote its left-out large files
+        // come from (`.takewhale/partial`). Rename it there too, or those files
+        // can no longer be downloaded. The marker allows no whitespace, so
+        // refuse such a name before anything changes.
+        let partial =
+            takewhale_versioning::partial::load(&repo_root).filter(|p| p.remote == old_name);
+        if partial.is_some() && new_name.contains(char::is_whitespace) {
+            anyhow::bail!(
+                "Remote name '{new_name}' cannot contain spaces in a partial clone; nothing was renamed"
+            );
+        }
+        let before = config.clone();
+
         // Rename by removing and re-adding
         if let Some(remote_config) = config.remotes.remove(old_name) {
             config.remotes.insert(new_name.to_string(), remote_config);
@@ -791,6 +804,25 @@ impl RemoteCmd {
 
         // Save config
         config.save(&repo_root)?;
+
+        // The config first, then the marker. Both writes are atomic; if the
+        // second fails, put the config back so both still name the old remote.
+        if let Some(mut partial) = partial {
+            partial.remote = new_name.to_string();
+            if let Err(e) = takewhale_versioning::partial::save(&repo_root, &partial) {
+                return Err(match before.save(&repo_root) {
+                    Ok(()) => e.context(format!(
+                        "could not record the new remote name for this partial clone; \
+                         remote '{old_name}' was not renamed"
+                    )),
+                    Err(undo) => e.context(format!(
+                        "could not record the new remote name for this partial clone, \
+                         and putting the old name back failed too ({undo:#}). Run \
+                         `takewhale remote rename {new_name} {old_name}` to undo the rename"
+                    )),
+                });
+            }
+        }
 
         if output::machine_mode() {
             return emit_remotes(&config);
