@@ -29,6 +29,13 @@ pub struct RefsResponse {
 /// and send everything.
 pub const CAPABILITY_PARTIAL: &str = "partial-v1";
 
+/// Response header on `POST /packs/presign-download-urls` (#234): how many
+/// `POST /packs/batch-get` requests the server serves at once, for all
+/// repositories together. A client keeps at most this many in flight, so a
+/// clone of another project gets a slot after one pack, not after a queue of
+/// them. Absent from an older server, which served 4.
+pub const HEADER_BATCH_GET_SLOTS: &str = "x-takewhale-batch-get-slots";
+
 /// The one filter `partial-v1` defines: leave out every large blob (stored
 /// in chunks, or as a difference whose size is recorded) that the client did
 /// not name as a want. Commits, trees, tags and small blobs are always sent.

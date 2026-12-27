@@ -1810,14 +1810,121 @@ fn upload_verify_semaphore() -> &'static tokio::sync::Semaphore {
 
 fn batch_get_semaphore() -> Arc<tokio::sync::Semaphore> {
     static SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    Arc::clone(SEM.get_or_init(|| {
-        let n: usize = std::env::var("TAKEWHALE_BATCH_GET_CONCURRENCY")
+    Arc::clone(SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(batch_get_slots()))))
+}
+
+/// #234: how many `batch-get` requests are served at once, for all
+/// repositories together (`TAKEWHALE_BATCH_GET_CONCURRENCY`, default 4).
+/// Advertised to clients in [`takewhale_protocol::HEADER_BATCH_GET_SLOTS`].
+pub(crate) fn batch_get_slots() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("TAKEWHALE_BATCH_GET_CONCURRENCY")
             .ok()
             .and_then(|v| v.parse().ok())
             .filter(|&n| n > 0)
-            .unwrap_or(4);
-        Arc::new(tokio::sync::Semaphore::new(n))
-    }))
+            .unwrap_or(4)
+    })
+}
+
+/// #234: longest a `batch-get` from a project that already holds a slot
+/// waits for another one before the server answers 503 with `Retry-After`
+/// (`TAKEWHALE_BATCH_GET_WAIT_SECS`, default 30, at most 240). A project that holds none
+/// waits ten times as long, at most [`NEWCOMER_WAIT_CAP`] (see
+/// [`acquire_batch_slot`]).
+fn batch_get_wait() -> std::time::Duration {
+    let secs: u64 = std::env::var("TAKEWHALE_BATCH_GET_WAIT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&s| s > 0)
+        .unwrap_or(30)
+        // Never past the newcomer cap: a holder must not wait longer than a
+        // project with no slot, nor past the client's read timeout.
+        .min(NEWCOMER_WAIT_CAP.as_secs());
+    std::time::Duration::from_secs(secs)
+}
+
+/// #234: the longest a project holding no slot waits. Below the client's
+/// 300 s control read timeout, so the client never gives up first and loses
+/// its place; a proxy in front of the server needs a longer timeout too.
+const NEWCOMER_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(240);
+
+/// Batch-get slots held right now, per repository (#234). Only projects with
+/// a slot are listed, so it stays as small as the number of slots.
+fn batch_slots_held() -> &'static std::sync::Mutex<std::collections::HashMap<String, usize>> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
+/// One `batch-get` slot, held by `repo` until dropped (#234).
+pub(crate) struct BatchSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    repo: String,
+}
+
+impl Drop for BatchSlot {
+    fn drop(&mut self) {
+        let mut held = batch_slots_held().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = held.get_mut(&self.repo) {
+            *n -= 1;
+            if *n == 0 {
+                held.remove(&self.repo);
+            }
+        }
+    }
+}
+
+/// Take a `batch-get` slot for `repo` (#234). `Err` is the response to send:
+/// 503 with `Retry-After`, which the client waits out and retries (with
+/// jitter), or 500 if the semaphore was closed.
+///
+/// Fair between projects. The queue is first come, first served, but a
+/// request told busy loses its place. So a project that already holds a slot
+/// (it is making progress) is told busy after `wait`, while one that holds
+/// none waits ten times as long (at most [`NEWCOMER_WAIT_CAP`]): it keeps
+/// its place, and the next slot that frees goes to it. One large clone can
+/// therefore never keep a small clone of another project waiting for more
+/// than about one pack. Mirrored by the test server in the client's
+/// `packs.rs` (`spawn_slot_server`); change both together.
+///
+/// `repo` only groups requests for fairness; it is compared case-blind, so
+/// two spellings of one repository on a case-insensitive disk count as one.
+async fn acquire_batch_slot(
+    semaphore: Arc<tokio::sync::Semaphore>,
+    repo: &str,
+    wait: std::time::Duration,
+) -> Result<BatchSlot, Response> {
+    let repo = repo.to_lowercase();
+    let holds_one = batch_slots_held()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(&repo);
+    let wait = if holds_one {
+        wait
+    } else {
+        wait.saturating_mul(10).min(NEWCOMER_WAIT_CAP)
+    };
+    match tokio::time::timeout(wait, semaphore.acquire_owned()).await {
+        Ok(Ok(permit)) => {
+            *batch_slots_held()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(repo.clone())
+                .or_default() += 1;
+            Ok(BatchSlot {
+                _permit: permit,
+                repo,
+            })
+        }
+        Ok(Err(_)) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        Err(_) => Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(axum::http::header::RETRY_AFTER, "2")],
+            "every pack download slot is busy; retry shortly",
+        )
+            .into_response()),
+    }
 }
 
 /// Coalesce adjacent/near (chunk_oid, offset, length) entries — sorted by
@@ -1979,11 +2086,10 @@ pub async fn batch_get_pack_chunks(
             .is_some_and(|s| s.contains(&req.pack_oid))
     };
 
-    let semaphore = batch_get_semaphore();
-    let permit = semaphore
-        .acquire_owned()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let permit = match acquire_batch_slot(batch_get_semaphore(), &repo, batch_get_wait()).await {
+        Ok(permit) => permit,
+        Err(busy) => return Ok(busy),
+    };
 
     const MAX_GAP_BYTES: u64 = 1_048_576;
     const MAX_RANGE_BYTES: u64 = 8_388_608;
@@ -3800,5 +3906,180 @@ mod write_once_tests {
         );
         assert_eq!(r.writes.load(Ordering::SeqCst), 0);
         assert_eq!(r.raw.get(&key).await.unwrap(), stored);
+    }
+}
+
+/// #234: a batch-get waits a bounded time for a slot, fairly between
+/// projects, and a client that asks for no more than the slots lets another
+/// project in after one pack.
+#[cfg(test)]
+mod batch_slot_tests {
+    use super::acquire_batch_slot;
+    use axum::http::StatusCode;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::Semaphore;
+    use tokio::time::{Instant, sleep};
+
+    const WAIT: Duration = Duration::from_secs(30);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_project_holding_a_slot_is_told_busy_after_the_wait() {
+        let sem = Arc::new(Semaphore::new(1));
+        let _held = acquire_batch_slot(Arc::clone(&sem), "busy-a", WAIT)
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let busy = acquire_batch_slot(Arc::clone(&sem), "busy-a", WAIT)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(start.elapsed(), WAIT);
+        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(busy.headers()["retry-after"], "2");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_project_holding_no_slot_keeps_its_place_ten_times_longer() {
+        let sem = Arc::new(Semaphore::new(1));
+        let held = acquire_batch_slot(Arc::clone(&sem), "busy-b", WAIT)
+            .await
+            .unwrap();
+        tokio::spawn(async move {
+            sleep(Duration::from_secs(100)).await;
+            drop(held);
+        });
+        let start = Instant::now();
+        let _slot = acquire_batch_slot(Arc::clone(&sem), "newcomer-b", WAIT)
+            .await
+            .unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(100));
+        // And not forever.
+        let start = Instant::now();
+        let busy = acquire_batch_slot(sem, "third-b", WAIT)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(240),
+            "ten times the wait, capped"
+        );
+        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// The newcomer's wait stays under the client's 300 s read timeout, so
+    /// the client never gives up first and loses its place.
+    #[tokio::test(start_paused = true)]
+    async fn a_newcomer_waits_at_most_240_s() {
+        let sem = Arc::new(Semaphore::new(1));
+        let _held = acquire_batch_slot(Arc::clone(&sem), "cap-f", WAIT)
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let _ = acquire_batch_slot(sem, "newcomer-f", Duration::from_secs(60)).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(240));
+    }
+
+    /// Two spellings of one repository count as one project.
+    #[tokio::test(start_paused = true)]
+    async fn spellings_of_one_repository_share_its_slots() {
+        let sem = Arc::new(Semaphore::new(1));
+        let _held = acquire_batch_slot(Arc::clone(&sem), "Media-G", WAIT)
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let _ = acquire_batch_slot(sem, "media-g", WAIT).await;
+        assert_eq!(start.elapsed(), WAIT, "told busy as a holder");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slot_is_given_back_when_dropped() {
+        let sem = Arc::new(Semaphore::new(1));
+        let slot = acquire_batch_slot(Arc::clone(&sem), "back-c", WAIT)
+            .await
+            .unwrap();
+        assert_eq!(sem.available_permits(), 0);
+        drop(slot);
+        assert_eq!(sem.available_permits(), 1);
+        // Holding nothing again, so the long wait applies.
+        let _held = acquire_batch_slot(Arc::clone(&sem), "other-c", WAIT)
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let _ = acquire_batch_slot(sem, "back-c", WAIT).await;
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(240),
+            "ten times the wait, capped"
+        );
+    }
+
+    /// A large clone keeps `in_flight` requests going, each holding a slot for
+    /// one pack (`pack`) and asking again when it ends or is told busy.
+    /// Returns how long a small clone of another project waits for a slot,
+    /// and how many busy answers the large clone got.
+    async fn small_clone_wait(
+        tag: &str,
+        slots: usize,
+        in_flight: usize,
+        pack: Duration,
+        wait: Duration,
+    ) -> (Duration, usize) {
+        let sem = Arc::new(Semaphore::new(slots));
+        let large = format!("{tag}-large");
+        let busy = Arc::new(AtomicUsize::new(0));
+        for _ in 0..in_flight {
+            let (sem, large, busy) = (Arc::clone(&sem), large.clone(), Arc::clone(&busy));
+            tokio::spawn(async move {
+                loop {
+                    match acquire_batch_slot(Arc::clone(&sem), &large, wait).await {
+                        Ok(slot) => {
+                            sleep(pack).await;
+                            drop(slot);
+                        }
+                        Err(_) => {
+                            busy.fetch_add(1, Ordering::SeqCst);
+                            sleep(Duration::from_secs(2)).await;
+                        }
+                    }
+                }
+            });
+        }
+        // Let the large clone fill the slots and its queue.
+        sleep(pack / 2).await;
+        let start = Instant::now();
+        let _slot = acquire_batch_slot(sem, &format!("{tag}-small"), wait)
+            .await
+            .unwrap();
+        (start.elapsed(), busy.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn asking_for_the_slots_lets_another_project_in_after_one_pack() {
+        let pack = Duration::from_millis(100);
+        // Before: the client asked for 24 packs at once against 4 slots, so
+        // another project queued behind 20 of them (5 rounds).
+        let (before, _) = small_clone_wait("d1", 4, 24, pack, Duration::from_secs(3600)).await;
+        assert!(before >= Duration::from_millis(450), "{before:?}");
+        // After: the client asks for as many as the server serves.
+        let (after, _) = small_clone_wait("d2", 4, 4, pack, WAIT).await;
+        assert!(after <= pack, "{after:?}");
+    }
+
+    /// Packs slower than the wait, and two users of the large project (8
+    /// requests for 4 slots): the large project's queued requests are told
+    /// busy and ask again, and the small clone still gets the next free slot
+    /// instead of losing its place to them.
+    #[tokio::test(start_paused = true)]
+    async fn slow_packs_do_not_starve_another_project() {
+        let pack = Duration::from_secs(120);
+        let (got, busy) = small_clone_wait("e", 4, 8, pack, WAIT).await;
+        assert!(
+            busy > 0,
+            "the large project's extra requests were told busy"
+        );
+        assert!(got <= pack, "{got:?}");
     }
 }

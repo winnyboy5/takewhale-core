@@ -227,7 +227,8 @@ faster on cloud storage.
 | `TAKEWHALE_STARTUP_PROBE` | `1` (on) | Checks the repositories and storage at start. `0` skips it. |
 | `TAKEWHALE_STARTUP_PROBE_TIMEOUT_SECS` | `90` | Time the storage check at start may take. `0` or junk uses 90. |
 | `TAKEWHALE_ALLOW_MULTI_INSTANCE` | unset (refuse to start) | `1` lets a second server use the same data folder, with a warning. Only for experts. |
-| `TAKEWHALE_BATCH_GET_CONCURRENCY` | `4` | Batched chunk downloads the server handles at once. |
+| `TAKEWHALE_BATCH_GET_CONCURRENCY` | `4` | Batched chunk downloads the server handles at once, for all projects together. Clients are told this number and ask for no more at once. |
+| `TAKEWHALE_BATCH_GET_WAIT_SECS` | `30` (at most `240`) | Longest a batched chunk download from a project that already has one in progress waits for a free slot before the server answers 503 with `Retry-After`; the client waits and asks again. A project with none in progress waits ten times as long (at most 240 s), so it gets the next free slot. A proxy in front of the server needs a read timeout above that wait. |
 | `TAKEWHALE_DISABLE_BATCH_GET` | `0` (off) | `1` turns off batched chunk downloads. Clients then fetch one chunk at a time. |
 | `TAKEWHALE_BFS_PARALLELISM` | `16` | Parallel width when the server walks history. |
 | `TAKEWHALE_PRESIGN_CONCURRENCY` | `64` | Storage links the server makes at once. |

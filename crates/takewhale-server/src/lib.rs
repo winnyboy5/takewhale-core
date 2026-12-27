@@ -548,7 +548,7 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
         )
         .route(
             "/{repo}/packs/presign-download-urls",
-            post(handlers::presign_pack_downloads),
+            post(handlers::presign_pack_downloads_route),
         )
         .route(
             "/{repo}/packs/rebuild-index",

@@ -437,12 +437,17 @@ impl ProtocolClient {
             .collect())
     }
     /// Request presigned GET URLs for a batch of pack objects.
+    /// Presigned GET URLs for `pack_ids`, and how many `batch-get` requests
+    /// the server serves at once (#234; `None` when it did not say).
     async fn request_pack_download_urls(
         &self,
         pack_ids: &[String],
-    ) -> std::collections::HashMap<String, Option<PresignedGetInfo>> {
+    ) -> (
+        std::collections::HashMap<String, Option<PresignedGetInfo>>,
+        Option<usize>,
+    ) {
         if pack_ids.is_empty() {
-            return std::collections::HashMap::new();
+            return (std::collections::HashMap::new(), None);
         }
         #[derive(serde::Serialize)]
         struct Req<'a> {
@@ -460,16 +465,19 @@ impl ProtocolClient {
                     crate::http_error::fail("POST", "/packs/presign-download-urls", resp).await,
                 );
             }
-            resp.json::<std::collections::HashMap<String, Option<PresignedGetInfo>>>()
+            let slots = batch_get_slots(resp.headers());
+            let map = resp
+                .json::<std::collections::HashMap<String, Option<PresignedGetInfo>>>()
                 .await
-                .context("parse /packs/presign-download-urls")
+                .context("parse /packs/presign-download-urls")?;
+            Ok((map, slots))
         }
         .await;
         match result {
-            Ok(m) => m,
+            Ok(answer) => answer,
             Err(e) => {
                 tracing::warn!(err = %e, "request_pack_download_urls failed");
-                std::collections::HashMap::new()
+                (std::collections::HashMap::new(), None)
             }
         }
     }
@@ -575,7 +583,7 @@ impl ProtocolClient {
         }
 
         let pack_ids: Vec<String> = by_pack.keys().cloned().collect();
-        let presign_map = self.request_pack_download_urls(&pack_ids).await;
+        let (presign_map, server_slots) = self.request_pack_download_urls(&pack_ids).await;
         // Count URLs actually issued, not packs asked about: a backend that
         // cannot presign (GCS + ADC) answers with `None` and the fetch quietly
         // takes the server-proxy path instead.
@@ -644,6 +652,16 @@ impl ProtocolClient {
         //
         // Credential-free fallback for the same reason as pull.rs:845.
         let client = self.client.clone();
+        // #234: the server serves only so many batch-gets at once, for every
+        // project together (4 unless it says otherwise). Asking for more only
+        // queues them there, ahead of other clones; presigned packs come from
+        // the bucket and are not limited by this.
+        let batch_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(
+            server_slots.unwrap_or(4).min(download_concurrency),
+        ));
+        // When a batch-get of this download last succeeded, or first met a
+        // busy server (see `BATCH_BUSY_BUDGET`).
+        let batch_last_ok = std::sync::Arc::new(std::sync::Mutex::new(None));
         let direct_client = super::data_plane_client_builder()
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -669,6 +687,8 @@ impl ProtocolClient {
                 let odb = odb.clone();
                 let progress = on_progress.clone();
                 let bench = bench.cloned();
+                let batch_slots = std::sync::Arc::clone(&batch_slots);
+                let batch_last_ok = std::sync::Arc::clone(&batch_last_ok);
                 async move {
                     // Chunks are written to the ODB AS EACH RANGE ARRIVES, via
                     // the sink, rather than collected per-pack and written
@@ -677,6 +697,13 @@ impl ProtocolClient {
                     // 66 MB pack, per in-flight task — measured 1,594 MB client
                     // peak before. See PackChunkSink.
                     let mut sink = PackChunkSink::new(&odb, progress.as_ref());
+                    // #234: a batch-get takes one of the server's slots first
+                    // (never closed, so the permit always comes), before the
+                    // clock starts, so waiting is not counted as transfer.
+                    let _slot = match &task {
+                        PackFetchTask::Batch { .. } => Some(batch_slots.acquire().await),
+                        PackFetchTask::Presigned { .. } => None,
+                    };
                     let fetch_start = std::time::Instant::now();
                     let pack_oid_log = match &task {
                         PackFetchTask::Presigned { pack_oid, .. } => pack_oid.clone(),
@@ -710,6 +737,7 @@ impl ProtocolClient {
                                 &chunks,
                                 &comp_hashes,
                                 &mut sink,
+                                &batch_last_ok,
                             )
                             .await
                         }
@@ -1108,6 +1136,10 @@ async fn fetch_pack_slices_presigned(
     Ok(())
 }
 
+/// #234: how long a download keeps asking a busy server (503 with
+/// Retry-After) for pack batches since its last batch that succeeded.
+const BATCH_BUSY_BUDGET: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 /// Fetch requested (chunk_oid, offset, length) slices out of one pack via
 /// the server-proxied `POST /packs/batch-get` endpoint (D2) — used when no
 /// presigned GET URL is available (e.g. GCS + ADC), so pulling a pack's
@@ -1138,6 +1170,7 @@ async fn fetch_pack_slices_batch(
     chunks: &[(String, u64, u32)],
     comp_hashes: &std::collections::HashMap<String, String>,
     sink: &mut PackChunkSink<'_>,
+    last_ok: &std::sync::Mutex<Option<std::time::Instant>>,
 ) -> Result<()> {
     #[derive(serde::Serialize, Clone)]
     struct Entry<'a> {
@@ -1161,27 +1194,65 @@ async fn fetch_pack_slices_batch(
         .collect();
 
     let url = format!("{}/packs/batch-get", base_url);
-    // idempotent: read-only.
-    let resp = send_control("POST /packs/batch-get", Retry::Safe, || {
-        client
-            .post(&url)
-            .json(&Req {
-                pack_oid,
-                entries: entries.clone(),
-            })
-            .send()
-    })
-    .await
-    .with_context(|| format!("POST /packs/batch-get for pack {}", pack_oid))?;
+    // #234: a server whose slots are all in use answers 503 with Retry-After
+    // after a bounded wait. A busy answer proves the server is alive, so this
+    // pack keeps asking (with jitter) well past `send_control`'s own budget
+    // rather than falling back to one request per chunk, which would only
+    // add load. The budget runs from the last batch-get of this download
+    // that succeeded (`last_ok`, shared by every pack), so a server whose
+    // slots are stuck costs it once, not once per pack.
+    let mut busy_rounds = 0u32;
+    let resp = loop {
+        // idempotent: read-only.
+        let resp = send_control("POST /packs/batch-get", Retry::Safe, || {
+            client
+                .post(&url)
+                .json(&Req {
+                    pack_oid,
+                    entries: entries.clone(),
+                })
+                .send()
+        })
+        .await
+        .with_context(|| format!("POST /packs/batch-get for pack {}", pack_oid))?;
+        if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            && last_ok
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed()
+                < BATCH_BUSY_BUDGET
+            && let Some(ra) = resp.headers().get(reqwest::header::RETRY_AFTER)
+        {
+            let wait = crate::client::rate_limit_backoff(busy_rounds.min(4), Some(ra));
+            if busy_rounds == 0 {
+                tracing::info!(pack = %pack_oid, "the server's pack downloads are all in use; waiting for a turn");
+            }
+            tracing::debug!(pack = %pack_oid, wait_ms = wait.as_millis() as u64, "batch-get busy; asking again");
+            tokio::time::sleep(wait).await;
+            busy_rounds += 1;
+            continue;
+        }
+        break resp;
+    };
 
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         tracing::debug!(pack = %pack_oid, "batch-get 404 (old server); pack falls back to per-chunk");
         return Ok(());
     }
+    if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        && resp.headers().contains_key(reqwest::header::RETRY_AFTER)
+    {
+        anyhow::bail!(
+            "the server stayed busy (503) for pack {pack_oid}, so its files download \
+             piece by piece instead (slower, same data)"
+        );
+    }
     if !resp.status().is_success() {
         return Err(crate::http_error::fail("POST", "/packs/batch-get", resp).await);
     }
 
+    *last_ok.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     let body = crate::client::read_body(resp)
         .await
         .context("read batch-get body")?;
@@ -1201,6 +1272,19 @@ async fn fetch_pack_slices_batch(
         sink.accept(oid, &data).await?;
     }
     Ok(())
+}
+
+/// #234: the server's `batch-get` slot count from [`crate::HEADER_BATCH_GET_SLOTS`].
+/// Anything that is not a positive number counts as not said.
+fn batch_get_slots(headers: &reqwest::header::HeaderMap) -> Option<usize> {
+    headers
+        .get(crate::HEADER_BATCH_GET_SLOTS)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&n: &usize| n > 0)
 }
 
 /// Parse a batch-get response body into `(chunk_oid, data)` frames.
@@ -1965,6 +2049,282 @@ mod tests {
         );
         let odb = ObjectDatabase::new(backend, 16);
         (tmp, odb)
+    }
+
+    /// #234: one chunk per pack, `n` packs, ids made from `tag`.
+    fn slot_packs(tag: &str, n: usize) -> Vec<(String, Oid, Vec<u8>)> {
+        (0..n)
+            .map(|i| {
+                let data = format!("{tag} chunk {i}").into_bytes();
+                let oid = Oid::hash(&data);
+                (
+                    Oid::hash(format!("{tag} pack {i}").as_bytes()).to_hex(),
+                    oid,
+                    data,
+                )
+            })
+            .collect()
+    }
+
+    /// What a [`spawn_slot_server`] saw.
+    #[derive(Default)]
+    struct SlotStats {
+        now: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+        busy: std::sync::atomic::AtomicUsize,
+        per_chunk: std::sync::atomic::AtomicUsize,
+    }
+
+    /// #234: a server with no presigned URLs (so every pack takes the
+    /// batch-get path) that serves `server_slots` batch-gets at once for all
+    /// projects together and holds each for `hold`. Like the real handler
+    /// (`acquire_batch_slot`), a project that holds a slot is answered 503
+    /// with `Retry-After: 0` after waiting `wait`, one that holds none after
+    /// ten times that. The project is the first path segment of the URL.
+    /// `advertise` is the slot count it tells clients (`None`: an older
+    /// server).
+    async fn spawn_slot_server(
+        packs: Vec<(String, Oid, Vec<u8>)>,
+        advertise: Option<usize>,
+        server_slots: usize,
+        hold: std::time::Duration,
+        wait: std::time::Duration,
+    ) -> (
+        String,
+        std::sync::Arc<SlotStats>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let packs = std::sync::Arc::new(packs);
+        let stats = std::sync::Arc::new(SlotStats::default());
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(server_slots));
+        let held = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+            String,
+            usize,
+        >::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let stats2 = stats.clone();
+        let handle = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let (packs, stats, slots) = (packs.clone(), stats2.clone(), slots.clone());
+                let held = held.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let mut req = Vec::new();
+                    loop {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        req.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&req);
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let len = text[..end]
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .map(|v| v.trim().parse::<usize>().unwrap())
+                                })
+                                .unwrap_or(0);
+                            if req.len() >= end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&req).to_string();
+                    let first = text.lines().next().unwrap_or("").to_string();
+                    let (status, extra, body): (&str, String, Vec<u8>) = if first
+                        .contains("/chunks/locate")
+                    {
+                        let entries: Vec<String> = packs
+                                .iter()
+                                .filter(|(_, oid, _)| text.contains(&oid.to_hex()))
+                                .map(|(pack, oid, data)| {
+                                    let hex = oid.to_hex();
+                                    format!(
+                                        r#""{hex}":{{"pack_oid":"{pack}","offset":0,"length":{},"compressed_hash":"{hex}"}}"#,
+                                        data.len() + 5
+                                    )
+                                })
+                                .collect();
+                        (
+                            "200 OK",
+                            String::new(),
+                            format!("{{{}}}", entries.join(",")).into_bytes(),
+                        )
+                    } else if first.contains("/packs/presign-download-urls") {
+                        let none: Vec<String> = packs
+                            .iter()
+                            .filter(|(pack, _, _)| text.contains(pack.as_str()))
+                            .map(|(pack, _, _)| format!(r#""{pack}":null"#))
+                            .collect();
+                        let extra = advertise
+                            .map(|n| format!("x-takewhale-batch-get-slots: {n}\r\n"))
+                            .unwrap_or_default();
+                        (
+                            "200 OK",
+                            extra,
+                            format!("{{{}}}", none.join(",")).into_bytes(),
+                        )
+                    } else if first.contains("/packs/batch-get") {
+                        let repo = first
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|p| p.split('/').nth(1))
+                            .unwrap_or("")
+                            .to_string();
+                        let holds = held.lock().unwrap().contains_key(&repo);
+                        // As `acquire_batch_slot` in the server's chunks.rs.
+                        let wait = if holds {
+                            wait
+                        } else {
+                            (wait * 10).min(std::time::Duration::from_secs(240))
+                        };
+                        match tokio::time::timeout(wait, slots.acquire_owned()).await {
+                            Ok(Ok(slot)) => {
+                                *held.lock().unwrap().entry(repo.clone()).or_default() += 1;
+                                let in_flight = stats.now.fetch_add(1, Ordering::SeqCst) + 1;
+                                stats.peak.fetch_max(in_flight, Ordering::SeqCst);
+                                tokio::time::sleep(hold).await;
+                                stats.now.fetch_sub(1, Ordering::SeqCst);
+                                {
+                                    let mut held = held.lock().unwrap();
+                                    let n = held.get_mut(&repo).unwrap();
+                                    *n -= 1;
+                                    if *n == 0 {
+                                        held.remove(&repo);
+                                    }
+                                }
+                                drop(slot);
+                                let (_, oid, data) = packs
+                                    .iter()
+                                    .find(|(pack, _, _)| text.contains(pack.as_str()))
+                                    .expect("known pack");
+                                let mut frame = oid.as_bytes().to_vec();
+                                frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                                frame.extend_from_slice(data);
+                                ("200 OK", String::new(), frame)
+                            }
+                            _ => {
+                                stats.busy.fetch_add(1, Ordering::SeqCst);
+                                (
+                                    "503 Service Unavailable",
+                                    "retry-after: 0\r\n".into(),
+                                    Vec::new(),
+                                )
+                            }
+                        }
+                    } else {
+                        if first.contains("/chunks/") {
+                            stats.per_chunk.fetch_add(1, Ordering::SeqCst);
+                        }
+                        ("404 Not Found", String::new(), b"{}".to_vec())
+                    };
+                    let mut resp = format!(
+                        "HTTP/1.1 {status}\r\n{extra}content-length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    resp.extend_from_slice(&body);
+                    let _ = sock.write_all(&resp).await;
+                });
+            }
+        });
+        (base, stats, handle)
+    }
+
+    async fn pull_packs(base: &str, packs: &[(String, Oid, Vec<u8>)]) -> usize {
+        let (_tmp, odb) = test_odb().await;
+        let oids: Vec<Oid> = packs.iter().map(|(_, oid, _)| *oid).collect();
+        crate::ProtocolClient::new(base)
+            .pull_chunks_via_packs(&oids, &odb, None, None)
+            .await
+            .expect("pack pull")
+            .len()
+    }
+
+    /// #234: the client keeps no more batch-gets in flight than the server
+    /// serves (fails on the old code: 8 of 8 at once), and every pack still
+    /// comes by the pack path.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn batch_gets_in_flight_follow_the_server_slots() {
+        use std::sync::atomic::Ordering;
+        let ms = std::time::Duration::from_millis;
+        for (advertise, expected) in [(Some(2), 2), (None, 4)] {
+            let packs = slot_packs("peak", 8);
+            let (base, stats, srv) =
+                spawn_slot_server(packs.clone(), advertise, 64, ms(150), ms(5000)).await;
+            assert_eq!(
+                pull_packs(&format!("{base}/peak"), &packs).await,
+                8,
+                "every pack by the pack path"
+            );
+            srv.abort();
+            // An older server says nothing; it served 4.
+            assert_eq!(stats.peak.load(Ordering::SeqCst), expected, "{advertise:?}");
+        }
+    }
+
+    /// #234 acceptance, against a server with 2 slots and 200 ms packs:
+    /// while a large clone (12 packs) runs, a small clone of another project
+    /// gets a slot after about one pack and finishes long before the large
+    /// one, and the large clone loses nothing (all 12 packs by the pack path,
+    /// no per-chunk requests). `wait` is how long the server lets a request
+    /// wait for a slot before it answers busy; the returned count is how
+    /// many busy answers it gave.
+    async fn small_clone_beside_a_large_one(wait: std::time::Duration) -> usize {
+        use std::sync::atomic::Ordering;
+        let ms = std::time::Duration::from_millis;
+        let large = slot_packs("large", 12);
+        let small = slot_packs("small", 1);
+        let all: Vec<_> = large.iter().chain(&small).cloned().collect();
+        let (base, stats, srv) = spawn_slot_server(all, Some(2), 2, ms(200), wait).await;
+
+        let start = std::time::Instant::now();
+        let big = {
+            let (base, large) = (format!("{base}/large"), large.clone());
+            tokio::spawn(async move {
+                let n = pull_packs(&base, &large).await;
+                (n, std::time::Instant::now())
+            })
+        };
+        tokio::time::sleep(ms(100)).await;
+        let small_done = pull_packs(&format!("{base}/small"), &small).await;
+        let small_took = start.elapsed();
+        let (big_done, big_end) = big.await.unwrap();
+        srv.abort();
+
+        assert_eq!(small_done, 1);
+        assert_eq!(big_done, 12, "the large clone fell back to per-chunk");
+        assert_eq!(stats.per_chunk.load(Ordering::SeqCst), 0);
+        assert!(stats.peak.load(Ordering::SeqCst) <= 2);
+        let big_took = big_end - start;
+        // 12 packs over 2 slots at 200 ms is at least 1.2 s.
+        assert!(big_took >= ms(1200), "{big_took:?}");
+        assert!(
+            small_took < big_took / 2,
+            "small {small_took:?}, large {big_took:?}"
+        );
+        let busy = stats.busy.load(Ordering::SeqCst);
+        println!(
+            "wait {wait:?}: small clone {small_took:?}, large clone {big_took:?}, busy answers {busy}"
+        );
+        busy
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_small_clone_finishes_while_a_large_one_runs() {
+        // Slots free up before anyone waits long enough to be told busy.
+        assert_eq!(
+            small_clone_beside_a_large_one(std::time::Duration::from_millis(300)).await,
+            0
+        );
+        // Requests wait less than a pack takes, so some are told busy and ask
+        // again: still no fallback, and the small clone still gets through.
+        assert!(small_clone_beside_a_large_one(std::time::Duration::from_millis(50)).await > 0);
     }
 
     /// One pack entry laid out as `type(1) + size(4) + data`, at offset 0.

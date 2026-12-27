@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the setting. A slow download that keeps receiving data runs to the end.
   `push` works the same way with `TAKEWHALE_PUSH_DEADLINE_SECS` (now 600 s
   without data sent).
+- **One large clone no longer holds up other projects' clones (#234).** The
+  server tells clients how many batched downloads it serves at once, and a
+  client asks for no more than that. Slots are shared fairly between
+  projects: a project that already has a download in progress is answered
+  503 with `Retry-After` after waiting 30 s for another slot
+  (`TAKEWHALE_BATCH_GET_WAIT_SECS`), which the client waits out with jitter,
+  while a project with none waits its turn (up to 240 s). A client keeps
+  asking a busy server for up to 30 minutes since its last successful batch
+  before a pack falls back to single-chunk downloads. A client from before this change
+  still asks for 24 packs at once and may see some of them fall back to
+  single-chunk downloads.
 
 ## [v0.9.0-rc.1] - unreleased (release candidate)
 

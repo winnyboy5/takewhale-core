@@ -49,6 +49,6 @@ pub use streaming::{
     UploadConfig, UploadHandle,
 };
 pub use types::{
-    CAPABILITY_PARTIAL, FILTER_LARGE, RefInfo, RefUpdate, RefUpdateRequest, RefUpdateResponse,
-    RefUpdateResult, RefsResponse, WantRequest, WantResponse,
+    CAPABILITY_PARTIAL, FILTER_LARGE, HEADER_BATCH_GET_SLOTS, RefInfo, RefUpdate, RefUpdateRequest,
+    RefUpdateResponse, RefUpdateResult, RefsResponse, WantRequest, WantResponse,
 };
