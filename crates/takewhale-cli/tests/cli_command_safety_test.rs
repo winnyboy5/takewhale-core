@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
@@ -61,6 +62,11 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
+                // The server writes its bitmap cache in the background, so
+                // files there may vanish while being read.
+                if path.ends_with("bitmaps") {
+                    continue;
+                }
                 out.insert(path.clone(), None);
                 walk(&path, out);
             } else {
@@ -71,6 +77,30 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut out = BTreeMap::new();
     walk(root, &mut out);
     out
+}
+
+/// A picture of the server folder once its background work is over.
+fn server_snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    // A file or folder may vanish during the walk.
+    fn has_pending(dir: &Path) -> bool {
+        fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                let path = entry.path();
+                path.extension().is_some_and(|e| e == "pending") || has_pending(&path)
+            })
+        })
+    }
+    // A push is answered before the server has checked the pack; the
+    // `.pending` file stays until it has.
+    let start = Instant::now();
+    while has_pending(root) {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "a .pending file is still under {root:?} after 30 s"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    snapshot(root)
 }
 
 /// Names what changed instead of dumping file contents.
@@ -130,7 +160,7 @@ async fn push_delete_dry_run_keeps_the_remote_branch() {
     ok(repo.path(), &["push"]);
     ok(repo.path(), &["branch", "create", "feature"]);
     ok(repo.path(), &["push", "-u", "origin", "feature"]);
-    let (local, remote) = (snapshot(repo.path()), snapshot(server.path()));
+    let (local, remote) = (snapshot(repo.path()), server_snapshot(server.path()));
 
     let out = ok(
         repo.path(),
@@ -139,13 +169,7 @@ async fn push_delete_dry_run_keeps_the_remote_branch() {
 
     assert!(out.contains("Would delete"), "{out}");
     assert_unchanged(repo.path(), &local);
-    // The server writes its bitmap cache in the background, also after it has
-    // answered, so the cache may appear between the two looks.
-    let (mut before, mut after) = (remote, snapshot(server.path()));
-    for files in [&mut before, &mut after] {
-        files.retain(|path, _| !path.components().any(|c| c.as_os_str() == "bitmaps"));
-    }
-    assert_same(&before, &after);
+    assert_same(&remote, &server_snapshot(server.path()));
 }
 
 /// Removes the keychain entry of the test server's origin, also on a panic.
@@ -242,7 +266,7 @@ async fn push_dry_run_does_not_escrow_the_key() {
     keyed(&["add", "a.txt"]);
     keyed(&["commit", "-m", "one"]);
     keyed(&["remote", "add", "origin", &format!("{base}/r")]);
-    let (local, remote) = (snapshot(repo.path()), snapshot(server.path()));
+    let (local, remote) = (snapshot(repo.path()), server_snapshot(server.path()));
 
     keyed(&["push", "--dry-run"]);
 
@@ -250,7 +274,7 @@ async fn push_dry_run_does_not_escrow_the_key() {
     // The server lays out an empty project the first time it is asked about
     // it (its settings file and LAYOUT marker). That says nothing about the
     // key; anything else written there would.
-    let after = snapshot(server.path());
+    let after = server_snapshot(server.path());
     let laid_out = |p: &Path| {
         let rel = p.strip_prefix(server.path()).unwrap();
         let rel = rel.to_string_lossy().replace('\\', "/");
@@ -275,13 +299,15 @@ async fn push_repair_dry_run_repairs_nothing() {
     let (server, repo, _) = with_remote().await;
     commit_file(repo.path(), "big.bin", &noise(6 * 1024 * 1024));
     ok(repo.path(), &["push"]);
+    // Let the server finish checking the pack, so it never sees the damage.
+    server_snapshot(server.path());
     damage_largest_file(server.path());
-    let (local, remote) = (snapshot(repo.path()), snapshot(server.path()));
+    let (local, remote) = (snapshot(repo.path()), server_snapshot(server.path()));
 
     ok(repo.path(), &["push", "--repair", "--dry-run"]);
 
     assert_unchanged(repo.path(), &local);
-    assert_unchanged(server.path(), &remote);
+    assert_same(&remote, &server_snapshot(server.path()));
 }
 
 #[test]
