@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`add` uses much less memory (#239, #252).** Adding many small files no
+  longer holds a task for every file at once (100,000 files: 811 MB down to
+  392 MB). Differences between similar versions are now compressed at zstd
+  level 9 instead of 19 (`TAKEWHALE_DELTA_LEVEL`): on real-content tests,
+  adds ran about a third faster with about 20 % less peak memory, for about
+  3 % more storage. One 60 MB PSD now peaks near 240 MB instead of 460 MB.
 - **`remote rename` moves everything that names the remote (#251).** Tracking
   branches, their reflogs, branches not downloaded yet and every branch's
   upstream now move to the new name, and a rename that fails changes nothing.
