@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **A clone that was cut off resumes with only what is missing (#236).** Run
+  `takewhale clone` again: with a server that has the new `structure-v1` mode,
+  the clone checks the hash of every object it already holds, fetches again
+  any that are damaged, and downloads only what is missing, so files damaged
+  by the cut no longer stay behind. Older servers still send everything again.
 - **Slow downloads are no longer stopped after an hour (#235).** `pull`, `fetch`
   and `clone` now stop only when no data has arrived for
   `TAKEWHALE_PULL_DEADLINE_SECS` (now 600 s), and the message says so and names
