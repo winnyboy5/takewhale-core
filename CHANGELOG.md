@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   level 9 instead of 19 (`TAKEWHALE_DELTA_LEVEL`): on real-content tests,
   adds ran about a third faster with about 20 % less peak memory, for about
   3 % more storage. One 60 MB PSD now peaks near 240 MB instead of 460 MB.
-  Pieces over 4 MiB (files over 100 MB use pieces of up to 8 MiB) get a
+  Pieces over 3 MiB (files over 100 MB use pieces of up to 8 MiB) get a
   window that covers the whole piece, so they keep their savings at level
   9: 20 small edits to an 8 MiB piece store 0.9 KB, in about a tenth of
   the time level 19 takes, with about 48 MB per encode (synthetic data).
