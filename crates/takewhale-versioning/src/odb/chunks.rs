@@ -779,17 +779,24 @@ impl ObjectDatabase {
                         })?
                     };
 
-                    self.storage
-                        .put_new(&chunk_key, &compressed)
-                        .await
-                        .map_err(|e| {
-                            anyhow::anyhow!(
-                                "Failed to store chunk {} (size: {} bytes): {}",
-                                chunk_key,
-                                compressed.len(),
-                                e
-                            )
-                        })?;
+                    // Under a difference that does not read, the copy there may
+                    // be damaged: the bytes in hand overwrite it.
+                    let put = if delta_exists {
+                        self.storage.put(&chunk_key, &compressed).await
+                    } else {
+                        self.storage
+                            .put_new(&chunk_key, &compressed)
+                            .await
+                            .map(|_| ())
+                    };
+                    put.map_err(|e| {
+                        anyhow::anyhow!(
+                            "Failed to store chunk {} (size: {} bytes): {}",
+                            chunk_key,
+                            compressed.len(),
+                            e
+                        )
+                    })?;
                     if delta_exists {
                         self.drop_broken_delta(&chunk.id).await?;
                     }
@@ -1252,8 +1259,15 @@ impl ObjectDatabase {
                         };
 
                         // Tolerate concurrent writes: if put fails but chunk exists, treat as dedup
-                        if let Err(e) = storage.put_new(&chunk_key, &compressed).await
-                            && !storage.exists(&chunk_key).await.unwrap_or(false)
+                        // Under a difference that does not read, the copy there
+                        // may be damaged: the bytes in hand overwrite it.
+                        let put = if delta_exists {
+                            storage.put(&chunk_key, &compressed).await
+                        } else {
+                            storage.put_new(&chunk_key, &compressed).await.map(|_| ())
+                        };
+                        if let Err(e) = put
+                            && (delta_exists || !storage.exists(&chunk_key).await.unwrap_or(false))
                         {
                             return Err(anyhow::anyhow!("Store chunk: {}", e));
                         }
@@ -1914,13 +1928,22 @@ impl ObjectDatabase {
 
                         // Tolerate concurrent writes
                         let _write_timer = std::time::Instant::now();
-                        let put_result = storage.put_new(&chunk_key, &data_to_store).await;
+                        // As in the parallel writer: overwrite under a
+                        // difference that does not read.
+                        let put_result = if delta_exists {
+                            storage.put(&chunk_key, &data_to_store).await
+                        } else {
+                            storage
+                                .put_new(&chunk_key, &data_to_store)
+                                .await
+                                .map(|_| ())
+                        };
                         crate::add_phases::record(
                             crate::add_phases::Phase::Write,
                             _write_timer.elapsed(),
                         );
                         if let Err(e) = put_result
-                            && !storage.exists(&chunk_key).await.unwrap_or(false)
+                            && (delta_exists || !storage.exists(&chunk_key).await.unwrap_or(false))
                         {
                             return Err(anyhow::anyhow!("Store chunk: {}", e));
                         }
@@ -4298,8 +4321,8 @@ impl ObjectDatabase {
 
     /// Call only after a full copy of the chunk is stored and hash-checked: a
     /// difference left behind that does not read would still be read first.
-    /// Its payload stays. Kept when storage cannot say whether the chain is
-    /// whole.
+    /// Its payload stays. Kept when storage cannot say whether the chain's
+    /// pieces are there.
     pub(super) async fn drop_broken_delta(&self, id: &Oid) -> anyhow::Result<()> {
         let meta_key = format!("chunk-deltas/{}.meta", id.to_hex());
         if !self.storage.exists(&meta_key).await.unwrap_or(false) {

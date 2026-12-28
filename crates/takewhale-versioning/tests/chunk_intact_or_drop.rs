@@ -519,3 +519,98 @@ async fn a_packed_full_copy_serves_when_the_base_is_gone() {
     assert!(c.db.chunk_intact_or_drop(&c.mid).await.unwrap());
     assert_eq!(c.db.get_chunk(&c.mid).await.unwrap(), mid);
 }
+
+/// Adding a file that shares a piece must write the piece it holds, although a
+/// damaged full copy lies under a difference whose base is gone. All three
+/// writers.
+#[tokio::test]
+async fn a_shared_piece_replaces_a_damaged_copy_under_a_broken_difference() {
+    use takewhale_versioning::{ChunkStrategy, ObjectType};
+    // Noise, so the content cut finds boundaries. Over two fixed pieces: up to
+    // two, the parallel writer hands on to the plain one.
+    let mut x = 1u64;
+    let data: Vec<u8> = (0..16u32 << 20)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect();
+    for writer in ["write_chunked", "parallel", "from_file"] {
+        let c = chain().await;
+        let db = ObjectDatabase::with_optimizations(
+            c.storage.clone(),
+            100,
+            Some(ChunkStrategy::Fixed { size: 1 << 20 }),
+            false,
+            0,
+        );
+        let file = c._dir.path().join("big.bin");
+        let add = async |data: &[u8]| {
+            std::fs::write(&file, data).unwrap();
+            match writer {
+                "write_chunked" => db.write_chunked(ObjectType::Blob, data, "big.bin").await,
+                "parallel" => {
+                    db.write_chunked_parallel(ObjectType::Blob, data, "big.bin")
+                        .await
+                }
+                _ => {
+                    db.write_chunked_from_file(&file, "big.bin", None, None)
+                        .await
+                }
+            }
+        };
+        let oid = add(&data).await.unwrap();
+        let manifest = db.get_chunk_manifest(&oid).await.unwrap().unwrap();
+        // The file writer cuts by content, so its first piece has its own size.
+        let piece = &data[..manifest.chunks[0].size];
+        assert!(manifest.chunks.len() > 2, "{writer}");
+        let hex = Oid::hash(piece).to_hex();
+        let nothing = format!("base:{}", Oid::hash(b"nothing").to_hex());
+        for (key, bytes) in [
+            (format!("chunks/{hex}"), b"damaged".as_slice()),
+            (format!("chunk-deltas/{hex}"), b"difference".as_slice()),
+            (format!("chunk-deltas/{hex}.meta"), nothing.as_bytes()),
+        ] {
+            c.storage.put(&key, bytes).await.unwrap();
+        }
+        db.clear_cache().await;
+
+        // Another file with the same first piece.
+        let mut other = data.clone();
+        *other.last_mut().unwrap() ^= 1;
+        add(&other).await.unwrap();
+        db.clear_cache().await;
+        let got = db.get_chunk(&Oid::hash(piece)).await;
+        assert!(got.is_ok_and(|g| g == piece), "{writer}");
+    }
+}
+
+/// A downloaded difference takes the place of one whose base is gone.
+#[tokio::test]
+async fn a_new_difference_replaces_one_without_its_base() {
+    let c = chain().await;
+    let leaf = c.db.get_chunk(&c.leaf).await.unwrap();
+    c.storage
+        .delete(&format!("chunks/{}", c.base.to_hex()))
+        .await
+        .unwrap();
+    c.db.clear_cache().await;
+    assert!(!c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
+
+    // A later run, as a download is.
+    let db = ObjectDatabase::new(c.storage.clone(), 100);
+    let other = b"a base the server holds".repeat(64);
+    db.put_compressed_chunk(&Oid::hash(&other), &other)
+        .await
+        .unwrap();
+    let delta = takewhale_compression::ZlibCompressor::default_level()
+        .compress(&DeltaEncoder::encode(&other, &leaf).to_bytes())
+        .unwrap();
+    db.write_chunk_delta(&c.leaf, &Oid::hash(&other), &delta)
+        .await
+        .unwrap();
+    db.clear_cache().await;
+    assert_eq!(db.get_chunk(&c.leaf).await.unwrap(), leaf);
+}

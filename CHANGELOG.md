@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A cut pull or clone no longer leaves a large file that looks complete
   (#256).** A large file's list of pieces is stored only after every piece
   is stored, so a cut leaves it to be fetched again.
+- **`add` replaces a damaged piece that lies under a broken difference
+  (#257).** It used to keep the damaged copy and report success.
 - **A resumed clone fetches again a damaged piece it already holds (#257).**
   Pieces on disk are read back, and one that fails its check is dropped and
   downloaded again; a read error deletes nothing. A plain pull still only
