@@ -662,8 +662,8 @@ pub fn invalidate_on_unauthorized(
 }
 
 /// True if both URLs have the same origin (see [`remote_origin`]); either one
-/// failing to parse is no match. The tests use it to check origin equality.
-#[cfg(test)]
+/// failing to parse is no match (fail closed). `download` uses it to find the
+/// remotes on a typed URL's server.
 pub fn host_matches_remote(typed_url: &str, remote_url: &str) -> bool {
     match (remote_origin(typed_url), remote_origin(remote_url)) {
         (Some(a), Some(b)) => a == b,

@@ -533,7 +533,7 @@ fn remote_for_url(config: &takewhale_config::Config, typed: &str) -> Option<Sign
     let on_host: Vec<&String> = config
         .remotes
         .iter()
-        .filter(|(_, r)| crate::repo::remote_origin(r.fetch_url()).as_ref() == Some(&origin))
+        .filter(|(_, r)| crate::repo::host_matches_remote(typed, r.fetch_url()))
         .map(|(name, _)| name)
         .collect();
     match on_host.as_slice() {
