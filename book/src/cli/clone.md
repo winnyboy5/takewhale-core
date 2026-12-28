@@ -101,7 +101,7 @@ With `--partial`:
 
 If a clone stops part way, run the same command again with the same URL and branch. Takewhale picks up where it stopped and skips data it already has.
 
-A partial clone resumes too: keep `--partial` in the command. Large files it leaves out stay on the server. One exception: after `gc` on the server, a large file stored there as a difference downloads during the resume.
+A partial clone resumes too: keep `--partial` in the command. Large files it leaves out stay on the server. One exception: after `gc` on the server, a large file stored there as a difference downloads during the resume. That can cover many old versions.
 
 ## Common errors
 

@@ -4050,4 +4050,47 @@ mod pull_deadline_tests {
         .unwrap();
         assert_eq!(local.read(&oid).await.unwrap(), data);
     }
+
+    /// #236: a resumed partial clone records as left on the server only what it
+    /// asked for, whatever else the server names.
+    #[tokio::test]
+    async fn a_resume_records_only_the_names_it_asked_for() {
+        use takewhale_versioning::{
+            Commit, FileMode, ObjectDatabase, Signature, StreamingPackWriter, Tree, TreeEntry,
+        };
+        crate::ensure_crypto_provider();
+        let odb = ObjectDatabase::new(Arc::new(takewhale_storage::mock::MockBackend::new()), 10);
+        let (asked, other) = (Oid::hash(b"left out"), Oid::hash(b"never asked for"));
+        let mut tree = Tree::new();
+        tree.add_entry(TreeEntry::new("a.bin".into(), FileMode::Regular, asked));
+        let tree = tree.write(&odb).await.unwrap();
+        let who = Signature::now("t".into(), "t@example.com".into());
+        let commit = Commit::new(tree, who.clone(), who, "c".into());
+        let commit = commit.write(&odb).await.unwrap();
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut pack = Vec::new();
+        let w = StreamingPackWriter::new(&mut pack, 0, tmp.path())
+            .await
+            .unwrap();
+        w.finalize().await.unwrap();
+        // Version 1 and two large files left out: the second was not asked for.
+        let body = [
+            &[1u8, 2, 0, 0, 0][..],
+            asked.as_bytes(),
+            other.as_bytes(),
+            &pack,
+        ]
+        .concat();
+        let url = slow_pack_server(body, Duration::from_millis(1)).await;
+
+        std::fs::create_dir_all(tmp.path().join(".takewhale")).unwrap();
+        let client = ProtocolClient::new(url)
+            .with_partial(true)
+            .with_promised_log(tmp.path());
+        let large = client.resume_clone_objects(&odb, &commit).await.unwrap();
+        assert!(large.is_empty(), "{large:?}");
+        let promised = takewhale_versioning::partial::load_promised(tmp.path());
+        assert_eq!(promised.into_iter().collect::<Vec<_>>(), [asked]);
+    }
 }

@@ -632,9 +632,7 @@ url = "{}"
                 // store (or stored damaged), not for everything again.
                 let tip = takewhale_versioning::Oid::from_hex(&remote_ref.oid)
                     .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
-                client
-                    .resume_clone_objects(&odb, &tip, self.partial)
-                    .await?
+                client.resume_clone_objects(&odb, &tip).await?
             } else if self.partial {
                 client
                     .download_pack_streaming_filtered(

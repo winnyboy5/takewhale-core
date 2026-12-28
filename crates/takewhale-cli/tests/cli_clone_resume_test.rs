@@ -602,6 +602,33 @@ async fn a_cut_partial_clone_resumes_with_only_what_is_missing() {
     assert_eq!(tree_files(&cut), tree_files(&full));
 }
 
+/// #236: the same command without `--partial` makes the cut clone a full one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_partial_clone_resumes_as_a_full_one_without_the_flag() {
+    let (server, _repos) = pushed_repo(true).await;
+    push_new_plate(&format!("{server}/media"));
+    let proxy = start_proxy(&server).await;
+    let url = format!("{}/media", proxy.url);
+    let parent = TempDir::new().unwrap();
+    let full = parent.path().join("full");
+    run(parent.path(), &["clone", &url, full.to_str().unwrap()]);
+
+    let cut = parent.path().join("cut");
+    proxy.cut_after.store(400_000, Ordering::SeqCst);
+    takewhale(parent.path())
+        .args(["clone", "--partial", &url, cut.to_str().unwrap()])
+        .assert()
+        .failure();
+    assert!(proxy.cut_done.load(Ordering::SeqCst), "the pack was cut");
+
+    run(parent.path(), &["clone", &url, cut.to_str().unwrap()]);
+    assert_eq!(manifests(&cut).await, manifests(&full).await);
+    assert!(takewhale_versioning::partial::load_promised(&cut).is_empty());
+    assert!(!takewhale_versioning::partial::is_partial(&cut));
+    run(&cut, &["fsck"]);
+    assert_eq!(tree_files(&cut), tree_files(&full));
+}
+
 /// #257: a piece a cut partial clone holds is damaged. With the large file's
 /// manifest there, the clone download reads it back; without it (cut while the
 /// checkout was fetching), the on-demand fetch does.
