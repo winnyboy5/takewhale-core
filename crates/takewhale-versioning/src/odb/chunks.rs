@@ -74,8 +74,9 @@ fn apply_stored_delta(
     }
     .map_err(|e| anyhow::anyhow!("Failed to decompress chunk delta: {}", e))?;
     let delta = Delta::from_bytes(&delta_bytes).map_err(|e| {
-        // Bytes that decompressed passed their own check, so an unknown kind
-        // of delta is from a newer build. Unchanged bytes passed none.
+        // Bytes that changed on decompression most likely passed a check, so
+        // an unknown kind of delta is most likely from a newer build; when
+        // unclear, keep. Unchanged bytes passed none.
         if delta_bytes[..] != *payload && e.to_string().contains("magic bytes") {
             anyhow::anyhow!("Unsupported delta format: {}", e)
         } else {
@@ -6521,6 +6522,9 @@ mod read_failure_tests {
         let none: Arc<dyn Compressor> = Arc::new(ZlibCompressor::default_level());
         let e = apply_stored_delta(&smart, &none, &base, b"QQ new kind", 1).unwrap_err();
         assert_damage(&e, "Failed to parse chunk delta");
+        // Stored as is, behind the one-byte frame: unclear, so kept.
+        let e = apply_stored_delta(&smart, &none, &base, b"\0QQ new kind", 1).unwrap_err();
+        assert_kept(&e);
 
         // Nor is a chunk list in a newer format.
         let manifest = crate::chunking::ChunkManifest::from_chunks(Vec::new(), None);

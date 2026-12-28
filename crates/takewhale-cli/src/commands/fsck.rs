@@ -404,14 +404,26 @@ async fn restore_from_remote(
     }
     // A difference kept in place gets its missing base, or is replaced by the
     // piece itself, if the server has it.
+    let mut unfetched = Vec::new();
     for oid in done.kept.clone() {
         let base = repair.missing_base(&oid).await;
         for id in base.into_iter().chain([oid]) {
             if repair.is_healthy(&oid).await {
                 break;
             }
-            let Ok(wire) = client.download_chunk(&id).await else {
-                continue;
+            let wire = match client.download_chunk(&id).await {
+                Ok(wire) => wire,
+                Err(e) => {
+                    let absent = e
+                        .downcast_ref::<takewhale_protocol::http_error::HttpError>()
+                        .is_some_and(|h| h.status == 404);
+                    if !absent {
+                        let why = describe_remote_error(&name, &e);
+                        note(&format!("Piece {id} could not be fetched: {why}"));
+                        unfetched.extend([oid, id]);
+                    }
+                    continue;
+                }
             };
             if let Err(e) = repair.accept_piece(&id, &wire).await {
                 done.errors
@@ -426,10 +438,12 @@ async fn restore_from_remote(
         }
     }
     done.mark_restored(&healthy);
-    if !done.lost_oids().is_empty() {
+    let mut without = done.lost_oids();
+    without.retain(|o| !unfetched.contains(o));
+    if !without.is_empty() {
         note(&format!(
             "The server for '{name}' did not have a good copy of {} object(s).",
-            done.lost_oids().len()
+            without.len()
         ));
     }
 }

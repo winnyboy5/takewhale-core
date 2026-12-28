@@ -144,6 +144,12 @@ enum Damage {
     /// The base is such a difference, so both pieces are kept and only the
     /// base is full on the server. No branch there leads to it.
     BaseNamesNothing,
+    /// Full copy written, old `.meta` still there, its base gone: a repair
+    /// cut between the two.
+    FullCopyUnderLostBase,
+    /// The `.meta` names nothing and no branch on the server leads to the
+    /// piece, which the server holds as a difference.
+    ServerHoldsDifference,
 }
 
 fn kept_as_is(text: &str, name: &str) -> bool {
@@ -221,7 +227,10 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
         Damage::Base => format!("chunks/{base}"),
         _ => payload.clone(),
     };
-    if damage == Damage::PayloadOverFullCopy {
+    if matches!(
+        damage,
+        Damage::PayloadOverFullCopy | Damage::FullCopyUnderLostBase
+    ) {
         let full = ObjectDatabase::with_smart_compression(storage.clone(), 10)
             .get_chunk(&Oid::from_hex(&hex).unwrap())
             .await
@@ -249,9 +258,14 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
             storage.put(&key, b"junk").await.unwrap();
             fs::remove_dir_all(repos.path().join("media/.takewhale/refs/heads")).unwrap();
         }
-        Damage::MetaNamesNothing => {
+        Damage::MetaNamesNothing
+        | Damage::FullCopyUnderLostBase
+        | Damage::ServerHoldsDifference => {
             let nothing = format!("base:{}", Oid::hash(b"nothing").to_hex());
             storage.put(&meta, nothing.as_bytes()).await.unwrap();
+            if damage == Damage::ServerHoldsDifference {
+                fs::remove_dir_all(repos.path().join("media/.takewhale/refs/heads")).unwrap();
+            }
         }
         _ => {
             let mid = bytes.len() / 2;
@@ -279,7 +293,9 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     // Healed by a good copy already here, or by one the server has.
     let heals = damage == Damage::PayloadOverFullCopy
+        || damage == Damage::FullCopyUnderLostBase
         || (remote
+            && damage != Damage::ServerHoldsDifference
             && (pushed
                 || matches!(
                     damage,
@@ -310,6 +326,13 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
     }
     assert!(!out.status.success(), "{text}");
     assert!(kept_as_is(&text, "m.safetensors"), "{text}");
+    if damage == Damage::ServerHoldsDifference {
+        // A failed request is not "the server has no copy".
+        assert!(text.contains("could not be fetched"), "{text}");
+        assert!(!text.contains("did not have a good copy"), "{text}");
+    } else if damage == Damage::MetaNamesNothing {
+        assert!(text.contains("did not have a good copy"), "{text}");
+    }
     match damage {
         // Its own bytes are bad: moved aside, never deleted.
         Damage::Payload => {
@@ -347,4 +370,6 @@ repair_cases! {
     repair_difference_whose_meta_is_gone: MetaGone, true, true;
     repair_meta_naming_nothing_from_the_server: MetaNamesNothing, true, true;
     repair_meta_naming_nothing_keeps_unpushed_work: MetaNamesNothing, false, true;
+    repair_uses_the_full_copy_a_cut_repair_wrote: FullCopyUnderLostBase, true, false;
+    repair_says_why_a_piece_was_not_fetched: ServerHoldsDifference, true, true;
 }

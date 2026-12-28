@@ -2908,7 +2908,8 @@ impl FsckRepair {
         Ok(())
     }
 
-    /// The base `oid`'s chain ends at, when that base is not here at all. No
+    /// The member `oid`'s chain ends at, when it does not read back: a base
+    /// that is not here, or after a cycle or a bad `.meta` a stored one. No
     /// branch on a server may lead to it, so it is asked for by id.
     pub async fn missing_base(&self, oid: &Oid) -> Option<Oid> {
         let odb = self.odb.as_ref()?;
