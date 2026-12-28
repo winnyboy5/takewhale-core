@@ -130,7 +130,9 @@ async fn a_dropped_difference_can_be_stored_again() {
     let delta = takewhale_compression::ZlibCompressor::default_level()
         .compress(&DeltaEncoder::encode(&second, &third).to_bytes())
         .unwrap();
-    c.db.write_chunk_delta(&c.leaf, &c.mid, &delta).await.unwrap();
+    c.db.write_chunk_delta(&c.leaf, &c.mid, &delta)
+        .await
+        .unwrap();
     assert!(c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
     assert_eq!(c.db.get_chunk(&c.leaf).await.unwrap(), third);
 }
@@ -147,7 +149,10 @@ async fn a_chain_too_deep_to_read_is_left_alone() {
             .unwrap();
         // Written as on disk from before the depth guard: meta and payload.
         c.storage
-            .put(&format!("chunk-deltas/{}", Oid::hash(&next).to_hex()), &delta)
+            .put(
+                &format!("chunk-deltas/{}", Oid::hash(&next).to_hex()),
+                &delta,
+            )
             .await
             .unwrap();
         c.storage
@@ -161,7 +166,10 @@ async fn a_chain_too_deep_to_read_is_left_alone() {
         prev = next;
     }
     let top = *ids.last().unwrap();
-    assert!(c.db.get_chunk(&top).await.is_err(), "fixture: too deep to read");
+    assert!(
+        c.db.get_chunk(&top).await.is_err(),
+        "fixture: too deep to read"
+    );
     assert!(c.db.chunk_intact_or_drop(&top).await.unwrap(), "not damage");
     for id in ids {
         assert!(here(&c, &id).await, "nothing deleted");
@@ -179,7 +187,10 @@ async fn a_read_error_deletes_nothing() {
         *c.storage.fail.lock().unwrap() = Some(key.clone());
         let got = c.db.chunk_intact_or_drop(&c.leaf).await;
         *c.storage.fail.lock().unwrap() = None;
-        assert!(got.is_err(), "{key}: storage could not answer, so no verdict");
+        assert!(
+            got.is_err(),
+            "{key}: storage could not answer, so no verdict"
+        );
         for id in [c.base, c.mid, c.leaf] {
             assert!(here(&c, &id).await, "{key}: nothing deleted");
         }
@@ -200,6 +211,11 @@ async fn a_damaged_full_piece_takes_the_whole_chain() {
 #[tokio::test]
 async fn an_absent_chunk_is_not_intact_and_nothing_goes() {
     let c = chain().await;
-    assert!(!c.db.chunk_intact_or_drop(&Oid::hash(b"absent")).await.unwrap());
+    assert!(
+        !c.db
+            .chunk_intact_or_drop(&Oid::hash(b"absent"))
+            .await
+            .unwrap()
+    );
     assert!(here(&c, &c.leaf).await);
 }
