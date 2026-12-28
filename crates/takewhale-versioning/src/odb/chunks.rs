@@ -3887,6 +3887,17 @@ impl ObjectDatabase {
     /// stored at all. The send fast path (`get_compressed_chunk` above) is
     /// unaffected — this only guards the receive/write boundary.
     pub async fn put_compressed_chunk(&self, chunk_id: &Oid, data: &[u8]) -> anyhow::Result<()> {
+        self.write_compressed_chunk(chunk_id, data).await?;
+        self.drop_broken_delta(chunk_id).await
+    }
+
+    /// [`Self::put_compressed_chunk`] that leaves a difference of the same id
+    /// alone, for a caller that moves it aside itself.
+    pub(crate) async fn write_compressed_chunk(
+        &self,
+        chunk_id: &Oid,
+        data: &[u8],
+    ) -> anyhow::Result<()> {
         // The decompressed bytes are needed ONLY to compute the id below — what
         // gets stored is `data`, the original compressed bytes (see
         // `seal_from_wire` further down). So the SmartCompressor path streams
@@ -3929,7 +3940,7 @@ impl ObjectDatabase {
             .put(&chunk_key, &sealed)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to store chunk {}: {}", chunk_id, e))?;
-        self.drop_broken_delta(chunk_id).await
+        Ok(())
     }
 
     /// Store a compressed chunk from a local temp file (B4 stream-to-disk).

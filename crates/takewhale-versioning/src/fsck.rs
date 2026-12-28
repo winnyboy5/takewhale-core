@@ -2906,8 +2906,9 @@ impl FsckRepair {
     }
 
     /// Store `wire`, a piece as a server sends it, where `oid` is missing or
-    /// only a kept difference. The bytes are checked against `oid` before a
-    /// difference moves to quarantine. `true`: `oid` reads back.
+    /// only a kept difference. The bytes are checked against `oid` and written
+    /// before the difference moves to quarantine, so a failed write changes
+    /// nothing. `true`: `oid` reads back.
     pub async fn accept_piece(&self, oid: &Oid, wire: &[u8]) -> anyhow::Result<bool> {
         let Some(odb) = &self.odb else {
             return Ok(false);
@@ -2921,12 +2922,13 @@ impl FsckRepair {
         if !(difference || pieces.is_empty()) || !odb.chunk_hashes_to_id(oid, wire).await {
             return Ok(false);
         }
+        odb.write_compressed_chunk(oid, wire).await?;
         for (kind, key) in pieces {
             if kind != "chunk" {
                 self.quarantine(kind, &key, oid).await?;
             }
         }
-        odb.put_compressed_chunk(oid, wire).await?;
+        odb.invalidate_cache(oid).await;
         Ok(self.is_healthy(oid).await)
     }
 

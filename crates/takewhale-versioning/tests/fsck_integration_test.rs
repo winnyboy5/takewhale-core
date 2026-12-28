@@ -636,6 +636,7 @@ async fn test_fsck_repair_restores_damaged_loose_object_from_pack() {
 struct Probe {
     inner: Arc<LocalBackend>,
     fail_exists: std::sync::Mutex<Option<String>>,
+    fail_put: std::sync::Mutex<Option<String>>,
     fail_get: std::sync::Mutex<Option<String>>,
     fail_delete_nth: std::sync::Mutex<Option<usize>>,
     deletes: std::sync::atomic::AtomicUsize,
@@ -648,6 +649,7 @@ impl Probe {
         Arc::new(Probe {
             inner,
             fail_exists: Default::default(),
+            fail_put: Default::default(),
             fail_get: Default::default(),
             fail_delete_nth: Default::default(),
             deletes: Default::default(),
@@ -667,6 +669,9 @@ impl StorageBackend for Probe {
         self.inner.get(key).await
     }
     async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+        if self.fail_put.lock().unwrap().as_deref() == Some(key) {
+            anyhow::bail!("injected I/O error writing {key}");
+        }
         self.inner.put(key, data).await
     }
     async fn exists(&self, key: &str) -> anyhow::Result<bool> {
@@ -1439,4 +1444,40 @@ async fn test_fsck_repair_keeps_a_healthy_difference_on_a_damaged_base() {
     odb.write_full_chunk(&base_id, &base).await.unwrap();
     odb.clear_cache().await;
     assert_eq!(odb.get_chunk(&id).await.unwrap(), above);
+}
+
+/// #257: a piece fetched for a kept difference is written first. A write that
+/// fails leaves the difference where it was.
+#[tokio::test]
+async fn test_fsck_accept_piece_keeps_the_difference_when_the_write_fails() {
+    let repo = Layout::new().await;
+    let odb = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
+    let bytes = photo_bytes();
+    let id = Oid::hash(&bytes);
+    let full_key = format!("chunks/{}", id.to_hex());
+    odb.write_full_chunk(&id, &bytes).await.unwrap();
+    let wire = repo.storage.get(&full_key).await.unwrap();
+    repo.storage.delete(&full_key).await.unwrap();
+    let meta_key = format!("chunk-deltas/{}.meta", id.to_hex());
+    let payload_key = format!("chunk-deltas/{}", id.to_hex());
+    let nothing = format!("base:{}", Oid::hash(b"nothing").to_hex());
+    repo.storage
+        .put(&meta_key, nothing.as_bytes())
+        .await
+        .unwrap();
+    repo.storage.put(&payload_key, b"difference").await.unwrap();
+
+    let probe = Probe::new(repo.storage.clone());
+    let checker = repo.probe_checker(&probe);
+    let repair = repo.probe_repair(&probe, &checker);
+    *probe.fail_put.lock().unwrap() = Some(full_key.clone());
+    assert!(repair.accept_piece(&id, &wire).await.is_err());
+    assert!(repo.storage.exists(&meta_key).await.unwrap());
+    assert!(repo.storage.exists(&payload_key).await.unwrap());
+
+    *probe.fail_put.lock().unwrap() = None;
+    assert!(repair.accept_piece(&id, &wire).await.unwrap());
+    assert!(!repo.storage.exists(&meta_key).await.unwrap());
+    let kept = repo.root.join(".takewhale/quarantine/chunk-delta");
+    assert!(kept.join(id.to_hex()).exists());
 }
