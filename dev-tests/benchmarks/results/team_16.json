@@ -1,0 +1,1336 @@
+{
+ "people": 16,
+ "rounds_each": 5,
+ "file_mb": 18.9,
+ "sync": {
+  "total_s": 105.8,
+  "pushes": 80,
+  "first_try_pushes": 31,
+  "max_tries": 64,
+  "avg_s_until_pushed": 10.5,
+  "max_s_until_pushed": 73.52,
+  "commits_in_history": 80,
+  "fresh_clone_exact": true,
+  "refusal_messages": [
+   "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+  ]
+ },
+ "locks": {
+  "winners": [
+   "artist11"
+  ],
+  "results": [
+   [
+    "artist0",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist1",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist2",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist3",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist4",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist5",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist6",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist7",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist8",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist9",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist10",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist11",
+    0,
+    "\u2705 Locked 'shared/hero.glb' as artist11 (id 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist12",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist13",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist14",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ],
+   [
+    "artist15",
+    1,
+    "\u274c Error: 'shared/hero.glb' is already locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)"
+   ]
+  ],
+  "others_push_refused": true,
+  "push_refusal_message": "\u274c Error: Push failed: refs/heads/main: 'shared/hero.glb' is locked by artist11 (lock 415da2ab3f4cd798b2e2d05e0ddf79279bf4bf31939e71be249b62e944462fc8)",
+  "holder_unlock_ok": true,
+  "second_person_lock_ok": true
+ },
+ "per_person": {
+  "artist0": [
+   {
+    "round": 0,
+    "tries": 6,
+    "s_until_pushed": 4.34,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 51,
+    "s_until_pushed": 62.92,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 1,
+    "s_until_pushed": 0.09,
+    "refusals": []
+   },
+   {
+    "round": 3,
+    "tries": 2,
+    "s_until_pushed": 0.72,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 3,
+    "s_until_pushed": 1.02,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   }
+  ],
+  "artist1": [
+   {
+    "round": 0,
+    "tries": 18,
+    "s_until_pushed": 19.7,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 5,
+    "s_until_pushed": 5.06,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 1,
+    "s_until_pushed": 0.12,
+    "refusals": []
+   },
+   {
+    "round": 3,
+    "tries": 13,
+    "s_until_pushed": 16.78,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 20,
+    "s_until_pushed": 21.67,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   }
+  ],
+  "artist2": [
+   {
+    "round": 0,
+    "tries": 64,
+    "s_until_pushed": 73.52,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 1,
+    "s_until_pushed": 0.05,
+    "refusals": []
+   },
+   {
+    "round": 2,
+    "tries": 1,
+    "s_until_pushed": 0.05,
+    "refusals": []
+   },
+   {
+    "round": 3,
+    "tries": 1,
+    "s_until_pushed": 0.06,
+    "refusals": []
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.08,
+    "refusals": []
+   }
+  ],
+  "artist3": [
+   {
+    "round": 0,
+    "tries": 7,
+    "s_until_pushed": 5.83,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 20,
+    "s_until_pushed": 26.2,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 1,
+    "s_until_pushed": 0.14,
+    "refusals": []
+   },
+   {
+    "round": 3,
+    "tries": 18,
+    "s_until_pushed": 22.06,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 2,
+    "s_until_pushed": 1.17,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   }
+  ],
+  "artist4": [
+   {
+    "round": 0,
+    "tries": 45,
+    "s_until_pushed": 56.42,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 1,
+    "s_until_pushed": 0.05,
+    "refusals": []
+   },
+   {
+    "round": 2,
+    "tries": 1,
+    "s_until_pushed": 0.16,
+    "refusals": []
+   },
+   {
+    "round": 3,
+    "tries": 1,
+    "s_until_pushed": 0.1,
+    "refusals": []
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.08,
+    "refusals": []
+   }
+  ],
+  "artist5": [
+   {
+    "round": 0,
+    "tries": 5,
+    "s_until_pushed": 5.64,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 8,
+    "s_until_pushed": 8.41,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 18,
+    "s_until_pushed": 23.59,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 3,
+    "tries": 1,
+    "s_until_pushed": 0.21,
+    "refusals": []
+   },
+   {
+    "round": 4,
+    "tries": 5,
+    "s_until_pushed": 6.03,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   }
+  ],
+  "artist6": [
+   {
+    "round": 0,
+    "tries": 1,
+    "s_until_pushed": 3.05,
+    "refusals": []
+   },
+   {
+    "round": 1,
+    "tries": 2,
+    "s_until_pushed": 2.34,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 14,
+    "s_until_pushed": 14.44,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 3,
+    "tries": 10,
+    "s_until_pushed": 11.36,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.06,
+    "refusals": []
+   }
+  ],
+  "artist7": [
+   {
+    "round": 0,
+    "tries": 2,
+    "s_until_pushed": 5.02,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 2,
+    "s_until_pushed": 1.13,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 17,
+    "s_until_pushed": 17.93,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 3,
+    "tries": 3,
+    "s_until_pushed": 2.23,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 15,
+    "s_until_pushed": 20.82,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   }
+  ],
+  "artist8": [
+   {
+    "round": 0,
+    "tries": 28,
+    "s_until_pushed": 33.16,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 12,
+    "s_until_pushed": 15.51,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 1,
+    "s_until_pushed": 0.11,
+    "refusals": []
+   },
+   {
+    "round": 3,
+    "tries": 1,
+    "s_until_pushed": 0.11,
+    "refusals": []
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.1,
+    "refusals": []
+   }
+  ],
+  "artist9": [
+   {
+    "round": 0,
+    "tries": 15,
+    "s_until_pushed": 15.98,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 34,
+    "s_until_pushed": 46.55,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 8,
+    "s_until_pushed": 5.2,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 3,
+    "tries": 2,
+    "s_until_pushed": 0.57,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.07,
+    "refusals": []
+   }
+  ],
+  "artist10": [
+   {
+    "round": 0,
+    "tries": 26,
+    "s_until_pushed": 32.3,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 1,
+    "s_until_pushed": 0.1,
+    "refusals": []
+   },
+   {
+    "round": 2,
+    "tries": 1,
+    "s_until_pushed": 0.16,
+    "refusals": []
+   },
+   {
+    "round": 3,
+    "tries": 3,
+    "s_until_pushed": 2.05,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.15,
+    "refusals": []
+   }
+  ],
+  "artist11": [
+   {
+    "round": 0,
+    "tries": 4,
+    "s_until_pushed": 3.6,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 7,
+    "s_until_pushed": 6.59,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 8,
+    "s_until_pushed": 7.92,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 3,
+    "tries": 16,
+    "s_until_pushed": 20.49,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.12,
+    "refusals": []
+   }
+  ],
+  "artist12": [
+   {
+    "round": 0,
+    "tries": 42,
+    "s_until_pushed": 52.66,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 1,
+    "s_until_pushed": 0.13,
+    "refusals": []
+   },
+   {
+    "round": 2,
+    "tries": 1,
+    "s_until_pushed": 0.12,
+    "refusals": []
+   },
+   {
+    "round": 3,
+    "tries": 11,
+    "s_until_pushed": 11.08,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.05,
+    "refusals": []
+   }
+  ],
+  "artist13": [
+   {
+    "round": 0,
+    "tries": 5,
+    "s_until_pushed": 4.7,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 5,
+    "s_until_pushed": 4.39,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 44,
+    "s_until_pushed": 55.17,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 3,
+    "tries": 1,
+    "s_until_pushed": 0.09,
+    "refusals": []
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.04,
+    "refusals": []
+   }
+  ],
+  "artist14": [
+   {
+    "round": 0,
+    "tries": 7,
+    "s_until_pushed": 7.21,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 5,
+    "s_until_pushed": 5.8,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 2,
+    "tries": 1,
+    "s_until_pushed": 0.13,
+    "refusals": []
+   },
+   {
+    "round": 3,
+    "tries": 7,
+    "s_until_pushed": 6.92,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.11,
+    "refusals": []
+   }
+  ],
+  "artist15": [
+   {
+    "round": 0,
+    "tries": 10,
+    "s_until_pushed": 10.31,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 1,
+    "tries": 1,
+    "s_until_pushed": 0.17,
+    "refusals": []
+   },
+   {
+    "round": 2,
+    "tries": 37,
+    "s_until_pushed": 48.05,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward",
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 3,
+    "tries": 2,
+    "s_until_pushed": 0.9,
+    "refusals": [
+     "\u274c Error: Push failed: refs/heads/main: non-fast-forward"
+    ]
+   },
+   {
+    "round": 4,
+    "tries": 1,
+    "s_until_pushed": 0.1,
+    "refusals": []
+   }
+  ]
+ }
+}

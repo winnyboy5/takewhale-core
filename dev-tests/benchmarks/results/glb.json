@@ -1,0 +1,91 @@
+{
+ "dataset": "glb",
+ "versions": 10,
+ "version1_bytes": 18933820,
+ "last_version_bytes": 19589628,
+ "plain_total": 193272792,
+ "repo_after_v1": 11743786,
+ "repo_before_gc": 26149868,
+ "repo_after_gc": 26167282,
+ "saved_pct_before_gc": 86.5,
+ "saved_pct_after_gc": 86.5,
+ "add_commit_total_s": 6.0,
+ "gc_s": 0.3,
+ "peak_rss_mb": 228,
+ "all_versions_restore_exact": true,
+ "failed_restores": [],
+ "per_version": [
+  {
+   "version": "v01",
+   "version_bytes": 18933820,
+   "plain_total": 18933820,
+   "repo_bytes": 11743786,
+   "add_commit_s": 1.32
+  },
+  {
+   "version": "v02",
+   "version_bytes": 18933820,
+   "plain_total": 37867640,
+   "repo_bytes": 11751327,
+   "add_commit_s": 1.14
+  },
+  {
+   "version": "v03",
+   "version_bytes": 18933820,
+   "plain_total": 56801460,
+   "repo_bytes": 11753793,
+   "add_commit_s": 0.12
+  },
+  {
+   "version": "v04",
+   "version_bytes": 18929584,
+   "plain_total": 75731044,
+   "repo_bytes": 16576260,
+   "add_commit_s": 0.38
+  },
+  {
+   "version": "v05",
+   "version_bytes": 19590256,
+   "plain_total": 95321300,
+   "repo_bytes": 17572645,
+   "add_commit_s": 0.61
+  },
+  {
+   "version": "v06",
+   "version_bytes": 19590256,
+   "plain_total": 114911556,
+   "repo_bytes": 19037936,
+   "add_commit_s": 0.6
+  },
+  {
+   "version": "v07",
+   "version_bytes": 19590256,
+   "plain_total": 134501812,
+   "repo_bytes": 19434775,
+   "add_commit_s": 0.98
+  },
+  {
+   "version": "v08",
+   "version_bytes": 19590676,
+   "plain_total": 154092488,
+   "repo_bytes": 21882486,
+   "add_commit_s": 0.34
+  },
+  {
+   "version": "v09",
+   "version_bytes": 19590676,
+   "plain_total": 173683164,
+   "repo_bytes": 21885024,
+   "add_commit_s": 0.13
+  },
+  {
+   "version": "v10",
+   "version_bytes": 19589628,
+   "plain_total": 193272792,
+   "repo_bytes": 26149868,
+   "add_commit_s": 0.38
+  }
+ ],
+ "avg_extra_version_pct_of_file_before_gc": 8.3,
+ "first_version_stored_pct": 62.0
+}

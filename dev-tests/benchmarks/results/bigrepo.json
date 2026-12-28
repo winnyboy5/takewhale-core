@@ -1,0 +1,45 @@
+{
+ "files": 3250,
+ "working_bytes": 19464741100,
+ "generate_s": 54,
+ "first_add": {
+  "s": 228.3,
+  "peak_mb": 3022
+ },
+ "first_commit": {
+  "s": 0.1,
+  "peak_mb": 20
+ },
+ "repo_bytes_after_import": 14450285243,
+ "status_clean": {
+  "s": 0.1,
+  "peak_mb": 19
+ },
+ "status_50_changed": {
+  "s": 0.3,
+  "peak_mb": 154
+ },
+ "add_50_changed": {
+  "s": 1.7,
+  "peak_mb": 582
+ },
+ "commit_50_changed": {
+  "s": 0.0,
+  "peak_mb": 19
+ },
+ "repo_bytes_after_edit": 14496433988,
+ "log": {
+  "s": 0.0,
+  "peak_mb": 19
+ },
+ "restore_largest": {
+  "s": 0.2,
+  "peak_mb": 166
+ },
+ "restore_exact": true,
+ "restored_file_mb": 159,
+ "verify": {
+  "s": 23.5,
+  "peak_mb": 354
+ }
+}
