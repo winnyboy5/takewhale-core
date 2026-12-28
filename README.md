@@ -71,7 +71,9 @@ flowchart LR
 - **Splits big files into chunks.** A chunk that did not change is stored once.
 - **Compresses by file type.** Files that are already compressed, like JPEG or
   MP4, are stored as they are.
-- **Stores similar chunks as differences.** Only the changed bytes cost space.
+- **Stores only the chunks that changed.** A small edit costs about one chunk,
+  around 1 MB in our tests. Storing older versions as smaller differences is
+  not working yet ([#254](https://github.com/winnyboy5/takewhale-core/issues/254)).
 - **Branches, merges, tags, stash, rebase, cherry-pick and bisect**, all
   offline.
 - **Partial clone.** `takewhale clone --partial` leaves large files on the
