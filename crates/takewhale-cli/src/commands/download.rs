@@ -161,27 +161,10 @@ impl DownloadCmd {
                 crate::repo::CredentialSource::None,
             )
         };
-        let mut client = takewhale_protocol::ProtocolClient::new(base_url.clone())
-            .with_credentials(credentials.clone());
-
-        let ref_name = match &self.r#ref {
-            Some(r) => r.clone(),
-            None => self.default_ref(&client).await?,
-        };
-
-        if let Some(parent) = out_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).context("Failed to create output directory")?;
-        }
-
         // Written beside the target and renamed once complete, so a failed
         // download leaves an existing file as it was.
         let part =
             out_path.with_file_name(format!(".takewhale-download-{}.part", std::process::id()));
-        let mut file = tokio::fs::File::create(&part)
-            .await
-            .with_context(|| format!("Failed to create output file '{}'", out_path.display()))?;
 
         // Real bytes and the server's Content-Length drive the bar (and the app's
         // progress under --machine).
@@ -194,16 +177,13 @@ impl DownloadCmd {
             bar.set_position(pos);
         };
 
-        let download_result = client
-            .download_file_by_path_with_progress(&file_path, &ref_name, &mut file, &on_progress)
-            .await
-            .context("Download failed");
-        let bytes = match download_result {
-            Ok(bytes) => bytes,
-            // First (and only, for this command) authenticated call — a
-            // cached keychain credential may have expired; on a 401,
-            // invalidate it and retry once with the next tier (I11). The
-            // partially-written file must be truncated before retrying.
+        // The ref lookup and the download are one step, so a 401 from either
+        // is handled: a cached keychain credential may have expired, so it is
+        // invalidated and the step runs once more with the next tier (I11).
+        let attempt =
+            |creds| self.fetch_to(&part, &out_path, &base_url, creds, &file_path, &on_progress);
+        let (bytes, mut file) = match attempt(credentials.clone()).await {
+            Ok(done) => done,
             Err(e)
                 if sign_in.as_ref().is_some_and(|s| {
                     crate::repo::invalidate_on_unauthorized(&config, s.remote(), cred_source, &e)
@@ -212,35 +192,9 @@ impl DownloadCmd {
                 if let Some(s) = &sign_in {
                     credentials = s.resolve(&repo_root, &config).0;
                 }
-                client = takewhale_protocol::ProtocolClient::new(base_url.clone())
-                    .with_credentials(credentials.clone());
-                file = tokio::fs::File::create(&part).await.with_context(|| {
-                    format!("Failed to recreate output file '{}'", out_path.display())
-                })?;
-                match client
-                    .download_file_by_path_with_progress(
-                        &file_path,
-                        &ref_name,
-                        &mut file,
-                        &on_progress,
-                    )
-                    .await
-                    .context("Download failed")
-                {
-                    Ok(bytes) => bytes,
-                    Err(e) => {
-                        drop(file);
-                        let _ = tokio::fs::remove_file(&part).await;
-                        return Err(e);
-                    }
-                }
+                attempt(credentials.clone()).await?
             }
-            Err(e) => {
-                // Don't leave a stray empty/partial file behind on failure.
-                drop(file);
-                let _ = tokio::fs::remove_file(&part).await;
-                return Err(e);
-            }
+            Err(e) => return Err(e),
         };
         // The flush reports a write that failed late (a full disk).
         let flushed = file.flush().await;
@@ -272,12 +226,54 @@ impl DownloadCmd {
             return output::emit_ok(&DownloadReport {
                 path: file_path,
                 output: out_path.display().to_string(),
-                bytes: bytes as u64,
+                bytes,
                 source: "remote".into(),
             });
         }
 
         Ok(())
+    }
+
+    /// Download `file_path` into `part`, asking the server for its default
+    /// ref when `--ref` wasn't given. A failed download removes `part`.
+    async fn fetch_to(
+        &self,
+        part: &Path,
+        out_path: &Path,
+        base_url: &str,
+        credentials: takewhale_protocol::Credentials,
+        file_path: &str,
+        on_progress: &(dyn Fn(u64, Option<u64>) + Sync),
+    ) -> Result<(u64, tokio::fs::File)> {
+        let client = takewhale_protocol::ProtocolClient::new(base_url.to_string())
+            .with_credentials(credentials);
+        let ref_name = match &self.r#ref {
+            Some(r) => r.clone(),
+            None => self.default_ref(&client).await?,
+        };
+
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).context("Failed to create output directory")?;
+        }
+        let mut file = tokio::fs::File::create(part)
+            .await
+            .with_context(|| format!("Failed to create output file '{}'", out_path.display()))?;
+
+        match client
+            .download_file_by_path_with_progress(file_path, &ref_name, &mut file, on_progress)
+            .await
+            .context("Download failed")
+        {
+            Ok(bytes) => Ok((bytes, file)),
+            Err(e) => {
+                // Don't leave a stray empty/partial file behind on failure.
+                drop(file);
+                let _ = tokio::fs::remove_file(part).await;
+                Err(e)
+            }
+        }
     }
 
     /// Determine which ref to request when `--ref` wasn't given: the
@@ -500,7 +496,14 @@ fn match_remote<'a>(
             let rest = path.strip_prefix(remote_path)?.strip_prefix('/')?;
             Some((name, remote_path, rest))
         })
-        .max_by_key(|(name, remote_path, _)| (remote_path.len(), *name == "origin"))
+        // Two remotes can share a URL: `origin`, then the first name.
+        .max_by_key(|(name, remote_path, _)| {
+            (
+                remote_path.len(),
+                *name == "origin",
+                std::cmp::Reverse(*name),
+            )
+        })
         .map(|(name, remote_path, rest)| (name.clone(), format!("{server}{remote_path}"), rest))
 }
 
@@ -725,6 +728,19 @@ mod remote_for_url_tests {
     }
 
     #[test]
+    fn remotes_with_one_url_are_picked_by_name() {
+        let name =
+            |remotes: &[(&str, &str)]| match_remote(&config(remotes), "http://h/r/x").map(|m| m.0);
+        let url = "http://h/r";
+        let same = [("d", url), ("b", url), ("a", url), ("c", url), ("e", url)];
+        assert_eq!(name(&same).as_deref(), Some("a"));
+        assert_eq!(
+            name(&[("a", url), ("origin", url)]).as_deref(),
+            Some("origin")
+        );
+    }
+
+    #[test]
     fn a_lone_remote_on_the_server_matches_any_repository() {
         let c = config(&[("origin", "http://h:3000/a"), ("other", "http://x:3000/a")]);
         assert_eq!(remote_for_url(&c, "http://h:3000/zzz"), alone("origin"));
@@ -762,16 +778,26 @@ mod full_url_download_tests {
     /// (request path, `Authorization` header or "")
     type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
-    async fn server(status: u16) -> (String, Seen) {
+    /// Answers 401 to the `Authorization` value `reject` ("*": to all).
+    async fn server(reject: &'static str) -> (String, Seen) {
         let seen = Seen::default();
         let log = seen.clone();
         let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
             let auth = req.headers().get("authorization");
             let auth = auth.map_or("", |v| v.to_str().unwrap()).to_string();
-            log.lock()
-                .unwrap()
-                .push((req.uri().path().to_string(), auth));
-            async move { (axum::http::StatusCode::from_u16(status).unwrap(), "data") }
+            let status = if reject == "*" || (!reject.is_empty() && auth == reject) {
+                axum::http::StatusCode::UNAUTHORIZED
+            } else {
+                axum::http::StatusCode::OK
+            };
+            let path = req.uri().path().to_string();
+            let body = if path.ends_with("/info/refs") {
+                r#"{"refs":[{"name":"refs/heads/main","oid":"0","target":null}],"capabilities":[]}"#
+            } else {
+                "data"
+            };
+            log.lock().unwrap().push((path, auth));
+            async move { (status, body) }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -796,19 +822,42 @@ mod full_url_download_tests {
         tmp
     }
 
-    /// Download `url`; give back the one request it made.
+    /// Puts an environment variable back as it was.
+    struct Restore(&'static str, Option<std::ffi::OsString>);
+
+    impl Restore {
+        fn of(key: &'static str) -> Self {
+            Self(key, std::env::var_os(key))
+        }
+    }
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(v) => takewhale_test_utils::set_var(self.0, v),
+                None => takewhale_test_utils::remove_var(self.0),
+            }
+        }
+    }
+
+    /// Download `url` from `main`; give back the first request it made.
     async fn download(url: String, seen: &Seen) -> (String, String) {
+        run(url, Some("main"), seen).await;
+        seen.lock().unwrap().first().cloned().unwrap_or_default()
+    }
+
+    /// Download `url`; `seen` then holds this run's requests only.
+    async fn run(url: String, git_ref: Option<&str>, seen: &Seen) {
         seen.lock().unwrap().clear();
         let out = tempfile::TempDir::new().unwrap();
         let cmd = DownloadCmd {
             remote_path: url,
-            r#ref: Some("main".into()),
+            r#ref: git_ref.map(String::from),
             output: Some(out.path().join("f").to_string_lossy().into_owned()),
             force: false,
             quiet: true,
         };
         let _ = cmd.execute().await;
-        seen.lock().unwrap().first().cloned().unwrap_or_default()
     }
 
     fn got(path: &str, auth: &str) -> (String, String) {
@@ -820,9 +869,10 @@ mod full_url_download_tests {
     async fn a_full_url_finds_its_remote_by_the_whole_address() {
         takewhale_protocol::ensure_crypto_provider();
         let _guard = REPO_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _keyring = Restore::of("TAKEWHALE_NO_KEYRING");
         takewhale_test_utils::set_var("TAKEWHALE_NO_KEYRING", "1");
-        let (a, seen) = server(200).await;
-        let (foreign, foreign_seen) = server(200).await;
+        let (a, seen) = server("").await;
+        let (foreign, foreign_seen) = server("").await;
         let _repo = repo(&[
             ("outer", format!("{a}/s"), Some("outer")),
             ("origin", format!("{a}/s/repo/"), Some("inner")),
@@ -844,15 +894,29 @@ mod full_url_download_tests {
             download(format!("{a}/s/repo/a.png?token=made-up"), &seen).await,
             got("/s/repo/files/a.png", "Bearer inner")
         );
+        // An encoded traversal is refused before any request.
+        for name in ["%2e%2e/x", "a%5cb", "d%2f..%2f..%2fx"] {
+            assert_eq!(
+                download(format!("{a}/s/repo/{name}"), &seen).await,
+                Default::default(),
+                "{name}"
+            );
+        }
         // A host no remote has gets nothing.
         takewhale_test_utils::set_var("TAKEWHALE_TOKEN", "env");
         assert_eq!(
             download(format!("{foreign}/s/a.png"), &foreign_seen).await,
             got("/s/files/a.png", "")
         );
+        assert!(
+            foreign_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, h)| h.is_empty())
+        );
         takewhale_test_utils::remove_var("TAKEWHALE_TOKEN");
         takewhale_test_utils::remove_var("TAKEWHALE_REPO");
-        takewhale_test_utils::remove_var("TAKEWHALE_NO_KEYRING");
     }
 
     /// The mock keychain. Linux CI has no secret service to start from.
@@ -862,13 +926,15 @@ mod full_url_download_tests {
     async fn a_shared_server_uses_and_forgets_only_its_own_sign_in() {
         takewhale_protocol::ensure_crypto_provider();
         let _guard = REPO_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _keyring = Restore::of("TAKEWHALE_NO_KEYRING");
         takewhale_test_utils::remove_var("TAKEWHALE_NO_KEYRING");
         // Start the OS store first, so that it cannot replace the mock.
         keyring::Entry::store_status().as_ref().unwrap();
         keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
 
-        let (a, a_seen) = server(200).await;
-        let (b, b_seen) = server(401).await;
+        let (a, a_seen) = server("").await;
+        let (b, b_seen) = server("*").await;
+        let (c, c_seen) = server("Bearer old").await;
         let saved = |url: &str| {
             let entry = keyring::Entry::new("takewhale", url).unwrap();
             entry.get_password().ok()
@@ -879,11 +945,16 @@ mod full_url_download_tests {
         };
         save(&a, "bearer:aaa");
         save(&b, "bearer:bbb");
+        // An expired sign-in, and behind it the one under the old full-URL key.
+        save(&c, "bearer:old");
+        let c_repo = format!("{c}/r");
+        save(&c_repo, "bearer:new");
         let _repo = repo(&[
             ("origin", format!("{a}/one"), Some("config-one")),
             ("two", format!("{a}/two"), Some("config-two")),
             ("three", format!("{b}/three"), None),
             ("four", format!("{b}/four"), None),
+            ("five", c_repo.clone(), None),
         ])
         .await;
 
@@ -913,6 +984,28 @@ mod full_url_download_tests {
                 .iter()
                 .all(|(_, h)| h != "Bearer aaa"),
             "A's token reached B"
+        );
+
+        // Without `--ref` the ref lookup meets the 401 first: the expired
+        // sign-in is dropped there too and the next one is used.
+        run(format!("{c}/r/x.png"), None, &c_seen).await;
+        assert_eq!(
+            *c_seen.lock().unwrap(),
+            [
+                got("/r/info/refs", "Bearer old"),
+                got("/r/info/refs", "Bearer new"),
+                got("/r/files/x.png", "Bearer new"),
+            ]
+        );
+        // A second 401 is the answer.
+        save(&b, "bearer:bbb");
+        run(format!("{b}/third/x.png"), None, &b_seen).await;
+        assert_eq!(
+            *b_seen.lock().unwrap(),
+            [
+                got("/third/info/refs", "Bearer bbb"),
+                got("/third/info/refs", ""),
+            ]
         );
         takewhale_test_utils::remove_var("TAKEWHALE_REPO");
     }

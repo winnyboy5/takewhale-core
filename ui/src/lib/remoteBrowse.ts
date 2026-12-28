@@ -19,8 +19,8 @@ export function breadcrumbs(rootLabel: string, path: string): Crumb[] {
  */
 export function downloadTarget(remote: Pick<RemoteReport, 'name' | 'url'>, path: string): string {
   if (!/^https?:\/\//.test(remote.url)) return path
-  // The CLI reads `?` in a URL as the start of a query and decodes `%XX`.
-  const name = path.replace(/[%?#]/g, (c) => encodeURIComponent(c))
+  // The CLI decodes `%XX` in a URL, and a URL holds no spaces.
+  const name = path.split('/').map(encodeURIComponent).join('/')
   return `${remote.url.replace(/\/+$/, '')}/${name}`
 }
 

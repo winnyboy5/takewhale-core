@@ -51,8 +51,9 @@ describe('remote browse lib', () => {
     expect(downloadTarget({ name: 'origin', url: 'https://h/r' }, 'a/b.png')).toBe('https://h/r/a/b.png')
     expect(downloadTarget({ name: 'backup', url: 'https://b/r/' }, 'a/b.png')).toBe('https://b/r/a/b.png')
     expect(downloadTarget({ name: 'local', url: '/srv/r' }, 'a/b.png')).toBe('a/b.png')
-    // The CLI reads '?' as a query and decodes '%XX', so a name keeps its own.
-    expect(downloadTarget({ name: 'origin', url: 'https://h/r' }, 'a b/c?%#.png')).toBe('https://h/r/a b/c%3F%25%23.png')
+    // Each segment is percent-encoded: the CLI decodes it, and the desktop refuses spaces in a URL.
+    expect(downloadTarget({ name: 'origin', url: 'https://h/r' }, 'a b/c?%#.png')).toBe('https://h/r/a%20b/c%3F%25%23.png')
+    expect(downloadTarget({ name: 'origin', url: 'https://h/r' }, 'caf\u00e9/100%25.png')).toBe('https://h/r/caf%C3%A9/100%2525.png')
     expect(downloadTarget({ name: 'local', url: '/srv/r' }, 'c?%.png')).toBe('c?%.png')
   })
 

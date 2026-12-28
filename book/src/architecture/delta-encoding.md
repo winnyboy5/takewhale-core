@@ -78,7 +78,7 @@ Each delta starts with two bytes that name its format.
 
 | Format | First bytes | How it works | Used by |
 |--------|-------------|--------------|---------|
-| ZD | `5A 44` | zstd with the base as a dictionary, level 9 (`TAKEWHALE_DELTA_LEVEL`); pieces over 4 MiB get a window covering the whole piece | Chunk and small-file deltas at `add` |
+| ZD | `5A 44` | zstd with the base as a dictionary, level 9 (`TAKEWHALE_DELTA_LEVEL`); pieces over 3 MiB get a window covering the whole piece | Chunk and small-file deltas at `add` |
 | XP | `58 50` | XOR of the float bytes against the base, then zstd level 3 | `.safetensors` with `TAKEWHALE_TENSOR_DELTA=1` |
 | ZP | `5A 50` | zstd with the base as a prefix, level 3, long-distance matching | `gc --repack` |
 
