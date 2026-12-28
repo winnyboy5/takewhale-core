@@ -3847,7 +3847,7 @@ mod pull_deadline_tests {
         server.abort();
     }
 
-    /// A server that sends a 3-part body with a pause before each part.
+    /// A server that sends a 4-part body with a pause before each part.
     async fn slow_body_server(gap: Duration) -> String {
         use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3860,7 +3860,7 @@ mod pull_deadline_tests {
                     let _ = sock
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n")
                         .await;
-                    for part in [b"abcd", b"efgh", b"ijkl"] {
+                    for part in [b"abc", b"def", b"ghi", b"jkl"] {
                         tokio::time::sleep(gap).await;
                         let _ = sock.write_all(part).await;
                         let _ = sock.flush().await;
@@ -3871,12 +3871,12 @@ mod pull_deadline_tests {
         url
     }
 
-    /// Real time: a body whose parts arrive 0.6 s apart, under a 1 s limit
+    /// Real time: a body whose parts arrive 0.4 s apart, under a 1 s limit
     /// it would exceed as a whole.
     #[tokio::test]
     async fn read_body_counts_each_part_as_progress() {
         crate::ensure_crypto_provider();
-        let url = slow_body_server(Duration::from_millis(600)).await;
+        let url = slow_body_server(Duration::from_millis(400)).await;
         let body = with_pull(1, async {
             let resp = reqwest::get(&url).await?;
             Ok(read_body(resp).await?)
@@ -3900,7 +3900,7 @@ mod pull_deadline_tests {
     #[tokio::test]
     async fn a_slow_direct_chunk_download_counts_as_progress() {
         crate::ensure_crypto_provider();
-        let url = slow_body_server(Duration::from_millis(600)).await;
+        let url = slow_body_server(Duration::from_millis(400)).await;
         let client = reqwest::Client::new();
         let body = with_pull(1, download_chunk_direct(&client, &url, &[], "", 0))
             .await
@@ -3908,7 +3908,7 @@ mod pull_deadline_tests {
         assert_eq!(&body[..], b"abcdefghijkl");
 
         // A body that stalls longer than the limit is still stopped.
-        let url = slow_body_server(Duration::from_millis(1500)).await;
+        let url = slow_body_server(Duration::from_millis(2500)).await;
         let err = with_pull(1, download_chunk_direct(&client, &url, &[], "", 0))
             .await
             .unwrap_err();
@@ -3916,7 +3916,7 @@ mod pull_deadline_tests {
     }
 
     /// A server that answers `Range: bytes=a-b` over a 12-byte object with a
-    /// 206, sending the slice in two parts with a pause before each.
+    /// 206, sending the slice in up to four parts with a pause before each.
     async fn slow_range_server(gap: Duration) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         const OBJECT: &[u8; 12] = b"abcdefghijkl";
@@ -3937,12 +3937,11 @@ mod pull_deadline_tests {
                     let slice = &OBJECT[a..=b];
                     let head = format!(
                         "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\
-                         Content-Range: bytes {a}-{b}/12\r\n\r\n",
+                         Content-Range: bytes {a}-{b}/12\r\nConnection: close\r\n\r\n",
                         slice.len()
                     );
                     let _ = sock.write_all(head.as_bytes()).await;
-                    let mid = slice.len().div_ceil(2);
-                    for part in [&slice[..mid], &slice[mid..]] {
+                    for part in slice.chunks(slice.len().div_ceil(4)) {
                         if slice.len() > 1 {
                             tokio::time::sleep(gap).await;
                         }
@@ -3960,11 +3959,93 @@ mod pull_deadline_tests {
     #[tokio::test]
     async fn a_slow_ranged_chunk_download_counts_as_progress() {
         crate::ensure_crypto_provider();
-        let url = slow_range_server(Duration::from_millis(600)).await;
+        let url = slow_range_server(Duration::from_millis(400)).await;
         let client = reqwest::Client::new();
         let body = with_pull(1, download_chunk_ranged(&client, &url, &[], "", 0, 2))
             .await
             .unwrap();
         assert_eq!(&body[..], b"abcdefghijkl");
+    }
+
+    /// A server for one streamed pack download: `body` answers the pack GET in
+    /// five parts with a pause before each.
+    async fn slow_pack_server(body: Vec<u8>, gap: Duration) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if buf[..n].starts_with(b"POST") {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                                  content-length: 18\r\nconnection: close\r\n\r\n\
+                                  {\"request_id\":\"r\"}",
+                            )
+                            .await;
+                        // Read the rest of the request, so the close is clean.
+                        let _ = sock.shutdown().await;
+                        while sock.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+                        return;
+                    }
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    for part in body.chunks(body.len().div_ceil(5)) {
+                        tokio::time::sleep(gap).await;
+                        let _ = sock.write_all(part).await;
+                        let _ = sock.flush().await;
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    /// #235 (F1): a pack that keeps arriving notes progress, so it runs past a
+    /// no-progress limit shorter than the whole transfer takes.
+    #[tokio::test]
+    async fn a_slow_pack_download_counts_as_progress() {
+        use takewhale_versioning::{ObjectDatabase, ObjectType, StreamingPackWriter};
+        crate::ensure_crypto_provider();
+        let odb = || ObjectDatabase::new(Arc::new(takewhale_storage::mock::MockBackend::new()), 10);
+        // Noise, so the one object spans all five parts: the reader stops after
+        // the last object, not at the end of the body.
+        let mut x = 1u64;
+        let data: Vec<u8> = (0..64 * 1024)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect();
+        let oid = odb().write(ObjectType::Blob, &data).await.unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut pack = Vec::new();
+        let mut w = StreamingPackWriter::new(&mut pack, 1, tmp.path())
+            .await
+            .unwrap();
+        w.write_object(oid, ObjectType::Blob, &data).await.unwrap();
+        w.finalize().await.unwrap();
+        // The body's prefix: version 1, no large files.
+        let body = [&[1u8, 0, 0, 0, 0][..], &pack].concat();
+
+        let url = slow_pack_server(body, Duration::from_millis(400)).await;
+        let client = ProtocolClient::new(url);
+        let local = odb();
+        with_pull(
+            1,
+            client.download_pack_streaming(&local, vec![oid.to_hex()], vec![]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(local.read(&oid).await.unwrap(), data);
     }
 }
