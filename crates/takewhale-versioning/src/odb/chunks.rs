@@ -6458,4 +6458,54 @@ mod read_failure_tests {
         assert_damage(&e, "chunk delta declares a");
         // "Reconstructed chunk size" needs a result over 16 GB: not made here.
     }
+
+    #[tokio::test]
+    async fn every_kind_of_object_damage_is_classed_as_damage() {
+        let oid = Oid::hash(b"content");
+        let storage = Arc::new(MockBackend::new());
+        storage.put(&oid.to_hex(), b"other").await.unwrap();
+        let db = ObjectDatabase::new(storage.clone(), 10);
+        assert_damage(
+            &db.read(&oid).await.unwrap_err(),
+            "Object integrity check failed",
+        );
+
+        // A zlib repository meets a cut stream.
+        storage
+            .put(&oid.to_hex(), b"\x78\x9c\xff\xff\xff")
+            .await
+            .unwrap();
+        let zlib: Arc<dyn Compressor> = Arc::new(ZlibCompressor::default_level());
+        let zipped = ObjectDatabase::with_compression(storage.clone(), 10, zlib, true);
+        assert_damage(
+            &zipped.read(&oid).await.unwrap_err(),
+            "Decompression failed: ",
+        );
+
+        assert_damage(
+            &crate::Commit::deserialize(b"\xff").unwrap_err(),
+            "Commit deserialization failed",
+        );
+        assert_damage(
+            &crate::Tree::deserialize(b"\xff").unwrap_err(),
+            "Tree deserialization failed",
+        );
+        storage
+            .put(&format!("manifests/{}", oid.to_hex()), b"\xff")
+            .await
+            .unwrap();
+        assert_damage(
+            &db.read(&oid).await.unwrap_err(),
+            "Failed to deserialize chunk manifest",
+        );
+
+        // Not damage: a piece that is nowhere, and a refused download.
+        for text in [
+            "Failed to read base chunk x: not found loose or in packs: integrity check failed",
+            "Chunk integrity check failed for chunk x: refusing to store",
+            "object x could not be decoded: Decompression failed: task",
+        ] {
+            assert!(!is_damaged_data(&anyhow::anyhow!(text)), "{text}");
+        }
+    }
 }

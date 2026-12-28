@@ -60,8 +60,9 @@ struct CloneScan {
 /// Walk `tip`'s history as far as this clone holds it (#236). Types come from
 /// where an object is referenced (a version's folder, a folder entry's
 /// mode), never from guessing at its bytes. Reading an object checks its
-/// hash; one that is there but does not read back is deleted, so it can be
-/// written again. With `blobs` false only versions and folders are checked,
+/// hash; one whose stored bytes fail that check is deleted, so it can be
+/// written again. Any other failure (storage, a missing key) says nothing
+/// about the bytes: it stops the scan and deletes nothing. With `blobs` false only versions and folders are checked,
 /// so held file data is read once, in the final full pass. Memory: one set of
 /// the ids seen, and the missing ids.
 async fn scan_clone(odb: &ObjectDatabase, tip: &Oid, blobs: bool) -> Result<CloneScan> {
@@ -116,7 +117,10 @@ async fn scan_clone(odb: &ObjectDatabase, tip: &Oid, blobs: bool) -> Result<Clon
                     }),
                 };
                 if let Err(e) = read {
-                    tracing::warn!(%oid, err = %e, "resume: unreadable or damaged version or folder; fetching it again");
+                    if !takewhale_versioning::is_damaged_data(&e) {
+                        return Err(e.context(format!("resume stopped: cannot read {oid}")));
+                    }
+                    tracing::warn!(%oid, err = %e, "resume: damaged version or folder; fetching it again");
                     odb.delete_object(&oid).await?;
                     scan.damaged.push(oid);
                     scan.structure_complete = false;
@@ -141,7 +145,10 @@ async fn scan_clone(odb: &ObjectDatabase, tip: &Oid, blobs: bool) -> Result<Clon
                     // full size in memory, so it is left as it is.
                     Ok(None) => {}
                     Err(e) => {
-                        tracing::warn!(%oid, err = %e, "resume: unreadable or damaged file; fetching it again");
+                        if !takewhale_versioning::is_damaged_data(&e) {
+                            return Err(e.context(format!("resume stopped: cannot read {oid}")));
+                        }
+                        tracing::warn!(%oid, err = %e, "resume: damaged file; fetching it again");
                         odb.delete_object(&oid).await?;
                         scan.damaged.push(oid);
                         scan.missing.push(oid);
@@ -2708,5 +2715,133 @@ mod chunked_prefix_tests {
         body.extend_from_slice(&10_000_001u32.to_le_bytes());
         let err = read_chunked_prefix(&mut &body[..]).await.unwrap_err();
         assert!(err.to_string().contains("10000001 large files"), "{err}");
+    }
+}
+
+/// #236 (F4): a resumed clone deletes only what is damaged.
+#[cfg(test)]
+mod resume_scan_tests {
+    use super::scan_clone;
+    use std::sync::{Arc, Mutex};
+    use takewhale_storage::{StorageBackend, mock::MockBackend};
+    use takewhale_versioning::{
+        Commit, FileMode, ObjectDatabase, ObjectType, Oid, Signature, Tree, TreeEntry,
+    };
+
+    /// `get` of one key fails as a disk or network error would.
+    #[derive(Debug, Default)]
+    struct Flaky {
+        inner: MockBackend,
+        fail: Mutex<Option<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl StorageBackend for Flaky {
+        async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+            if self.fail.lock().unwrap().as_deref() == Some(key) {
+                anyhow::bail!("permission denied reading {key}");
+            }
+            self.inner.get(key).await
+        }
+        async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+            self.inner.put(key, data).await
+        }
+        async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+            self.inner.exists(key).await
+        }
+        async fn delete(&self, key: &str) -> anyhow::Result<()> {
+            self.inner.delete(key).await
+        }
+        async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+            self.inner.list_objects(prefix).await
+        }
+        async fn head(&self, key: &str) -> anyhow::Result<Option<u64>> {
+            self.inner.head(key).await
+        }
+    }
+
+    /// One commit of one file: `(storage, commit, tree, file)`.
+    async fn history() -> (Arc<Flaky>, Oid, Oid, Oid) {
+        let storage = Arc::new(Flaky::default());
+        let odb = ObjectDatabase::with_smart_compression(storage.clone(), 10);
+        let blob = odb
+            .write(ObjectType::Blob, &b"file data ".repeat(100))
+            .await
+            .unwrap();
+        let mut tree = Tree::new();
+        tree.add_entry(TreeEntry::new("a.txt".into(), FileMode::Regular, blob));
+        let tree = tree.write(&odb).await.unwrap();
+        let who = Signature::now("t".into(), "t@example.com".into());
+        let commit = Commit::new(tree, who.clone(), who, "c".into())
+            .write(&odb)
+            .await
+            .unwrap();
+        (storage, commit, tree, blob)
+    }
+
+    fn db(storage: &Arc<Flaky>) -> ObjectDatabase {
+        ObjectDatabase::with_smart_compression(storage.clone(), 10)
+    }
+
+    #[tokio::test]
+    async fn a_storage_error_stops_the_scan_and_keeps_the_object() {
+        let (storage, commit, tree, blob) = history().await;
+        for oid in [commit, tree, blob] {
+            let key = oid.to_hex();
+            *storage.fail.lock().unwrap() = Some(key.clone());
+            let err = scan_clone(&db(&storage), &commit, true)
+                .await
+                .err()
+                .expect("the scan must stop");
+            assert!(format!("{err:#}").contains("permission denied"), "{err:#}");
+            *storage.fail.lock().unwrap() = None;
+            assert!(storage.exists(&key).await.unwrap(), "deleted {key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sealed_object_without_its_key_is_kept() {
+        let (storage, commit, tree, blob) = history().await;
+        for oid in [commit, tree, blob] {
+            let key = oid.to_hex();
+            let plain = storage.get(&key).await.unwrap();
+            let sealed = takewhale_compression::SmartCompressor::new()
+                .with_key(takewhale_compression::EncryptionKey::from_bytes(vec![7; 32]).unwrap())
+                .seal_bytes(plain.clone())
+                .unwrap();
+            storage.put(&key, &sealed).await.unwrap();
+            let err = scan_clone(&db(&storage), &commit, true)
+                .await
+                .err()
+                .expect("the scan must stop");
+            assert!(format!("{err:#}").contains("no encryption key"), "{err:#}");
+            assert_eq!(storage.get(&key).await.unwrap(), sealed);
+            storage.put(&key, &plain).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_damaged_cut_or_empty_object_is_deleted() {
+        for damage in ["changed", "cut", "empty"] {
+            let (storage, commit, tree, blob) = history().await;
+            for oid in [blob, tree, commit] {
+                let key = oid.to_hex();
+                let mut bytes = storage.get(&key).await.unwrap();
+                match damage {
+                    "changed" => {
+                        let mid = bytes.len() / 2;
+                        bytes[mid] ^= 0xff;
+                    }
+                    "cut" => bytes.truncate(bytes.len() / 2),
+                    _ => bytes.clear(),
+                }
+                storage.put(&key, &bytes).await.unwrap();
+                let scan = scan_clone(&db(&storage), &commit, true)
+                    .await
+                    .unwrap_or_else(|e| panic!("{damage}: {e:#}"));
+                assert_eq!(scan.damaged, [oid], "{damage}");
+                assert!(!storage.exists(&key).await.unwrap(), "{damage}");
+            }
+        }
     }
 }

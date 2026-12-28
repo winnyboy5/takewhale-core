@@ -65,4 +65,5 @@ http = "1"
 takewhale-storage = { path = "../takewhale-storage" }
 # T5 sealing test: the process key is a set-once global, so it has its own test binary.
 takewhale-compression = { path = "../takewhale-compression" }
+async-trait.workspace = true
 takewhale-security = { path = "../takewhale-security" }
