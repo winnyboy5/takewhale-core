@@ -2,8 +2,8 @@
 // Copyright (C) 2025-2026 Aswin Krishnamoorthy
 
 //! #257: `chunk_intact_or_drop` keeps an intact chunk, and for a damaged one
-//! removes only a copy whose own bytes fail and, when its base is gone, the
-//! asked difference, so a download can store it again.
+//! removes only a copy whose own bytes fail. A difference whose base is gone
+//! stays until a download replaces it.
 
 #![allow(clippy::unwrap_used)]
 
@@ -132,7 +132,7 @@ async fn a_damaged_difference_goes_with_what_rests_on_it() {
     let c = chain().await;
     damage(&c, &format!("chunk-deltas/{}", c.mid.to_hex())).await;
     assert!(!c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
-    assert!(!here(&c, &c.leaf).await, "rests on the damaged one");
+    assert!(here(&c, &c.leaf).await, "only rests on the damaged one");
     assert!(!here(&c, &c.mid).await, "damaged");
     assert!(here(&c, &c.base).await, "intact, so kept");
     assert!(c.db.get_chunk(&c.base).await.is_ok());
@@ -223,7 +223,7 @@ async fn a_damaged_full_piece_takes_only_itself_and_the_asked_difference() {
     damage(&c, &format!("chunks/{}", c.base.to_hex())).await;
     assert!(!c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
     assert!(!here(&c, &c.base).await, "damaged");
-    assert!(!here(&c, &c.leaf).await, "asked for");
+    assert!(here(&c, &c.leaf).await, "kept until replaced");
     assert!(here(&c, &c.mid).await, "healthy difference");
 }
 
@@ -420,10 +420,7 @@ async fn a_healthy_difference_on_a_damaged_base_is_kept() {
     damage(&c, &base_key).await;
 
     assert!(!c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
-    assert!(
-        !here(&c, &c.leaf).await,
-        "asked for: it can be stored whole"
-    );
+    assert!(here(&c, &c.leaf).await, "kept until replaced");
 
     c.storage.put(&base_key, &good).await.unwrap();
     c.db.clear_cache().await;
@@ -453,4 +450,72 @@ async fn a_good_full_copy_serves_when_the_base_is_gone() {
         assert_eq!(c.db.get_chunk(&c.mid).await.unwrap(), mid);
         assert!(c.db.get_chunk(&asked).await.is_ok());
     }
+}
+
+/// Put a pack holding `content` under `id`, right or wrong.
+async fn pack(c: &Chain, id: Oid, content: &[u8]) {
+    let mut pack = takewhale_versioning::PackWriter::new();
+    pack.add_object(id, takewhale_versioning::ObjectType::Blob, content);
+    c.storage
+        .put("packs/test.pack", &pack.finalize())
+        .await
+        .unwrap();
+}
+
+/// The asked difference stays when its base is gone: the download may fail,
+/// and the base may come back.
+#[tokio::test]
+async fn a_difference_without_its_base_stays_until_replaced() {
+    let c = chain().await;
+    let mid = c.db.get_chunk(&c.mid).await.unwrap();
+    let base_key = format!("chunks/{}", c.base.to_hex());
+    let base = c.storage.get(&base_key).await.unwrap();
+    c.storage.delete(&base_key).await.unwrap();
+    c.db.clear_cache().await;
+
+    assert!(!c.db.chunk_intact_or_drop(&c.mid).await.unwrap());
+    c.storage.put(&base_key, &base).await.unwrap();
+    assert_eq!(c.db.get_chunk(&c.mid).await.unwrap(), mid);
+
+    // Or the piece is fetched whole instead.
+    c.storage.delete(&base_key).await.unwrap();
+    c.db.clear_cache().await;
+    assert!(!c.db.chunk_intact_or_drop(&c.mid).await.unwrap());
+    c.db.put_compressed_chunk(&c.mid, &mid).await.unwrap();
+    assert!(c.db.chunk_intact_or_drop(&c.mid).await.unwrap());
+    assert_eq!(c.db.get_chunk(&c.mid).await.unwrap(), mid);
+}
+
+/// A base that is only in a pack, and damaged there, must not hide a new full
+/// copy behind the old difference.
+#[tokio::test]
+async fn a_full_copy_replaces_a_difference_on_a_damaged_packed_base() {
+    let c = chain().await;
+    let mid = c.db.get_chunk(&c.mid).await.unwrap();
+    pack(&c, c.base, b"not the base").await;
+    c.storage
+        .delete(&format!("chunks/{}", c.base.to_hex()))
+        .await
+        .unwrap();
+    c.db.clear_cache().await;
+
+    c.db.put_compressed_chunk(&c.mid, &mid).await.unwrap();
+    c.db.clear_cache().await;
+    assert_eq!(c.db.get_chunk(&c.mid).await.unwrap(), mid);
+}
+
+/// The good full copy under a difference may be in a pack.
+#[tokio::test]
+async fn a_packed_full_copy_serves_when_the_base_is_gone() {
+    let c = chain().await;
+    let mid = c.db.get_chunk(&c.mid).await.unwrap();
+    pack(&c, c.mid, &mid).await;
+    c.storage
+        .delete(&format!("chunks/{}", c.base.to_hex()))
+        .await
+        .unwrap();
+    c.db.clear_cache().await;
+
+    assert!(c.db.chunk_intact_or_drop(&c.mid).await.unwrap());
+    assert_eq!(c.db.get_chunk(&c.mid).await.unwrap(), mid);
 }

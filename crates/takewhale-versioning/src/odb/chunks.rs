@@ -4115,11 +4115,11 @@ impl ObjectDatabase {
 
     /// `true`: `id` reads back. `false`: it does not, and can be stored again.
     ///
-    /// Only two kinds of stored copy are removed: one whose own bytes fail,
-    /// and `id`'s own difference when its base is gone, so it can be stored
-    /// whole. A difference that only rests on a damaged or missing member is
-    /// kept: it may be the only copy of unpushed work, and reads again once
-    /// that member is back. A read error removes nothing and is returned.
+    /// Only a stored copy whose own bytes fail is removed, or a difference
+    /// with a good full copy under it. A difference that only rests on a
+    /// damaged or missing member is kept: it may be the only copy of unpushed
+    /// work, and reads again once that member is back. Storing `id` whole
+    /// replaces it. A read error removes nothing and is returned.
     pub async fn chunk_intact_or_drop(&self, id: &Oid) -> anyhow::Result<bool> {
         // Each round removes a stored copy, at most one a member of a chain.
         for _ in 0..=super::CHAIN_WALK_CAP {
@@ -4136,7 +4136,7 @@ impl ObjectDatabase {
                         break;
                     }
                 }
-                if !uncovered && !self.remove_chunk_difference(id).await? {
+                if !uncovered {
                     return Ok(false);
                 }
                 continue;
@@ -4220,22 +4220,20 @@ impl ObjectDatabase {
         Ok(self.packed_copy_is_intact(id).await)
     }
 
-    /// Remove `id`'s difference; whether there was one. The `.meta` goes first,
-    /// so a failed delete cannot leave one that points at nothing.
-    async fn remove_chunk_difference(&self, id: &Oid) -> anyhow::Result<bool> {
+    /// Remove `id`'s difference. The `.meta` goes first, so a failed delete
+    /// cannot leave one that points at nothing.
+    async fn remove_chunk_difference(&self, id: &Oid) -> anyhow::Result<()> {
         let hex = id.to_hex();
-        let mut removed = false;
         for key in [
             format!("chunk-deltas/{hex}.meta"),
             format!("chunk-deltas/{hex}"),
         ] {
             if self.storage.exists(&key).await? {
                 self.storage.delete(&key).await?;
-                removed = true;
             }
         }
         self.base_chunk_cache.invalidate(id).await;
-        Ok(removed)
+        Ok(())
     }
 
     /// Like [`Self::chunk_exists`], but a chunk stored as a difference counts
@@ -4298,13 +4296,24 @@ impl ObjectDatabase {
     }
 
     /// Call only after a full copy of the chunk is stored and hash-checked: a
-    /// difference left behind with no base would still be read first. Its
-    /// payload stays. Kept when storage cannot say whether the chain is whole.
+    /// difference left behind that does not read would still be read first.
+    /// Its payload stays. Kept when storage cannot say whether the chain is
+    /// whole.
     pub(super) async fn drop_broken_delta(&self, id: &Oid) -> anyhow::Result<()> {
         let meta_key = format!("chunk-deltas/{}.meta", id.to_hex());
-        if self.storage.exists(&meta_key).await.unwrap_or(false)
-            && matches!(self.chunk_readable(id).await, Ok(false))
-        {
+        if !self.storage.exists(&meta_key).await.unwrap_or(false) {
+            return Ok(());
+        }
+        let broken = match self.chunk_readable(id).await {
+            Ok(true) => {
+                // A base that is there can still be damaged, as in a pack.
+                self.invalidate_cache(id).await;
+                self.get_chunk(id).await.is_err()
+            }
+            Ok(false) => true,
+            Err(_) => false,
+        };
+        if broken {
             self.storage.delete(&meta_key).await?;
         }
         Ok(())
