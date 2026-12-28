@@ -622,16 +622,7 @@ url = "{}"
             // Shared `chunks.lock` from the first chunk-exists check to the last
             // manifest write; dropped before any auto-gc.
             let chunks_lock = crate::chunks_lock::shared(&target_dir).await?;
-            let chunked_oids = if self.partial {
-                client
-                    .download_pack_streaming_filtered(
-                        &odb,
-                        vec![remote_ref.oid.clone()],
-                        vec![],
-                        Some(takewhale_protocol::FILTER_LARGE),
-                    )
-                    .await?
-            } else if resuming
+            let chunked_oids = if resuming
                 && remote_refs
                     .capabilities
                     .iter()
@@ -641,7 +632,18 @@ url = "{}"
                 // store (or stored damaged), not for everything again.
                 let tip = takewhale_versioning::Oid::from_hex(&remote_ref.oid)
                     .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
-                client.resume_clone_objects(&odb, &tip).await?
+                client
+                    .resume_clone_objects(&odb, &tip, self.partial)
+                    .await?
+            } else if self.partial {
+                client
+                    .download_pack_streaming_filtered(
+                        &odb,
+                        vec![remote_ref.oid.clone()],
+                        vec![],
+                        Some(takewhale_protocol::FILTER_LARGE),
+                    )
+                    .await?
             } else {
                 client
                     .pull_streaming(&odb, &remote_ref_name, vec![])

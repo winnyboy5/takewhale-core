@@ -768,7 +768,9 @@ impl ProtocolClient {
                 .download_pack_streaming_filtered(odb, want, Vec::new(), Some(crate::FILTER_LARGE))
                 .await?;
             if !chunked.is_empty() {
-                self.download_chunked_objects(odb, &chunked, |_, _, _| {})
+                // Held pieces are read back: a fetch cut before may have
+                // left a damaged one.
+                self.download_chunked_objects_with(true, odb, &chunked, |_, _, _| {})
                     .await?;
             }
         }
@@ -793,7 +795,18 @@ impl ProtocolClient {
     /// manifest is there: it goes to the large-file download, which fetches
     /// only the pieces still missing; the resumed clone downloads them with
     /// the held pieces read back, so a damaged one is fetched again (#257).
-    pub async fn resume_clone_objects(&self, odb: &ObjectDatabase, tip: &Oid) -> Result<Vec<Oid>> {
+    ///
+    /// With `partial`, only large files already held are returned. One that is
+    /// not there stays out, for checkout to fetch if it writes it: asked for by
+    /// id the server only names it, and the name goes to the promised list,
+    /// as after a partial clone that was not cut. A large file the
+    /// server's gc stored as a difference has no name to give and is sent.
+    pub async fn resume_clone_objects(
+        &self,
+        odb: &ObjectDatabase,
+        tip: &Oid,
+        partial: bool,
+    ) -> Result<Vec<Oid>> {
         // Versions and folders first: a cut almost always leaves some out,
         // and fetching them before checking file data means that data is
         // read only once.
@@ -854,10 +867,19 @@ impl ProtocolClient {
         let mut large = scan.large;
         for group in scan.missing.chunks(RESUME_GROUP) {
             let want = group.iter().map(Oid::to_hex).collect();
-            large.extend(
-                self.download_pack_streaming_filtered(odb, want, Vec::new(), None)
-                    .await?,
-            );
+            let named = self
+                .download_pack_streaming_filtered(odb, want, Vec::new(), None)
+                .await?;
+            if !partial {
+                large.extend(named);
+            } else if let Some(root) = self.promised_root.clone() {
+                // It waits on a file lock, so off the async workers.
+                tokio::task::spawn_blocking(move || {
+                    takewhale_versioning::partial::append_promised(&root, &named)
+                })
+                .await?
+                .context("recording the large files left on the server")?;
+            }
         }
         Ok(large)
     }

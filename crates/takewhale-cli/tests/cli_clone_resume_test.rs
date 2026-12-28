@@ -536,3 +536,128 @@ async fn a_cut_clone_resumes_from_an_older_server() {
     run(&cut, &["fsck"]);
     assert_eq!(tree_files(&cut), tree_files(&full));
 }
+
+/// Push a new version of the large file, so the first one is history that a
+/// partial clone leaves out.
+fn push_new_plate(url: &str) {
+    let parent = TempDir::new().unwrap();
+    let author = parent.path().join("author");
+    run(parent.path(), &["clone", url, author.to_str().unwrap()]);
+    fs::write(author.join("plate.exr"), noise(12 << 20, 78)).unwrap();
+    run(&author, &["add", "plate.exr"]);
+    run(&author, &["commit", "-m", "new plate"]);
+    run(&author, &["push", "origin", "--all"]);
+}
+
+async fn manifests(repo: &Path) -> Vec<String> {
+    let storage = takewhale_cli::repo::create_storage_backend(repo)
+        .await
+        .unwrap();
+    let mut keys = storage.list_objects("manifests/").await.unwrap();
+    keys.sort();
+    keys
+}
+
+/// #236: a cut partial clone resumes too: it fetches the rest, and the large
+/// files it leaves out stay left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_partial_clone_resumes_with_only_what_is_missing() {
+    let (server, _repos) = pushed_repo(true).await;
+    push_new_plate(&format!("{server}/media"));
+    let proxy = start_proxy(&server).await;
+    let url = format!("{}/media", proxy.url);
+    let parent = TempDir::new().unwrap();
+
+    let full = parent.path().join("full");
+    run(
+        parent.path(),
+        &["clone", "--partial", &url, full.to_str().unwrap()],
+    );
+    let full_bytes = proxy.received.swap(0, Ordering::SeqCst);
+
+    // Cut in the small files.
+    let cut = parent.path().join("cut");
+    proxy.cut_after.store(400_000, Ordering::SeqCst);
+    let args = ["clone", "--partial", &url, cut.to_str().unwrap()];
+    takewhale(parent.path()).args(args).assert().failure();
+    assert!(proxy.cut_done.load(Ordering::SeqCst), "the pack was cut");
+    let stored = object_files(&cut).len();
+    assert!(stored > 10, "{stored} objects stored before the cut");
+    proxy.received.swap(0, Ordering::SeqCst);
+
+    run(parent.path(), &args);
+    let resume_bytes = proxy.received.swap(0, Ordering::SeqCst);
+    println!("partial clone {full_bytes} B, resume {resume_bytes} B");
+    assert!(
+        resume_bytes + 200_000 < full_bytes,
+        "resume received {resume_bytes} B of a {full_bytes} B partial clone"
+    );
+    assert_eq!(
+        manifests(&cut).await,
+        manifests(&full).await,
+        "the old version of the large file stays left out"
+    );
+    assert_eq!(object_files(&cut).len(), object_files(&full).len());
+    run(&cut, &["fsck"]);
+    assert_eq!(tree_files(&cut), tree_files(&full));
+}
+
+/// #257: a piece a cut partial clone holds is damaged. With the large file's
+/// manifest there, the clone download reads it back; without it (cut while the
+/// checkout was fetching), the on-demand fetch does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_partial_resume_fetches_again_a_damaged_piece() {
+    let (server, _repos) = pushed_repo(true).await;
+    let url = format!("{server}/media");
+    for manifest_held in [true, false] {
+        let parent = TempDir::new().unwrap();
+        let cut = parent.path().join("cut");
+        let args = ["clone", "--partial", &url, cut.to_str().unwrap()];
+        run(parent.path(), &args);
+        let reference = tree_files(&cut);
+
+        let meta = cut.join(".takewhale");
+        fs::write(
+            meta.join("CLONE_IN_PROGRESS"),
+            format!("url={url}\nbranch=main\n"),
+        )
+        .unwrap();
+        for e in fs::read_dir(&cut).unwrap().flatten() {
+            if e.file_name() != ".takewhale" {
+                let p = e.path();
+                if p.is_dir() {
+                    fs::remove_dir_all(&p).unwrap();
+                } else {
+                    fs::remove_file(&p).unwrap();
+                }
+            }
+        }
+        let _ = fs::remove_file(meta.join("refs/heads/main"));
+        let _ = fs::remove_dir_all(meta.join("refs/remotes/origin"));
+        let held = manifests(&cut).await;
+        let storage = takewhale_cli::repo::create_storage_backend(&cut)
+            .await
+            .unwrap();
+        if !manifest_held {
+            for key in held {
+                storage.delete(&key).await.unwrap();
+            }
+        }
+        let chunks = storage.list_objects("chunks/").await.unwrap();
+        let victim = &chunks[chunks.len() / 2];
+        let mut bytes = storage.get(victim).await.unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xff;
+        storage.put(victim, &bytes).await.unwrap();
+        drop(storage);
+
+        let out = takewhale(parent.path()).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "manifest held: {manifest_held}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        run(&cut, &["fsck"]);
+        assert_eq!(tree_files(&cut), reference);
+    }
+}
