@@ -78,7 +78,7 @@ These change how `takewhale add` splits, compresses and stores files.
 | `TAKEWHALE_CDC_SEED` | the repository's `cdc_seed` setting | Seeds where chunk borders fall. `0` uses the old unseeded borders. |
 | `TAKEWHALE_CODEC_DETECT` | `1` (on) | Detects each chunk's file type to pick its compression. `0` treats every chunk as unknown. |
 | `TAKEWHALE_DELTA_ENABLED` | unset (differences on) | `0` or `false` stops `add` storing chunks as differences. Same as `add --no-delta`. `push` reads it too when it re-chunks old versions. |
-| `TAKEWHALE_DELTA_LEVEL` | `9` | Compression level for differences. Valid from 1 to 22. Other values log a warning and use 9. It was 19 before 0.9.1: 19 stores about 3 % less on real content but takes about half as long again and more memory (#239). |
+| `TAKEWHALE_DELTA_LEVEL` | `9` | Compression level for differences. Valid from 1 to 22. Other values log a warning and use 9. It was 19 before 0.9.1: 19 stores about 3 % less on real content but takes about half as long again and more memory (#239). Pieces over 4 MiB get a window that covers the whole piece at any level, and at level 9 or below a 2^22 hash table, so they keep their savings (#239). |
 | `TAKEWHALE_SIMILARITY_SEED_MAX_CHUNKS` | `256` | Most chunks scanned when looking for a similar chunk. |
 | `TAKEWHALE_PHASH` | `1` (on) | Computes an image fingerprint to find similar images. `0` turns off image differences. |
 | `TAKEWHALE_PHASH_MAX_MB` | `64` | Images larger than this many MiB get no fingerprint. |

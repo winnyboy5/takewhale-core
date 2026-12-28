@@ -49,6 +49,8 @@ const ZSTD_DICT_MAGIC: [u8; 2] = [0x5A, 0x44]; // "ZD"
 /// (-33 %), peak 730-820 MB; level 3 stored ~250 MB (+23 %), so it was
 /// dropped. A level-19 dictionary context took ~17 MB per encode, several at
 /// once. The default is 9; `TAKEWHALE_DELTA_LEVEL=19` restores the old one.
+/// Those files used pieces under 4 MiB; larger pieces need the window that
+/// [`LARGE_PIECE`] describes, or they lose their savings at level 9.
 const DEFAULT_ZSTD_DICT_LEVEL: i32 = 9;
 
 /// `TAKEWHALE_DELTA_LEVEL` overrides the delta compression level (1-22).
@@ -74,6 +76,19 @@ fn zstd_dict_level() -> i32 {
         }
     })
 }
+
+/// #239 (F2): pieces over this size get a window that spans base and target.
+///
+/// zstd uses only the last window's worth of a dictionary. Level 9 picks a
+/// 4 MiB window, so a piece over 4 MiB (files over 100 MB use pieces of up to
+/// 8 MiB) lost its savings: 20 small edits to an 8 MiB piece gave an 8.1 MB
+/// delta at level 9 against 0.8 KB at level 19. With the window raised to
+/// cover base and target and a 2^22 hash table, level 9 gives 0.9 KB for that
+/// piece in ~0.1 s, against ~0.9 s at level 19, and up to 8 MiB matches level
+/// 19 within a few percent. Pieces over 8 MiB still lose most of their savings
+/// at either level (a 16 MiB piece: ~8 MB), as in 0.9.0.
+const LARGE_PIECE: usize = 4 * 1024 * 1024;
+const LARGE_PIECE_HASH_LOG: u32 = 22;
 
 /// Magic bytes identifying the XOR-planes delta format
 const XOR_PLANES_MAGIC: [u8; 2] = [0x58, 0x50]; // "XP"
@@ -347,7 +362,23 @@ impl DeltaEncoder {
 
     /// Compress target using base as zstd dictionary
     fn compress_with_dict(base: &[u8], target: &[u8]) -> anyhow::Result<Vec<u8>> {
-        let mut encoder = zstd::bulk::Compressor::with_dictionary(zstd_dict_level(), base)?;
+        use zstd::zstd_safe::CParameter;
+        let level = zstd_dict_level();
+        let mut encoder = zstd::bulk::Compressor::with_dictionary(level, base)?;
+        if base.len().max(target.len()) > LARGE_PIECE {
+            // #239 (F2): see `LARGE_PIECE`. 2^27 is the most a streaming
+            // decoder accepts by default; chunk pieces are at most 64 MiB, and
+            // whole-object deltas here are under 5 MB.
+            let window_log = (base.len() + target.len())
+                .next_power_of_two()
+                .trailing_zeros()
+                .clamp(23, 27);
+            encoder.set_parameter(CParameter::WindowLog(window_log))?;
+            // Levels above the default keep their own, larger tables.
+            if level <= DEFAULT_ZSTD_DICT_LEVEL {
+                encoder.set_parameter(CParameter::HashLog(LARGE_PIECE_HASH_LOG))?;
+            }
+        }
         let compressed = encoder.compress(target)?;
         Ok(compressed)
     }
@@ -1024,6 +1055,41 @@ mod tests {
         let delta = forge_zp(base.len() as u64, 4, &[1, 2, 3]);
         let err = zp_apply(&base, &delta).unwrap_err();
         assert!(err.to_string().contains("exceeds"), "{err}");
+    }
+
+    /// #239 (F2): a piece over 4 MiB keeps its delta savings at the default
+    /// level. Level 9's own 4 MiB window gave a 4.2 MB delta for 20 small
+    /// edits to a 6 MiB piece and 8.1 MB for 8 MiB.
+    #[test]
+    fn a_large_piece_keeps_its_delta_savings() {
+        fn noise(n: usize, seed: u64) -> Vec<u8> {
+            let mut x = seed | 1;
+            (0..n)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    (x >> 24) as u8
+                })
+                .collect()
+        }
+        for mib in [5usize, 6, 8] {
+            let n = mib << 20;
+            let base = noise(n, mib as u64);
+            let mut target = base.clone();
+            for i in 0..20 {
+                let at = (i * 7919 * 1013) % (n - 16);
+                target[at..at + 8].copy_from_slice(b"EDITEDxx");
+            }
+            let bytes = DeltaEncoder::encode(&base, &target).to_bytes();
+            assert!(
+                bytes.len() < n / 10,
+                "{mib} MiB piece: {} byte delta",
+                bytes.len()
+            );
+            let delta = Delta::from_bytes(&bytes).unwrap();
+            assert_eq!(DeltaDecoder::apply(&base, &delta).unwrap(), target);
+        }
     }
 
     #[test]
