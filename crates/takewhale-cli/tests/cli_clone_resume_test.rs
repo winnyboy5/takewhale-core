@@ -446,6 +446,53 @@ async fn a_resume_completes_a_large_file_whose_manifest_landed_first() {
     assert_eq!(tree_files(&cut), tree_files(&reference));
 }
 
+/// #257: a piece of a large file that is on disk but damaged (a cut write, a
+/// bad sector) is read back by the resumed clone, dropped and fetched again,
+/// so the clone ends fsck-clean. Before, the piece only had to exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resume_fetches_again_a_damaged_piece_of_a_large_file() {
+    let (server, _repos) = pushed_repo(true).await;
+    let url = format!("{server}/media");
+    let parent = TempDir::new().unwrap();
+    let reference = parent.path().join("reference");
+    run(parent.path(), &["clone", &url, reference.to_str().unwrap()]);
+    let cut = parent.path().join("cut");
+    run(parent.path(), &["clone", &url, cut.to_str().unwrap()]);
+
+    let meta = cut.join(".takewhale");
+    fs::write(
+        meta.join("CLONE_IN_PROGRESS"),
+        format!("url={url}\nbranch=main\n"),
+    )
+    .unwrap();
+    for e in fs::read_dir(&cut).unwrap().flatten() {
+        if e.file_name() != ".takewhale" {
+            let p = e.path();
+            if p.is_dir() {
+                fs::remove_dir_all(&p).unwrap();
+            } else {
+                fs::remove_file(&p).unwrap();
+            }
+        }
+    }
+    let _ = fs::remove_file(meta.join("refs/heads/main"));
+    let _ = fs::remove_dir_all(meta.join("refs/remotes/origin"));
+    let storage = takewhale_cli::repo::create_storage_backend(&cut)
+        .await
+        .unwrap();
+    let chunks = storage.list_objects("chunks/").await.unwrap();
+    let victim = &chunks[chunks.len() / 2];
+    let mut bytes = storage.get(victim).await.unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xff;
+    storage.put(victim, &bytes).await.unwrap();
+    drop(storage);
+
+    run(parent.path(), &["clone", &url, cut.to_str().unwrap()]);
+    run(&cut, &["fsck"]);
+    assert_eq!(tree_files(&cut), tree_files(&reference));
+}
+
 /// #236: against a server without the structure mode, a resumed clone still
 /// completes the old way, fetching everything again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

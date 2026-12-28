@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (C) 2025-2026 Aswin Krishnamoorthy
+
+//! #257: `chunk_intact_or_drop` keeps an intact chunk, and for a damaged one
+//! drops the first bad member of its difference chain and all above it, so a
+//! download can store them again.
+
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+
+use takewhale_compression::Compressor;
+use takewhale_storage::{LocalBackend, StorageBackend};
+use takewhale_versioning::{DeltaEncoder, ObjectDatabase, Oid};
+use tempfile::TempDir;
+
+/// Fails `get` of one key with a plain read error, as a disk or network
+/// failure would; every other call goes to the local store.
+#[derive(Debug)]
+struct Flaky {
+    inner: LocalBackend,
+    fail: std::sync::Mutex<Option<String>>,
+}
+
+#[async_trait::async_trait]
+impl StorageBackend for Flaky {
+    async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+        if self.fail.lock().unwrap().as_deref() == Some(key) {
+            anyhow::bail!("permission denied reading {key}");
+        }
+        self.inner.get(key).await
+    }
+    async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+        self.inner.put(key, data).await
+    }
+    async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+        self.inner.exists(key).await
+    }
+    async fn delete(&self, key: &str) -> anyhow::Result<()> {
+        self.inner.delete(key).await
+    }
+    async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+        self.inner.list_objects(prefix).await
+    }
+    async fn head(&self, key: &str) -> anyhow::Result<Option<u64>> {
+        self.inner.head(key).await
+    }
+}
+
+struct Chain {
+    _dir: TempDir,
+    storage: Arc<Flaky>,
+    db: ObjectDatabase,
+    base: Oid,
+    mid: Oid,
+    leaf: Oid,
+}
+
+async fn chain() -> Chain {
+    let dir = TempDir::new().unwrap();
+    let storage = Arc::new(Flaky {
+        inner: LocalBackend::new(dir.path()).await.unwrap(),
+        fail: std::sync::Mutex::new(None),
+    });
+    let db = ObjectDatabase::new(storage.clone(), 100);
+    let first = b"the full chunk at the end of the chain ".repeat(64);
+    let second = [first.as_slice(), b"one".as_slice()].concat();
+    let third = [second.as_slice(), b"two".as_slice()].concat();
+    db.put_compressed_chunk(&Oid::hash(&first), &first)
+        .await
+        .unwrap();
+    for (base, target) in [(&first, &second), (&second, &third)] {
+        let delta = takewhale_compression::ZlibCompressor::default_level()
+            .compress(&DeltaEncoder::encode(base, target).to_bytes())
+            .unwrap();
+        db.write_chunk_delta(&Oid::hash(target), &Oid::hash(base), &delta)
+            .await
+            .unwrap();
+    }
+    Chain {
+        _dir: dir,
+        storage,
+        db,
+        base: Oid::hash(&first),
+        mid: Oid::hash(&second),
+        leaf: Oid::hash(&third),
+    }
+}
+
+async fn damage(c: &Chain, key: &str) {
+    let mut bytes = c.storage.get(key).await.unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xff;
+    c.storage.put(key, &bytes).await.unwrap();
+    c.db.clear_cache().await;
+}
+
+async fn here(c: &Chain, id: &Oid) -> bool {
+    c.db.chunk_exists(id).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_intact_chain_is_kept() {
+    let c = chain().await;
+    assert!(c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
+    for id in [c.base, c.mid, c.leaf] {
+        assert!(here(&c, &id).await);
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_difference_goes_with_what_rests_on_it() {
+    let c = chain().await;
+    damage(&c, &format!("chunk-deltas/{}", c.mid.to_hex())).await;
+    assert!(!c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
+    assert!(!here(&c, &c.leaf).await, "rests on the damaged one");
+    assert!(!here(&c, &c.mid).await, "damaged");
+    assert!(here(&c, &c.base).await, "intact, so kept");
+    assert!(c.db.get_chunk(&c.base).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_dropped_difference_can_be_stored_again() {
+    let c = chain().await;
+    damage(&c, &format!("chunk-deltas/{}", c.leaf.to_hex())).await;
+    assert!(!c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
+    assert!(here(&c, &c.mid).await, "only the damaged leaf goes");
+    let second = c.db.get_chunk(&c.mid).await.unwrap();
+    let third = [second.as_slice(), b"two".as_slice()].concat();
+    let delta = takewhale_compression::ZlibCompressor::default_level()
+        .compress(&DeltaEncoder::encode(&second, &third).to_bytes())
+        .unwrap();
+    c.db.write_chunk_delta(&c.leaf, &c.mid, &delta).await.unwrap();
+    assert!(c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
+    assert_eq!(c.db.get_chunk(&c.leaf).await.unwrap(), third);
+}
+
+#[tokio::test]
+async fn a_chain_too_deep_to_read_is_left_alone() {
+    let c = chain().await;
+    let mut prev = c.db.get_chunk(&c.leaf).await.unwrap();
+    let mut ids = vec![c.leaf];
+    for i in 0..12u8 {
+        let next = [prev.as_slice(), &[i]].concat();
+        let delta = takewhale_compression::ZlibCompressor::default_level()
+            .compress(&DeltaEncoder::encode(&prev, &next).to_bytes())
+            .unwrap();
+        // Written as on disk from before the depth guard: meta and payload.
+        c.storage
+            .put(&format!("chunk-deltas/{}", Oid::hash(&next).to_hex()), &delta)
+            .await
+            .unwrap();
+        c.storage
+            .put(
+                &format!("chunk-deltas/{}.meta", Oid::hash(&next).to_hex()),
+                format!("base:{}", Oid::hash(&prev).to_hex()).as_bytes(),
+            )
+            .await
+            .unwrap();
+        ids.push(Oid::hash(&next));
+        prev = next;
+    }
+    let top = *ids.last().unwrap();
+    assert!(c.db.get_chunk(&top).await.is_err(), "fixture: too deep to read");
+    assert!(c.db.chunk_intact_or_drop(&top).await.unwrap(), "not damage");
+    for id in ids {
+        assert!(here(&c, &id).await, "nothing deleted");
+    }
+}
+
+#[tokio::test]
+async fn a_read_error_deletes_nothing() {
+    let c = chain().await;
+    for key in [
+        format!("chunk-deltas/{}", c.mid.to_hex()),
+        format!("chunks/{}", c.base.to_hex()),
+        format!("chunk-deltas/{}.meta", c.mid.to_hex()),
+    ] {
+        *c.storage.fail.lock().unwrap() = Some(key.clone());
+        let got = c.db.chunk_intact_or_drop(&c.leaf).await;
+        *c.storage.fail.lock().unwrap() = None;
+        assert!(got.is_err(), "{key}: storage could not answer, so no verdict");
+        for id in [c.base, c.mid, c.leaf] {
+            assert!(here(&c, &id).await, "{key}: nothing deleted");
+        }
+        assert!(c.db.chunk_intact_or_drop(&c.leaf).await.unwrap(), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_full_piece_takes_the_whole_chain() {
+    let c = chain().await;
+    damage(&c, &format!("chunks/{}", c.base.to_hex())).await;
+    assert!(!c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
+    for id in [c.base, c.mid, c.leaf] {
+        assert!(!here(&c, &id).await);
+    }
+}
+
+#[tokio::test]
+async fn an_absent_chunk_is_not_intact_and_nothing_goes() {
+    let c = chain().await;
+    assert!(!c.db.chunk_intact_or_drop(&Oid::hash(b"absent")).await.unwrap());
+    assert!(here(&c, &c.leaf).await);
+}

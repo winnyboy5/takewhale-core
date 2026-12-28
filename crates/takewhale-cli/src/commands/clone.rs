@@ -716,7 +716,10 @@ url = "{}"
                 let chunk_pb = progress.download_bar("Downloading large files", 0);
 
                 let chunk_pb_ref = chunk_pb.clone();
-                let download = client.download_chunked_objects(
+                // #257: a resumed clone reads back the chunks it already
+                // has, so one damaged before the cut is fetched again.
+                let download = client.download_chunked_objects_with(
+                    resuming,
                     &odb,
                     &chunked_oids,
                     move |bytes_done, bytes_total, msg| {

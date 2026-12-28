@@ -784,8 +784,8 @@ impl ProtocolClient {
     /// (atomically) as it arrives, so a second interruption resumes again
     /// from there. A large file is never taken as complete because its
     /// manifest is there: it goes to the large-file download, which fetches
-    /// only the pieces still missing. Pieces already here are taken as they
-    /// are; checking them is a separate gap, shared with a normal clone.
+    /// only the pieces still missing; the resumed clone downloads them with
+    /// the held pieces read back, so a damaged one is fetched again (#257).
     pub async fn resume_clone_objects(&self, odb: &ObjectDatabase, tip: &Oid) -> Result<Vec<Oid>> {
         // Versions and folders first: a cut almost always leaves some out,
         // and fetching them before checking file data means that data is
@@ -1147,7 +1147,30 @@ impl ProtocolClient {
         // media bytes — the long one — able to hang forever.
         super::with_pull_deadline(
             "chunk download",
-            self.download_chunked_objects_inner(odb, chunked_oids, on_progress),
+            self.download_chunked_objects_inner(odb, chunked_oids, on_progress, false),
+        )
+        .await
+    }
+
+    /// [`Self::download_chunked_objects`], and with `check_held` it also reads
+    /// back every chunk it already holds and fetches again any that does not
+    /// rebuild to its id (#257). For a resumed clone, where a cut write may
+    /// have left damage; a plain pull only checks that a chunk is there, since
+    /// reading every held chunk back would cost a full read of each file it
+    /// updates. Memory: at most four chunks being rebuilt at once, process-wide.
+    pub async fn download_chunked_objects_with<F>(
+        &self,
+        check_held: bool,
+        odb: &ObjectDatabase,
+        chunked_oids: &[Oid],
+        on_progress: F,
+    ) -> Result<(usize, u64)>
+    where
+        F: FnMut(u64, u64, &str),
+    {
+        super::with_pull_deadline(
+            "chunk download",
+            self.download_chunked_objects_inner(odb, chunked_oids, on_progress, check_held),
         )
         .await
     }
@@ -1157,6 +1180,7 @@ impl ProtocolClient {
         odb: &ObjectDatabase,
         chunked_oids: &[Oid],
         mut on_progress: F,
+        check_held: bool,
     ) -> Result<(usize, u64)>
     where
         F: FnMut(u64, u64, &str),
@@ -1274,13 +1298,13 @@ impl ProtocolClient {
                                 .map(|id| async move {
                                     // #235: local work counts as progress too.
                                     crate::client::note_progress();
-                                    if odb.chunk_readable(&id).await.unwrap_or(false) {
+                                    if held_and_whole(odb, &id, check_held).await {
                                         None
                                     } else {
                                         Some(id)
                                     }
                                 })
-                                .buffer_unordered(64)
+                                .buffer_unordered(if check_held { CHECK_SLOTS } else { 64 })
                                 .filter_map(|x| async move { x })
                                 .collect()
                                 .await;
@@ -1319,13 +1343,13 @@ impl ProtocolClient {
                     .map(|id| async move {
                         // #235: local work counts as progress too.
                         crate::client::note_progress();
-                        if odb.chunk_readable(&id).await.unwrap_or(false) {
+                        if held_and_whole(odb, &id, check_held).await {
                             None
                         } else {
                             Some(id)
                         }
                     })
-                    .buffer_unordered(64)
+                    .buffer_unordered(if check_held { CHECK_SLOTS } else { 64 })
                     .filter_map(|x| async move { x })
                     .collect()
                     .await;
@@ -1853,6 +1877,27 @@ impl ProtocolClient {
             b.summary();
         }
         Ok((total_chunks_downloaded, total_net_bytes))
+    }
+}
+
+/// How many held chunks a checked download reads back at once, across all
+/// its files (a chunk can be up to 64 MiB, rebuilt from its differences).
+const CHECK_SLOTS: usize = 4;
+static CHECK_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(CHECK_SLOTS);
+
+/// Whether chunk `id` can be skipped: it is here, and with `check` it also
+/// reads back to its id (a damaged one is dropped so it is fetched again; one
+/// that storage could not read is fetched again too, and overwrites).
+async fn held_and_whole(odb: &ObjectDatabase, id: &Oid, check: bool) -> bool {
+    if check {
+        let Ok(_permit) = CHECK_PERMITS.acquire().await else {
+            return false;
+        };
+        ObjectDatabase::one_pass(odb.chunk_intact_or_drop(id))
+            .await
+            .unwrap_or(false)
+    } else {
+        odb.chunk_readable(id).await.unwrap_or(false)
     }
 }
 

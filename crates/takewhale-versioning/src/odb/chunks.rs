@@ -4095,6 +4095,80 @@ impl ObjectDatabase {
         Ok(guard.as_ref().is_some_and(|set| set.contains(chunk_id)))
     }
 
+    /// #257: whether chunk `id` is here and reads back intact. A chunk that
+    /// is there but whose stored bytes do not rebuild to its id is damaged:
+    /// the first member of its difference chain that fails (counted from the
+    /// full piece up) is deleted, with every member that rests on it, so a
+    /// download can store them again. `Ok(true)`: intact. `Ok(false)`: absent,
+    /// or damaged and dropped. `Err`: storage could not answer, and nothing
+    /// was deleted, since a read error says nothing about the bytes. A chain
+    /// this build refuses (too deep, a loop) counts as intact, as before.
+    /// Memory: one chunk being rebuilt per call (its bytes and one difference).
+    pub async fn chunk_intact_or_drop(&self, id: &Oid) -> anyhow::Result<bool> {
+        if !self.chunk_readable(id).await? {
+            return Ok(false);
+        }
+        match self.get_chunk(id).await {
+            Ok(_) => return Ok(true),
+            Err(e) => match read_failure(&e) {
+                ReadFailure::Damaged => {}
+                ReadFailure::Shape => return Ok(true),
+                ReadFailure::Other => return Err(e),
+            },
+        }
+        // Leaf first: id, its base, that base's base, ... the full piece.
+        let mut chain = vec![*id];
+        while chain.len() <= super::CHAIN_WALK_CAP {
+            let meta = format!("chunk-deltas/{}.meta", chain[chain.len() - 1].to_hex());
+            let bytes = match self.storage.get(&meta).await {
+                Ok(b) => b,
+                Err(e) if is_plain_not_found(&e) => break,
+                Err(e) => return Err(e),
+            };
+            let next = String::from_utf8_lossy(&bytes)
+                .strip_prefix("base:")
+                .and_then(|h| Oid::from_hex(h.trim()).ok());
+            match next {
+                Some(next) if !chain.contains(&next) => chain.push(next),
+                // A bad meta is damage of that member: it goes with the rest.
+                _ => break,
+            }
+        }
+        // The lowest member that fails as damage, and all above it, go.
+        let mut first_bad = None;
+        for (i, member) in chain.iter().enumerate().rev() {
+            if let Err(e) = self.get_chunk(member).await {
+                match read_failure(&e) {
+                    ReadFailure::Damaged => {
+                        first_bad = Some(i);
+                        break;
+                    }
+                    ReadFailure::Shape => return Ok(true),
+                    ReadFailure::Other => return Err(e),
+                }
+            }
+        }
+        // The first read failed and this pass found nothing: say so, drop nothing.
+        let Some(first_bad) = first_bad else {
+            anyhow::bail!("chunk {id} failed one read and then read back intact");
+        };
+        for member in &chain[..=first_bad] {
+            let hex = member.to_hex();
+            for key in [
+                format!("chunks/{hex}"),
+                format!("chunk-deltas/{hex}"),
+                format!("chunk-deltas/{hex}.meta"),
+            ] {
+                if self.storage.exists(&key).await? {
+                    self.storage.delete(&key).await?;
+                }
+            }
+            self.base_chunk_cache.invalidate(member).await;
+            tracing::warn!(chunk = %member, "damaged chunk removed; it will be fetched again");
+        }
+        Ok(false)
+    }
+
     /// Like [`Self::chunk_exists`], but a chunk stored as a difference counts
     /// only when its chain ends in a complete piece that is there, loose or in
     /// a pack. `Err` means storage could not answer, never "not there".
@@ -6204,5 +6278,44 @@ mod chunk_readable_tests {
 
         assert!(!odb.chunk_readable(&id).await.unwrap());
         assert!(odb.chunk_readable_with(&id, |o| *o == base).await.unwrap());
+    }
+}
+
+/// #257: why a chunk read failed. Only stored bytes that fail their own
+/// check count as damage; a storage error or a refused chain shape says
+/// nothing about them, so nothing is deleted for those.
+enum ReadFailure {
+    Damaged,
+    Shape,
+    Other,
+}
+
+fn read_failure(e: &anyhow::Error) -> ReadFailure {
+    let text = format!("{e:#}");
+    if text.contains("chain too deep") || text.contains("Circular reference") {
+        return ReadFailure::Shape;
+    }
+    // A keyed repo opened without its key fails to decompress too, but its
+    // bytes are fine.
+    if text.contains("no encryption key is configured") {
+        return ReadFailure::Other;
+    }
+    // Messages built by `get_chunk_limited` and `apply_stored_delta` for
+    // bytes that were read and are wrong.
+    const DAMAGE: &[&str] = &[
+        "failed integrity check",
+        "Failed to decompress base chunk",
+        "Failed to decompress chunk delta",
+        "Failed to parse chunk delta",
+        "Failed to apply chunk delta",
+        "Invalid chunk delta meta",
+        "Invalid base OID in chunk delta meta",
+        "chunk delta declares a",
+        "Reconstructed chunk size",
+    ];
+    if DAMAGE.iter().any(|d| text.contains(d)) {
+        ReadFailure::Damaged
+    } else {
+        ReadFailure::Other
     }
 }
