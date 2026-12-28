@@ -148,7 +148,7 @@ There is no `[compression]` table in the config file. Delta has three environmen
 
 | Variable | What it does | Default |
 |---|---|---|
-| `TAKEWHALE_DELTA_LEVEL` | zstd level for deltas. Valid 1 to 22 | `19` |
+| `TAKEWHALE_DELTA_LEVEL` | zstd level for deltas. Valid 1 to 22 | `9` |
 | `TAKEWHALE_DELTA_ENABLED` | `0` or `false` turns delta off for `add`, like `--no-delta` | unset (delta on) |
 | `TAKEWHALE_TENSOR_DELTA` | `1` stores `.safetensors` versions as special float deltas | unset (off) |
 

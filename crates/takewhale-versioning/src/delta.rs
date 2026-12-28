@@ -42,10 +42,14 @@ const ZSTD_DICT_MAGIC: [u8; 2] = [0x5A, 0x44]; // "ZD"
 /// `add` wall at one worker. zstd's own default is 3, and 19 is two steps off
 /// the 22 maximum.
 ///
-/// Left at 19 because storage savings are this project's differentiator and
-/// lowering it silently would trade them away. It is now a knob so the
-/// ratio-versus-CPU curve can be measured on real data instead of asserted.
-const DEFAULT_ZSTD_DICT_LEVEL: i32 = 19;
+/// #239 measured the curve on real content: 40 files of 8 MB cut from real
+/// source code and binaries, each saved 5 times with small edits (1.6 GB),
+/// several runs per level. Level 19 stored ~203 MB in ~90 s, peak ~1.0 GB;
+/// level 9 stored ~209 MB (+3 %, about the run-to-run spread) in ~61 s
+/// (-33 %), peak 730-820 MB; level 3 stored ~250 MB (+23 %), so it was
+/// dropped. A level-19 dictionary context took ~17 MB per encode, several at
+/// once. The default is 9; `TAKEWHALE_DELTA_LEVEL=19` restores the old one.
+const DEFAULT_ZSTD_DICT_LEVEL: i32 = 9;
 
 /// `TAKEWHALE_DELTA_LEVEL` overrides the delta compression level (1-22).
 ///
@@ -837,15 +841,22 @@ mod tests {
 
     #[test]
     fn test_zd_wire_bytes_golden() {
-        let delta = DeltaEncoder::encode(
-            b"The quick brown fox jumps over the lazy dog",
-            b"The quick brown cat jumps over the lazy dog today",
-        );
+        let base = b"The quick brown fox jumps over the lazy dog";
+        let target = b"The quick brown cat jumps over the lazy dog today";
+        // Written at the default level (9 since #239).
+        let delta = DeltaEncoder::encode(base, target);
         let expected: &[u8] = &[
+            90, 68, 43, 49, 40, 181, 47, 253, 32, 49, 141, 0, 0, 72, 99, 97, 116, 32, 116, 111,
+            100, 97, 121, 2, 0, 0, 28, 135, 40, 32,
+        ];
+        assert_eq!(delta.to_bytes(), expected);
+        // What level 19 wrote before #239 still reads back.
+        let level_19: &[u8] = &[
             90, 68, 43, 49, 40, 181, 47, 253, 32, 49, 149, 0, 0, 80, 84, 99, 97, 116, 32, 116, 111,
             100, 97, 121, 2, 0, 0, 28, 215, 169, 43,
         ];
-        assert_eq!(delta.to_bytes(), expected);
+        let old = Delta::from_bytes(level_19).unwrap();
+        assert_eq!(DeltaDecoder::apply(base, &old).unwrap(), target);
     }
 
     #[test]
