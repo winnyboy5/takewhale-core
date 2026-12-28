@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **A cut pull or clone no longer leaves a large file that looks complete
+  (#256).** A large file's list of pieces is stored only after every piece
+  is stored, so a cut leaves it to be fetched again.
+- **A resumed clone fetches again a damaged piece it already holds (#257).**
+  Pieces on disk are read back, and one that fails its check is dropped and
+  downloaded again; a read error deletes nothing. A plain pull still only
+  checks that a piece is there; `fsck --repair` restores a damaged one.
 - **`add` uses much less memory (#239, #252).** Adding many small files no
   longer holds a task for every file at once (100,000 files: 811 MB down to
   392 MB). Differences between similar versions are now compressed at zstd
