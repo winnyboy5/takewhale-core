@@ -6350,6 +6350,7 @@ fn read_failure(e: &anyhow::Error) -> ReadFailure {
         // Whole objects and large files.
         "Object integrity check failed",
         "Chunk integrity check failed",
+        "Pack object integrity check failed",
         "Commit deserialization failed",
         "Tree deserialization failed",
         "Failed to deserialize chunk manifest",

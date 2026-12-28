@@ -719,14 +719,8 @@ impl FsckChecker {
             Err(e) => {
                 let error_msg = e.to_string();
 
-                // Classify the error based on error message
-                // Match "integrity check", not "integrity check failed": the
-                // ODB phrases these both ways ("Chunk integrity check failed
-                // for ..." but "base chunk {} failed integrity check: ..."),
-                // and the stricter substring silently classified the second
-                // form as InvalidFormat — non-repairable — so chunk corruption
-                // detected via the delta-base guard could never be repaired.
-                if error_msg.contains("integrity check") {
+                // One classifier for every reader of damaged bytes.
+                if crate::is_damaged_data(&e) {
                     // FS-2: when the corruption is in a *chunk*, the failing
                     // object here is the manifest that references it. Tagging
                     // the issue with the manifest OID sent `repair` at the
@@ -2450,10 +2444,9 @@ impl FsckRepair {
         let stored = !pieces.is_empty();
         let classify = |e: &anyhow::Error| {
             let msg = format!("{e:#}");
-            let lower = msg.to_lowercase();
-            if lower.contains("integrity check") {
+            if crate::is_damaged_data(e) {
                 Health::Damaged
-            } else if !stored && lower.contains("not found") {
+            } else if !stored && msg.to_lowercase().contains("not found") {
                 Health::Missing
             } else {
                 Health::Unknown(msg)
@@ -2501,14 +2494,16 @@ impl FsckRepair {
     }
 
     /// The stored pieces of a damaged object, as (quarantine kind, storage key).
-    /// A chunk wins over a same-id loose object, as it always did here.
+    /// A chunk wins over a same-id loose object, as it always did here. A
+    /// difference comes before the full copy under it (reads prefer the
+    /// difference), its `.meta` first.
     async fn stored_pieces(&self, oid: &Oid) -> Vec<(&'static str, String)> {
         let hex = oid.to_hex();
         let mut pieces = Vec::new();
         for (kind, key) in [
-            ("chunk", format!("chunks/{hex}")),
             ("chunk-delta-meta", format!("chunk-deltas/{hex}.meta")),
             ("chunk-delta", format!("chunk-deltas/{hex}")),
+            ("chunk", format!("chunks/{hex}")),
             ("blob-delta-meta", format!("deltas/{hex}.meta")),
             ("blob-delta", format!("deltas/{hex}")),
         ] {
@@ -2792,7 +2787,25 @@ impl FsckRepair {
             other => other,
         };
 
+        let has_difference = pieces.iter().any(|(k, _)| *k == "chunk-delta-meta");
         for (kind, key) in &pieces {
+            // With the difference gone, reads use the full copy under it: a
+            // good one is the repair, and it stays.
+            if *kind == "chunk" && has_difference {
+                match self.health(oid).await {
+                    Health::Healthy => {
+                        out.restored.push(*oid);
+                        return Ok(());
+                    }
+                    Health::Unknown(why) => {
+                        out.errors.push(format!(
+                            "{oid}: its full copy could not be checked ({why}); left in place, run repair again"
+                        ));
+                        return Ok(());
+                    }
+                    Health::Damaged | Health::Missing => {}
+                }
+            }
             if let Err(e) = self.quarantine(kind, key, oid).await {
                 // Explicit, never silent. No restore is attempted: a piece
                 // that stayed in place would shadow or be overwritten by a

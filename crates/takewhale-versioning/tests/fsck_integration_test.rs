@@ -1021,7 +1021,8 @@ async fn test_fsck_repair_reports_a_partly_failed_quarantine() {
     assert!(done.restored.is_empty() && done.quarantined.is_empty());
     // Nothing was lost: piece 1 is in quarantine, piece 2 is still in the store
     // and also copied to quarantine before the failed delete.
-    assert!(repo.storage.exists(&meta_key).await.unwrap());
+    let full_key = format!("chunks/{}", chunk.to_hex());
+    assert!(repo.storage.exists(&full_key).await.unwrap());
     let kept = snapshot(&repo.root.join(".takewhale/quarantine"));
     assert_eq!(kept.len(), 2, "{kept:?}");
 }

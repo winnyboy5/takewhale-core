@@ -841,6 +841,7 @@ impl ObjectDatabase {
     /// when you want to force a fresh read from storage.
     pub async fn invalidate_cache(&self, oid: &Oid) {
         self.cache.invalidate(oid).await;
+        self.base_chunk_cache.invalidate(oid).await;
     }
 
     /// Delete a loose object's storage entry and drop it from the cache.
