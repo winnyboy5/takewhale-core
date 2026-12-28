@@ -4095,30 +4095,63 @@ impl ObjectDatabase {
         Ok(guard.as_ref().is_some_and(|set| set.contains(chunk_id)))
     }
 
-    /// #257: whether chunk `id` is here and reads back intact. A chunk that
-    /// is there but whose stored bytes do not rebuild to its id is damaged.
-    /// From the first member of its difference chain that fails (counted from
-    /// the full piece up), each member that no longer reads back loses its
-    /// difference, and its full copy too only if that copy is damaged itself,
-    /// so a download can store what is missing. `Ok(true)`: it reads back.
-    /// `Ok(false)`: absent, or damaged and dropped. `Err`: storage could not
-    /// answer or delete; a read error says nothing about the bytes, so nothing
-    /// more is deleted. A chain this build refuses (too deep, a loop) counts
-    /// as intact, as before.
-    /// Memory: one chunk being rebuilt per call (its bytes and one difference).
+    /// `true`: `id` reads back. `false`: it does not, and can be stored again.
+    ///
+    /// Only two kinds of stored copy are removed: one whose own bytes fail,
+    /// and `id`'s own difference when its base is gone, so it can be stored
+    /// whole. A difference that only rests on a damaged or missing member is
+    /// kept: it may be the only copy of unpushed work, and reads again once
+    /// that member is back. A read error removes nothing and is returned.
     pub async fn chunk_intact_or_drop(&self, id: &Oid) -> anyhow::Result<bool> {
-        if !self.chunk_readable(id).await? {
-            return Ok(false);
-        }
-        match self.get_chunk(id).await {
-            Ok(_) => return Ok(true),
-            Err(e) => match read_failure(&e) {
+        // Each round removes a stored copy, at most one a member of a chain.
+        for _ in 0..=super::CHAIN_WALK_CAP {
+            if !self.chunk_readable(id).await? {
+                // A difference whose base is gone hides a good full copy
+                // under it: the difference goes, the copy serves.
+                let mut uncovered = false;
+                for member in self.chunk_chain(id).await? {
+                    if !self.chunk_readable(&member).await?
+                        && self.has_good_full_copy(&member).await?
+                    {
+                        self.remove_chunk_difference(&member).await?;
+                        uncovered = true;
+                        break;
+                    }
+                }
+                if !uncovered && !self.remove_chunk_difference(id).await? {
+                    return Ok(false);
+                }
+                continue;
+            }
+            let Err(e) = self.get_chunk(id).await else {
+                return Ok(true);
+            };
+            match read_failure(&e) {
                 ReadFailure::Damaged => {}
                 ReadFailure::Shape => return Ok(true),
                 ReadFailure::Other => return Err(e),
-            },
+            }
+            let Some(bad) = self.lowest_bad_chunk(id).await? else {
+                anyhow::bail!("chunk {id} failed one read and then read back intact");
+            };
+            self.remove_chunk_difference(&bad).await?;
+            // With the difference gone, this read checks the full copy alone.
+            let full = format!("chunks/{}", bad.to_hex());
+            if self.storage.exists(&full).await?
+                && let Err(e) = self.get_chunk(&bad).await
+            {
+                match read_failure(&e) {
+                    ReadFailure::Damaged => self.storage.delete(&full).await?,
+                    _ => return Err(e),
+                }
+            }
+            tracing::warn!(chunk = %bad, "damaged stored copy of a chunk removed");
         }
-        // Leaf first: id, its base, that base's base, ... the full piece.
+        anyhow::bail!("chunk {id} is still damaged after its chain was cleared")
+    }
+
+    /// Leaf first: `id`, its base, that base's base, ... the full piece.
+    async fn chunk_chain(&self, id: &Oid) -> anyhow::Result<Vec<Oid>> {
         let mut chain = vec![*id];
         while chain.len() <= super::CHAIN_WALK_CAP {
             let meta = format!("chunk-deltas/{}.meta", chain[chain.len() - 1].to_hex());
@@ -4132,76 +4165,57 @@ impl ObjectDatabase {
                 .and_then(|h| Oid::from_hex(h.trim()).ok());
             match next {
                 Some(next) if !chain.contains(&next) => chain.push(next),
-                // A bad meta is damage of that member: it goes with the rest.
                 _ => break,
             }
         }
-        // The lowest member that fails as damage, and all above it, go.
-        let mut first_bad = None;
-        for (i, member) in chain.iter().enumerate().rev() {
-            if let Err(e) = self.get_chunk(member).await {
+        Ok(chain)
+    }
+
+    /// The lowest member of `id`'s chain whose own stored bytes fail. One that
+    /// only rests on a missing member is not that.
+    async fn lowest_bad_chunk(&self, id: &Oid) -> anyhow::Result<Option<Oid>> {
+        for member in self.chunk_chain(id).await?.into_iter().rev() {
+            if let Err(e) = self.get_chunk(&member).await {
                 match read_failure(&e) {
-                    ReadFailure::Damaged => {
-                        first_bad = Some(i);
-                        break;
-                    }
-                    ReadFailure::Shape => return Ok(true),
-                    ReadFailure::Other => return Err(e),
+                    ReadFailure::Damaged => return Ok(Some(member)),
+                    ReadFailure::Shape => {}
+                    ReadFailure::Other if self.chunk_readable(&member).await? => return Err(e),
+                    ReadFailure::Other => {}
                 }
             }
         }
-        // The first read failed and this pass found nothing: say so, drop nothing.
-        let Some(first_bad) = first_bad else {
-            anyhow::bail!("chunk {id} failed one read and then read back intact");
-        };
-        for member in chain[..=first_bad].iter().rev() {
-            // A member above the damage can read again once that is gone.
-            if self.chunk_readable(member).await? {
-                match self.get_chunk(member).await {
-                    // One higher up can still be bad on its own.
-                    Ok(_) => continue,
-                    Err(e) => match read_failure(&e) {
-                        ReadFailure::Damaged => {}
-                        ReadFailure::Shape => return Ok(true),
-                        ReadFailure::Other => return Err(e),
-                    },
-                }
-            }
-            let hex = member.to_hex();
-            // The `.meta` first, so a failed delete cannot leave one that
-            // points at a missing difference.
-            for key in [
-                format!("chunk-deltas/{hex}.meta"),
-                format!("chunk-deltas/{hex}"),
-            ] {
-                if self.storage.exists(&key).await? {
-                    self.storage.delete(&key).await?;
-                }
-            }
-            self.base_chunk_cache.invalidate(member).await;
-            // With the difference gone, this read checks the full copy alone.
-            let full = format!("chunks/{hex}");
-            if self.storage.exists(&full).await?
-                && let Err(e) = self.get_chunk(member).await
-            {
-                match read_failure(&e) {
-                    ReadFailure::Damaged => self.storage.delete(&full).await?,
-                    _ => return Err(e),
-                }
-            }
-            tracing::warn!(chunk = %member, "damaged stored copy of a chunk removed");
+        Ok(None)
+    }
+
+    /// Whether a copy of `id` stored in full, loose or packed, is intact.
+    async fn has_good_full_copy(&self, id: &Oid) -> anyhow::Result<bool> {
+        let key = format!("chunks/{}", id.to_hex());
+        if self.storage.exists(&key).await?
+            && self
+                .chunk_hashes_to_id(id, &self.storage.get(&key).await?)
+                .await
+        {
+            return Ok(true);
         }
-        if !self.chunk_readable(id).await? {
-            return Ok(false);
+        Ok(self.packed_copy_is_intact(id).await)
+    }
+
+    /// Remove `id`'s difference; whether there was one. The `.meta` goes first,
+    /// so a failed delete cannot leave one that points at nothing.
+    async fn remove_chunk_difference(&self, id: &Oid) -> anyhow::Result<bool> {
+        let hex = id.to_hex();
+        let mut removed = false;
+        for key in [
+            format!("chunk-deltas/{hex}.meta"),
+            format!("chunk-deltas/{hex}"),
+        ] {
+            if self.storage.exists(&key).await? {
+                self.storage.delete(&key).await?;
+                removed = true;
+            }
         }
-        match self.get_chunk(id).await {
-            Ok(_) => Ok(true),
-            Err(e) => match read_failure(&e) {
-                ReadFailure::Damaged => Ok(false),
-                ReadFailure::Shape => Ok(true),
-                ReadFailure::Other => Err(e),
-            },
-        }
+        self.base_chunk_cache.invalidate(id).await;
+        Ok(removed)
     }
 
     /// Like [`Self::chunk_exists`], but a chunk stored as a difference counts

@@ -2,8 +2,8 @@
 // Copyright (C) 2025-2026 Aswin Krishnamoorthy
 
 //! #257: `chunk_intact_or_drop` keeps an intact chunk, and for a damaged one
-//! drops the first bad member of its difference chain and all above it, so a
-//! download can store them again.
+//! removes only a copy whose own bytes fail and, when its base is gone, the
+//! asked difference, so a download can store it again.
 
 #![allow(clippy::unwrap_used)]
 
@@ -218,13 +218,13 @@ async fn a_read_error_deletes_nothing() {
 }
 
 #[tokio::test]
-async fn a_damaged_full_piece_takes_the_whole_chain() {
+async fn a_damaged_full_piece_takes_only_itself_and_the_asked_difference() {
     let c = chain().await;
     damage(&c, &format!("chunks/{}", c.base.to_hex())).await;
     assert!(!c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
-    for id in [c.base, c.mid, c.leaf] {
-        assert!(!here(&c, &id).await);
-    }
+    assert!(!here(&c, &c.base).await, "damaged");
+    assert!(!here(&c, &c.leaf).await, "asked for");
+    assert!(here(&c, &c.mid).await, "healthy difference");
 }
 
 #[tokio::test]
@@ -407,4 +407,50 @@ async fn a_piece_from_a_newer_envelope_stays() {
         .unwrap();
     assert!(done.quarantined.is_empty() && done.restored.is_empty());
     assert_eq!(storage.get(&stored).await.unwrap(), sealed);
+}
+
+/// A damaged base takes nothing healthy with it: the difference in between may
+/// be the only copy of unpushed work, and reads again once the base is back.
+#[tokio::test]
+async fn a_healthy_difference_on_a_damaged_base_is_kept() {
+    let c = chain().await;
+    let base_key = format!("chunks/{}", c.base.to_hex());
+    let good = c.storage.get(&base_key).await.unwrap();
+    let mid = c.db.get_chunk(&c.mid).await.unwrap();
+    damage(&c, &base_key).await;
+
+    assert!(!c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
+    assert!(
+        !here(&c, &c.leaf).await,
+        "asked for: it can be stored whole"
+    );
+
+    c.storage.put(&base_key, &good).await.unwrap();
+    c.db.clear_cache().await;
+    assert_eq!(c.db.get_chunk(&c.mid).await.unwrap(), mid);
+}
+
+/// A difference whose base is gone, over a good full copy: the copy serves.
+#[tokio::test]
+async fn a_good_full_copy_serves_when_the_base_is_gone() {
+    for ask_leaf in [false, true] {
+        let c = chain().await;
+        let mid = c.db.get_chunk(&c.mid).await.unwrap();
+        c.storage
+            .put(&format!("chunks/{}", c.mid.to_hex()), &mid)
+            .await
+            .unwrap();
+        c.storage
+            .delete(&format!("chunks/{}", c.base.to_hex()))
+            .await
+            .unwrap();
+        c.db.clear_cache().await;
+        let asked = if ask_leaf { c.leaf } else { c.mid };
+        assert!(
+            c.db.chunk_intact_or_drop(&asked).await.unwrap(),
+            "{ask_leaf}"
+        );
+        assert_eq!(c.db.get_chunk(&c.mid).await.unwrap(), mid);
+        assert!(c.db.get_chunk(&asked).await.is_ok());
+    }
 }
