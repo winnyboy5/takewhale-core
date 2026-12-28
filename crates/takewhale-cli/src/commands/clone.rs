@@ -324,15 +324,16 @@ impl CloneCmd {
         let init_spinner = progress.spinner("Creating directory...");
         std::fs::create_dir_all(&target_dir).context("Failed to create target directory")?;
 
-        // C5: has anything worth keeping landed yet?
+        // C5: has anything worth keeping landed yet? A resume starts with the
+        // earlier download, which no failure may remove.
         //
-        // Set just before bulk transfer starts — i.e. after the URL, the
+        // Otherwise set just before bulk transfer starts — i.e. after the URL, the
         // credentials and the repo's existence have all been validated by
         // `get_refs`. A failure BEFORE this point is a setup failure with no
         // downloaded data behind it, and wiping is still the right answer
         // (a bad URL should not leave a stub directory the next attempt then
         // refuses). A failure AFTER it may have gigabytes behind it.
-        let data_phase = std::sync::atomic::AtomicBool::new(false);
+        let data_phase = std::sync::atomic::AtomicBool::new(resuming);
 
         // Steps 2-9 can all fail (network, refs, checkout) after target_dir
         // has been created. Wrap them so a failure with nothing behind it

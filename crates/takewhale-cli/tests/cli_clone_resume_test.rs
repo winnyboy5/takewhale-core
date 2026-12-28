@@ -66,6 +66,8 @@ struct Proxy {
     cut_after: Arc<AtomicU64>,
     cut_done: Arc<AtomicBool>,
     old_server: Arc<AtomicBool>,
+    /// While set, every connection is closed at once.
+    down: Arc<AtomicBool>,
 }
 
 async fn start_proxy(server: &str) -> Proxy {
@@ -76,6 +78,8 @@ async fn start_proxy(server: &str) -> Proxy {
     let cut_after = Arc::new(AtomicU64::new(0));
     let cut_done = Arc::new(AtomicBool::new(false));
     let old_server = Arc::new(AtomicBool::new(false));
+    let down = Arc::new(AtomicBool::new(false));
+    let is_down = down.clone();
     let (rx, cut, done, old) = (
         received.clone(),
         cut_after.clone(),
@@ -84,6 +88,9 @@ async fn start_proxy(server: &str) -> Proxy {
     );
     tokio::spawn(async move {
         while let Ok((client, _)) = listener.accept().await {
+            if is_down.load(Ordering::SeqCst) {
+                continue;
+            }
             let Ok(server) = TcpStream::connect(&upstream).await else {
                 continue;
             };
@@ -151,6 +158,7 @@ async fn start_proxy(server: &str) -> Proxy {
         cut_after,
         cut_done,
         old_server,
+        down,
     }
 }
 
@@ -687,4 +695,39 @@ async fn a_partial_resume_fetches_again_a_damaged_piece() {
         run(&cut, &["fsck"]);
         assert_eq!(tree_files(&cut), reference);
     }
+}
+
+/// #236: a resume that fails before the download keeps the earlier one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resume_that_cannot_reach_the_server_keeps_the_clone() {
+    let (server, _repos) = pushed_repo(false).await;
+    let proxy = start_proxy(&server).await;
+    let url = format!("{}/media", proxy.url);
+    let parent = TempDir::new().unwrap();
+    let cut = parent.path().join("cut");
+    let args = ["clone", &url, cut.to_str().unwrap()];
+    proxy.cut_after.store(300_000, Ordering::SeqCst);
+    takewhale(parent.path()).args(args).assert().failure();
+    assert!(proxy.cut_done.load(Ordering::SeqCst), "the pack was cut");
+    let stored = object_files(&cut);
+    assert!(stored.len() > 10, "{} objects stored", stored.len());
+
+    proxy.down.store(true, Ordering::SeqCst);
+    let out = takewhale(parent.path()).args(args).output().unwrap();
+    assert!(!out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("kept partial clone"), "{text}");
+    assert_eq!(object_files(&cut), stored);
+    assert!(cut.join(".takewhale/CLONE_IN_PROGRESS").exists());
+
+    proxy.down.store(false, Ordering::SeqCst);
+    proxy.received.store(0, Ordering::SeqCst);
+    run(parent.path(), &args);
+    let resumed = proxy.received.swap(0, Ordering::SeqCst);
+    let full = parent.path().join("full");
+    run(parent.path(), &["clone", &url, full.to_str().unwrap()]);
+    let all = proxy.received.load(Ordering::SeqCst);
+    assert!(resumed + 100_000 < all, "resume {resumed} B of {all} B");
+    run(&cut, &["fsck"]);
+    assert_eq!(tree_files(&cut), tree_files(&full));
 }
