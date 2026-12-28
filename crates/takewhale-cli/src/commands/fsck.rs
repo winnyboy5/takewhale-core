@@ -402,6 +402,20 @@ async fn restore_from_remote(
             return;
         }
     }
+    // A difference kept in place is replaced by the piece itself, if the
+    // server has it.
+    for oid in done.kept.clone() {
+        let Ok(wire) = client.download_chunk(&oid).await else {
+            continue;
+        };
+        match repair.replace_difference(&oid, &wire).await {
+            Ok(true) => done.mark_restored(&[oid]),
+            Ok(false) => {}
+            Err(e) => done
+                .errors
+                .push(format!("{oid}: could not be replaced: {e:#}")),
+        }
+    }
     if !done.lost_oids().is_empty() {
         note(&format!(
             "The server for '{name}' did not have a good copy of {} object(s).",
@@ -510,6 +524,7 @@ impl FsckCmd {
             if !self.dry_run
                 && (!done.unrestorable_files.is_empty()
                     || !done.quarantined.is_empty()
+                    || !done.kept.is_empty()
                     || !done.refs_removed.is_empty())
             {
                 restore_from_remote(&repo_path, &takewhale_dir, &repair, &mut done).await;
@@ -800,6 +815,13 @@ impl FsckCmd {
         }
         for e in &o.errors {
             println!("{} {e}", style("✖").red().bold());
+        }
+        if !o.kept.is_empty() {
+            println!(
+                "{} Left {} piece(s) in place: they rest on damaged or missing data.",
+                style("•").dim(),
+                o.kept.len()
+            );
         }
         if !o.unrestorable_files.is_empty() {
             println!(

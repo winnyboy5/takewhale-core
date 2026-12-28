@@ -3870,7 +3870,7 @@ impl ObjectDatabase {
     }
 
     /// Does a stored chunk payload decompress to bytes that hash to `chunk_id`?
-    pub(super) async fn chunk_hashes_to_id(&self, chunk_id: &Oid, data: &[u8]) -> bool {
+    pub(crate) async fn chunk_hashes_to_id(&self, chunk_id: &Oid, data: &[u8]) -> bool {
         self.hash_compressed_chunk(chunk_id, data)
             .await
             .is_ok_and(|h| h == *chunk_id)
@@ -4173,8 +4173,10 @@ impl ObjectDatabase {
 
     /// The lowest member of `id`'s chain whose own stored bytes fail. One that
     /// only rests on a missing member is not that.
-    async fn lowest_bad_chunk(&self, id: &Oid) -> anyhow::Result<Option<Oid>> {
+    pub(crate) async fn lowest_bad_chunk(&self, id: &Oid) -> anyhow::Result<Option<Oid>> {
         for member in self.chunk_chain(id).await?.into_iter().rev() {
+            // A cached copy would hide a bad stored one.
+            self.invalidate_cache(&member).await;
             if let Err(e) = self.get_chunk(&member).await {
                 match read_failure(&e) {
                     ReadFailure::Damaged => return Ok(Some(member)),
@@ -4188,7 +4190,7 @@ impl ObjectDatabase {
     }
 
     /// Whether a copy of `id` stored in full, loose or packed, is intact.
-    async fn has_good_full_copy(&self, id: &Oid) -> anyhow::Result<bool> {
+    pub(crate) async fn has_good_full_copy(&self, id: &Oid) -> anyhow::Result<bool> {
         let key = format!("chunks/{}", id.to_hex());
         if self.storage.exists(&key).await?
             && self

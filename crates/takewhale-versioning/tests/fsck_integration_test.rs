@@ -986,13 +986,13 @@ async fn test_fsck_repair_reports_a_partly_failed_quarantine() {
     let data = photo_bytes();
     let chunk = Oid::hash(&data);
     odb.write_full_chunk(&chunk, &data).await.unwrap();
-    let meta_key = format!("chunk-deltas/{}", chunk.to_hex());
+    let payload_key = format!("chunk-deltas/{}", chunk.to_hex());
     // Well-formed but wrong content: an integrity failure, not a decode error.
     odb.write_full_chunk(&chunk, b"not the real chunk")
         .await
         .unwrap();
     repo.storage
-        .put(&meta_key, b"stray delta payload")
+        .put(&payload_key, b"stray delta payload")
         .await
         .unwrap();
 
@@ -1025,6 +1025,16 @@ async fn test_fsck_repair_reports_a_partly_failed_quarantine() {
     assert!(repo.storage.exists(&full_key).await.unwrap());
     let kept = snapshot(&repo.root.join(".takewhale/quarantine"));
     assert_eq!(kept.len(), 2, "{kept:?}");
+
+    // The failure gone, the next run finishes the job.
+    *probe.fail_delete_nth.lock().unwrap() = None;
+    let done = repo
+        .probe_repair(&probe, &checker)
+        .repair(&report, false)
+        .await
+        .unwrap();
+    assert!(done.errors.is_empty(), "{:?}", done.errors);
+    assert!(!repo.storage.exists(&full_key).await.unwrap());
 }
 
 /// A file reachable only through an annotated tag is still named.
@@ -1375,4 +1385,58 @@ async fn test_fsck_max_objects_reads_the_same_objects_each_time() {
     failed.sort();
     failed.dedup();
     assert_eq!(failed, expected);
+}
+
+/// #257: a difference on a damaged base, listed before its base. Only the base
+/// leaves the store, and the difference reads again once the base is back.
+#[tokio::test]
+async fn test_fsck_repair_keeps_a_healthy_difference_on_a_damaged_base() {
+    let repo = Layout::new().await;
+    let odb = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
+    let base = photo_bytes();
+    let above = [base.as_slice(), b"unpushed".as_slice()].concat();
+    let (base_id, id) = (Oid::hash(&base), Oid::hash(&above));
+    odb.write_full_chunk(&base_id, &base).await.unwrap();
+    let delta = takewhale_compression::Compressor::compress(
+        &takewhale_compression::ZlibCompressor::default_level(),
+        &takewhale_versioning::DeltaEncoder::encode(&base, &above).to_bytes(),
+    )
+    .unwrap();
+    odb.write_chunk_delta(&id, &base_id, &delta).await.unwrap();
+    let payload_key = format!("chunk-deltas/{}", id.to_hex());
+    let stored = repo.storage.get(&payload_key).await.unwrap();
+    odb.write_full_chunk(&base_id, b"not the base")
+        .await
+        .unwrap();
+
+    let mut report = takewhale_versioning::FsckReport::new();
+    for oid in [id, base_id] {
+        report.add_issue(
+            takewhale_versioning::FsckIssue::new(
+                IssueSeverity::Error,
+                IssueCategory::ChecksumMismatch,
+                "damaged".to_string(),
+            )
+            .with_oid(oid)
+            .repairable(),
+        );
+    }
+    let probe = Probe::new(repo.storage.clone());
+    let checker = repo.probe_checker(&probe);
+    let done = repo
+        .probe_repair(&probe, &checker)
+        .repair(&report, false)
+        .await
+        .unwrap();
+
+    assert!(done.errors.is_empty(), "{:?}", done.errors);
+    assert_eq!(done.quarantined, [base_id], "only the base's bytes are bad");
+    assert!(
+        done.lost_oids().contains(&id),
+        "a source is still looked for"
+    );
+    assert_eq!(repo.storage.get(&payload_key).await.unwrap(), stored);
+    odb.write_full_chunk(&base_id, &base).await.unwrap();
+    odb.clear_cache().await;
+    assert_eq!(odb.get_chunk(&id).await.unwrap(), above);
 }

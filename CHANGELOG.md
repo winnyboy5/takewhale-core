@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   piece again.
 - **`fsck --repair` heals a damaged difference (#257).** Stored data that may
   come from a newer version of Takewhale is never treated as damaged.
+  A difference that only rests on damaged data stays where it is.
 - **`add` uses much less memory (#239, #252).** Adding many small files no
   longer holds a task for every file at once (100,000 files: 811 MB down to
   392 MB). Differences between similar versions are now compressed at zstd

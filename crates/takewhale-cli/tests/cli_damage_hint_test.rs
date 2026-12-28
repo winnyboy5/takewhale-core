@@ -125,20 +125,29 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// What is damaged in the piece stored as a difference.
-#[derive(Clone, Copy, Debug)]
+/// What is damaged around a piece stored as a difference.
+#[derive(Clone, Copy, PartialEq)]
 enum Damage {
     Payload,
     Meta,
     /// The difference is bad, and a good full copy lies under it.
     PayloadOverFullCopy,
+    /// The full piece the difference rests on.
+    Base,
+    /// A repair cut after the `.meta` moved.
+    MetaGone,
+    /// The `.meta` names a base that is nowhere.
+    MetaNamesNothing,
 }
 
-/// #257: `fsck --repair` heals a damaged difference. With a remote the file
-/// reads back; a good full copy under the difference is enough by itself;
-/// with neither, the bytes are kept in quarantine and the user is told.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fsck_repair_heals_a_damaged_difference() {
+fn kept_as_is(text: &str, name: &str) -> bool {
+    text.contains(name) && !text.contains("panicked")
+}
+
+/// A repository whose `v1` is stored as differences on `v0`, damaged in a
+/// copy, then `fsck --repair`ed. `v0` is always on the server; `v1` only if
+/// `pushed`. Without a `remote` the copy has none to ask.
+async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
     use takewhale_versioning::{ObjectDatabase, Oid};
 
     let repos = TempDir::new().unwrap();
@@ -169,92 +178,135 @@ async fn fsck_repair_heals_a_damaged_difference() {
         run(src.path(), &["commit", "-m", message]);
     };
     add(&w, "v0");
+    run(src.path(), &["remote", "add", "origin", &url]);
+    run(src.path(), &["push", "origin", "--all"]);
     for i in (0..w.len() / 4).step_by(50) {
         w[i * 4] ^= 0x5a;
     }
     add(&w, "v1");
+    if pushed {
+        run(src.path(), &["push", "origin", "--all"]);
+    }
     let content = safetensors(&w);
-    run(src.path(), &["remote", "add", "origin", &url]);
-    run(src.path(), &["push", "origin", "--all"]);
 
-    for (damage, remote) in [
-        (Damage::Payload, true),
-        (Damage::Meta, true),
-        (Damage::PayloadOverFullCopy, false),
-        (Damage::Payload, false),
-    ] {
-        let case = format!("{damage:?}, remote: {remote}");
-        let parent = TempDir::new().unwrap();
-        let repo = parent.path().join("copy");
-        // A copy of the author's repository: it holds the differences.
-        copy_dir(src.path(), &repo);
-        if !remote {
-            run(&repo, &["remote", "remove", "origin"]);
-        }
-        let storage = takewhale_cli::repo::create_storage_backend(&repo)
-            .await
-            .unwrap();
-        let deltas = storage.list_objects("chunk-deltas/").await.unwrap();
-        let meta = deltas
-            .iter()
-            .find(|k| k.ends_with(".meta"))
-            .expect("a piece is stored as a difference");
-        let payload = meta.trim_end_matches(".meta").to_string();
-        let hex = payload.trim_start_matches("chunk-deltas/");
-        let id = Oid::from_hex(hex).unwrap();
+    let parent = TempDir::new().unwrap();
+    let repo = parent.path().join("copy");
+    // A copy of the author's repository: it holds the differences.
+    copy_dir(src.path(), &repo);
+    if !remote {
+        run(&repo, &["remote", "remove", "origin"]);
+    }
+    let storage = takewhale_cli::repo::create_storage_backend(&repo)
+        .await
+        .unwrap();
+    let keys = storage.list_objects("chunk-deltas/").await.unwrap();
+    let meta = keys
+        .iter()
+        .find(|k| k.ends_with(".meta"))
+        .expect("a piece is stored as a difference")
+        .clone();
+    let payload = meta.trim_end_matches(".meta").to_string();
+    let hex = payload.trim_start_matches("chunk-deltas/").to_string();
+    let base = String::from_utf8(storage.get(&meta).await.unwrap()).unwrap();
+    let base = base.trim().trim_start_matches("base:").to_string();
+    let difference = storage.get(&payload).await.unwrap();
+    let victim = match damage {
+        Damage::Meta => meta.clone(),
+        Damage::Base => format!("chunks/{base}"),
+        _ => payload.clone(),
+    };
+    if damage == Damage::PayloadOverFullCopy {
         let full = ObjectDatabase::with_smart_compression(storage.clone(), 10)
-            .get_chunk(&id)
+            .get_chunk(&Oid::from_hex(&hex).unwrap())
             .await
             .unwrap();
-        let victim = match damage {
-            Damage::Meta => meta.clone(),
-            _ => payload.clone(),
-        };
-        let mut bytes = storage.get(&victim).await.unwrap();
-        let mid = bytes.len() / 2;
-        bytes[mid] = b'!';
-        bytes[mid - 1] ^= 0xff;
-        storage.put(&victim, &bytes).await.unwrap();
-        if matches!(damage, Damage::PayloadOverFullCopy) {
-            storage.put(&format!("chunks/{hex}"), &full).await.unwrap();
+        storage.put(&format!("chunks/{hex}"), &full).await.unwrap();
+    }
+    let mut bytes = storage.get(&victim).await.unwrap();
+    match damage {
+        Damage::MetaGone => storage.delete(&meta).await.unwrap(),
+        Damage::MetaNamesNothing => {
+            let nothing = format!("base:{}", Oid::hash(b"nothing").to_hex());
+            storage.put(&meta, nothing.as_bytes()).await.unwrap();
         }
-        fs::remove_file(repo.join("m.safetensors")).unwrap();
-
-        let out = takewhale(&repo)
-            .args(["fsck", "--repair"])
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout).into_owned()
-            + &String::from_utf8_lossy(&out.stderr);
-        if remote || matches!(damage, Damage::PayloadOverFullCopy) {
-            assert!(out.status.success(), "{case}: {text}");
-            run(&repo, &["fsck"]);
-            run(
-                &repo,
-                &[
-                    "restore",
-                    "--yes",
-                    "--source",
-                    "HEAD",
-                    "--",
-                    "m.safetensors",
-                ],
-            );
-            assert!(
-                fs::read(repo.join("m.safetensors")).unwrap() == content,
-                "{case}: wrong bytes"
-            );
-        } else {
-            assert!(!out.status.success(), "{case}: {text}");
-            assert!(text.contains("quarantine"), "{case}: {text}");
-            let kept = repo.join(".takewhale/quarantine/chunk-delta").join(hex);
-            assert_eq!(fs::read(kept).unwrap(), bytes, "{case}");
-        }
-        if matches!(damage, Damage::PayloadOverFullCopy) {
-            assert!(
-                storage.exists(&format!("chunks/{hex}")).await.unwrap(),
-                "{case}: the good full copy stays"
-            );
+        _ => {
+            let mid = bytes.len() / 2;
+            bytes[mid] = b'!';
+            bytes[mid - 1] ^= 0xff;
+            storage.put(&victim, &bytes).await.unwrap();
         }
     }
+    fs::remove_file(repo.join("m.safetensors")).unwrap();
+
+    if damage == Damage::PayloadOverFullCopy {
+        let dry = takewhale(&repo)
+            .args(["fsck", "--repair", "--dry-run"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&dry.stdout);
+        assert!(!text.contains("no longer be restored"), "{text}");
+    }
+
+    let out = takewhale(&repo)
+        .args(["fsck", "--repair"])
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    // Healed by a good copy already here, or by one the server has.
+    let heals =
+        damage == Damage::PayloadOverFullCopy || (remote && (pushed || damage == Damage::Base));
+    if heals {
+        assert!(out.status.success(), "{text}");
+        run(&repo, &["fsck"]);
+        run(
+            &repo,
+            &[
+                "restore",
+                "--yes",
+                "--source",
+                "HEAD",
+                "--",
+                "m.safetensors",
+            ],
+        );
+        assert!(
+            fs::read(repo.join("m.safetensors")).unwrap() == content,
+            "wrong bytes"
+        );
+        return;
+    }
+    assert!(!out.status.success(), "{text}");
+    assert!(kept_as_is(&text, "m.safetensors"), "{text}");
+    match damage {
+        // Its own bytes are bad: moved aside, never deleted.
+        Damage::Payload => {
+            let kept = repo.join(".takewhale/quarantine/chunk-delta").join(&hex);
+            assert_eq!(fs::read(kept).unwrap(), bytes);
+        }
+        // The difference itself is fine, or cannot be judged: it stays.
+        _ => assert_eq!(storage.get(&payload).await.unwrap(), difference),
+    }
+}
+
+macro_rules! repair_cases {
+    ($($name:ident: $damage:ident, $pushed:expr, $remote:expr;)*) => {$(
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $name() {
+            repair_case(Damage::$damage, $pushed, $remote).await;
+        }
+    )*};
+}
+
+// #257: what `fsck --repair` does with each.
+repair_cases! {
+    repair_bad_difference_from_the_server: Payload, true, true;
+    repair_bad_meta_from_the_server: Meta, true, true;
+    repair_bad_difference_over_a_full_copy: PayloadOverFullCopy, true, false;
+    repair_bad_difference_without_a_remote: Payload, true, false;
+    repair_damaged_base_under_unpushed_work: Base, false, true;
+    repair_damaged_base_without_a_remote: Base, false, false;
+    repair_difference_whose_meta_is_gone: MetaGone, true, true;
+    repair_meta_naming_nothing_from_the_server: MetaNamesNothing, true, true;
+    repair_meta_naming_nothing_keeps_unpushed_work: MetaNamesNothing, false, true;
 }
