@@ -1119,7 +1119,8 @@ impl ProtocolClient {
             return Err(chunk_get_error(chunk_id, response.status()));
         }
 
-        Ok(response.bytes().await?.to_vec())
+        // #235: note progress as each piece arrives.
+        Ok(crate::client::read_body(response).await?.to_vec())
     }
     /// Download all chunks for chunked objects with parallel downloads
     ///

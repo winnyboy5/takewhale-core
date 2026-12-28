@@ -1629,6 +1629,9 @@ pub(crate) async fn download_chunk_direct(
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(crate::http_error::redact)?;
+        // #235: a direct download from cloud storage counts as progress
+        // too, or a healthy slow one is cut at the no-progress limit.
+        note_progress();
         buf.extend_from_slice(&chunk);
     }
     Ok(buf)
@@ -1704,8 +1707,8 @@ pub(crate) async fn download_chunk_ranged(
                     "range GET returned unexpected status {}",
                     resp.status()
                 );
-                let data = resp
-                    .bytes()
+                // #235: `read_body` notes progress as each piece arrives.
+                let data = read_body(resp)
                     .await
                     .map_err(crate::http_error::redact)?
                     .to_vec();
@@ -3890,5 +3893,78 @@ mod pull_deadline_tests {
         .await
         .unwrap_err();
         assert!(err.to_string().contains("no data arrived"), "{err}");
+    }
+
+    /// #235 (F1): a direct download from cloud storage, slow but steady,
+    /// runs past a no-progress limit shorter than the whole body takes.
+    #[tokio::test]
+    async fn a_slow_direct_chunk_download_counts_as_progress() {
+        crate::ensure_crypto_provider();
+        let url = slow_body_server(Duration::from_millis(600)).await;
+        let client = reqwest::Client::new();
+        let body = with_pull(1, download_chunk_direct(&client, &url, &[], "", 0))
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"abcdefghijkl");
+
+        // A body that stalls longer than the limit is still stopped.
+        let url = slow_body_server(Duration::from_millis(1500)).await;
+        let err = with_pull(1, download_chunk_direct(&client, &url, &[], "", 0))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no data arrived"), "{err}");
+    }
+
+    /// A server that answers `Range: bytes=a-b` over a 12-byte object with a
+    /// 206, sending the slice in two parts with a pause before each.
+    async fn slow_range_server(gap: Duration) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const OBJECT: &[u8; 12] = b"abcdefghijkl";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                    let (a, b) = req
+                        .lines()
+                        .find_map(|l| l.strip_prefix("range: bytes="))
+                        .and_then(|r| r.trim().split_once('-'))
+                        .map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))
+                        .unwrap_or((0, 11));
+                    let slice = &OBJECT[a..=b];
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\
+                         Content-Range: bytes {a}-{b}/12\r\n\r\n",
+                        slice.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let mid = slice.len().div_ceil(2);
+                    for part in [&slice[..mid], &slice[mid..]] {
+                        if slice.len() > 1 {
+                            tokio::time::sleep(gap).await;
+                        }
+                        let _ = sock.write_all(part).await;
+                        let _ = sock.flush().await;
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    /// #235 (F1): the ranged download notes each part too, so slow ranges
+    /// under a short no-progress limit still finish.
+    #[tokio::test]
+    async fn a_slow_ranged_chunk_download_counts_as_progress() {
+        crate::ensure_crypto_provider();
+        let url = slow_range_server(Duration::from_millis(600)).await;
+        let client = reqwest::Client::new();
+        let body = with_pull(1, download_chunk_ranged(&client, &url, &[], "", 0, 2))
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"abcdefghijkl");
     }
 }
