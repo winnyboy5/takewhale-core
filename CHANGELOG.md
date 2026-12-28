@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Pieces on disk are read back, and one that fails its check is dropped and
   downloaded again; a read error deletes nothing. A plain pull still only
   checks that a piece is there; `fsck --repair` restores a damaged one.
+- **A damaged difference no longer takes a good full copy with it (#257).**
+  Only the damaged copy of a piece is removed. A damaged file or piece met by
+  `restore`, `checkout` or `pull` now says to run `takewhale fsck --repair`.
 - **`add` uses much less memory (#239, #252).** Adding many small files no
   longer holds a task for every file at once (100,000 files: 811 MB down to
   392 MB). Differences between similar versions are now compressed at zstd

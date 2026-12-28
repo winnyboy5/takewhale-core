@@ -154,7 +154,7 @@ pub fn friendly(err: &anyhow::Error) -> Option<Friendly> {
     if crate::output::error_code(err) != "error" {
         return None;
     }
-    let (code, message) = err.chain().find_map(|c| {
+    let found = err.chain().find_map(|c| {
         if let Some(h) = c.downcast_ref::<HttpError>() {
             return Some(http_friendly(h));
         }
@@ -184,6 +184,15 @@ pub fn friendly(err: &anyhow::Error) -> Option<Friendly> {
             });
         }
         None
+    });
+    let (code, message) = found.or_else(|| {
+        takewhale_versioning::is_damaged_data(err).then(|| {
+            (
+                "damaged_data",
+                "Stored data is damaged. Run `takewhale fsck --repair` to restore it, then try again."
+                    .to_owned(),
+            )
+        })
     })?;
     let names_file =
         matches!(code, "file_in_use" | "permission_denied") && file_name_in_chain(err).is_some();

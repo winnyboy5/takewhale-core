@@ -20,6 +20,8 @@ use tempfile::TempDir;
 struct Flaky {
     inner: LocalBackend,
     fail: std::sync::Mutex<Option<String>>,
+    /// When set, this many more deletes work; the ones after fail.
+    deletes: std::sync::Mutex<Option<u32>>,
 }
 
 #[async_trait::async_trait]
@@ -37,6 +39,11 @@ impl StorageBackend for Flaky {
         self.inner.exists(key).await
     }
     async fn delete(&self, key: &str) -> anyhow::Result<()> {
+        match &mut *self.deletes.lock().unwrap() {
+            Some(0) => anyhow::bail!("permission denied deleting {key}"),
+            Some(left) => *left -= 1,
+            None => {}
+        }
         self.inner.delete(key).await
     }
     async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
@@ -61,6 +68,7 @@ async fn chain() -> Chain {
     let storage = Arc::new(Flaky {
         inner: LocalBackend::new(dir.path()).await.unwrap(),
         fail: std::sync::Mutex::new(None),
+        deletes: std::sync::Mutex::new(None),
     });
     let db = ObjectDatabase::new(storage.clone(), 100);
     let first = b"the full chunk at the end of the chain ".repeat(64);
@@ -218,4 +226,79 @@ async fn an_absent_chunk_is_not_intact_and_nothing_goes() {
             .unwrap()
     );
     assert!(here(&c, &c.leaf).await);
+}
+
+/// Store a complete copy of `id` beside its difference.
+async fn full_copy(c: &Chain, id: &Oid) -> Vec<u8> {
+    let data = c.db.get_chunk(id).await.unwrap();
+    c.db.write_full_chunk(id, &data).await.unwrap();
+    data
+}
+
+#[tokio::test]
+async fn a_damaged_difference_leaves_a_good_full_copy() {
+    for damaged_is_leaf in [true, false] {
+        let c = chain().await;
+        let id = if damaged_is_leaf { c.leaf } else { c.mid };
+        let data = full_copy(&c, &id).await;
+        damage(&c, &format!("chunk-deltas/{}", id.to_hex())).await;
+        assert!(c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
+        assert_eq!(c.db.get_chunk(&id).await.unwrap(), data);
+        assert!(
+            c.db.get_chunk(&c.leaf).await.is_ok(),
+            "what rests on it stays"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_full_copy_goes_with_its_difference() {
+    let c = chain().await;
+    full_copy(&c, &c.leaf).await;
+    damage(&c, &format!("chunk-deltas/{}", c.leaf.to_hex())).await;
+    damage(&c, &format!("chunks/{}", c.leaf.to_hex())).await;
+    assert!(!c.db.chunk_intact_or_drop(&c.leaf).await.unwrap());
+    assert!(!here(&c, &c.leaf).await);
+    assert!(here(&c, &c.mid).await);
+}
+
+#[tokio::test]
+async fn a_full_copy_that_cannot_be_read_is_kept() {
+    let c = chain().await;
+    full_copy(&c, &c.leaf).await;
+    damage(&c, &format!("chunk-deltas/{}", c.leaf.to_hex())).await;
+    let full = format!("chunks/{}", c.leaf.to_hex());
+    *c.storage.fail.lock().unwrap() = Some(full.clone());
+    assert!(c.db.chunk_intact_or_drop(&c.leaf).await.is_err());
+    *c.storage.fail.lock().unwrap() = None;
+    assert!(c.storage.exists(&full).await.unwrap());
+}
+
+/// A delete that fails part way must not leave a `.meta` with no difference.
+#[tokio::test]
+async fn a_failed_delete_leaves_no_lone_meta() {
+    let c = chain().await;
+    damage(&c, &format!("chunk-deltas/{}", c.leaf.to_hex())).await;
+    *c.storage.deletes.lock().unwrap() = Some(1);
+    assert!(c.db.chunk_intact_or_drop(&c.leaf).await.is_err());
+    let hex = c.leaf.to_hex();
+    let has = |key: String| async move { c.storage.exists(&key).await.unwrap() };
+    assert!(!has(format!("chunk-deltas/{hex}.meta")).await);
+}
+
+#[tokio::test]
+async fn a_keyed_store_without_its_key_deletes_nothing() {
+    use takewhale_compression::{EncryptionKey, SmartCompressor};
+    let c = chain().await;
+    let id = Oid::hash(b"sealed");
+    let key = format!("chunks/{}", id.to_hex());
+    let sealed = SmartCompressor::new()
+        .with_key(EncryptionKey::from_bytes(vec![7; 32]).unwrap())
+        .seal_bytes(b"sealed".to_vec())
+        .unwrap();
+    c.storage.put(&key, &sealed).await.unwrap();
+    let db = ObjectDatabase::with_smart_compression(c.storage.clone(), 10);
+    let err = db.chunk_intact_or_drop(&id).await.unwrap_err();
+    assert!(format!("{err:#}").contains("no encryption key"), "{err:#}");
+    assert!(c.storage.exists(&key).await.unwrap());
 }

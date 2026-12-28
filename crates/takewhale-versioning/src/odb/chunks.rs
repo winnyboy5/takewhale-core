@@ -4096,13 +4096,15 @@ impl ObjectDatabase {
     }
 
     /// #257: whether chunk `id` is here and reads back intact. A chunk that
-    /// is there but whose stored bytes do not rebuild to its id is damaged:
-    /// the first member of its difference chain that fails (counted from the
-    /// full piece up) is deleted, with every member that rests on it, so a
-    /// download can store them again. `Ok(true)`: intact. `Ok(false)`: absent,
-    /// or damaged and dropped. `Err`: storage could not answer, and nothing
-    /// was deleted, since a read error says nothing about the bytes. A chain
-    /// this build refuses (too deep, a loop) counts as intact, as before.
+    /// is there but whose stored bytes do not rebuild to its id is damaged.
+    /// From the first member of its difference chain that fails (counted from
+    /// the full piece up), each member that no longer reads back loses its
+    /// difference, and its full copy too only if that copy is damaged itself,
+    /// so a download can store what is missing. `Ok(true)`: it reads back.
+    /// `Ok(false)`: absent, or damaged and dropped. `Err`: storage could not
+    /// answer or delete; a read error says nothing about the bytes, so nothing
+    /// more is deleted. A chain this build refuses (too deep, a loop) counts
+    /// as intact, as before.
     /// Memory: one chunk being rebuilt per call (its bytes and one difference).
     pub async fn chunk_intact_or_drop(&self, id: &Oid) -> anyhow::Result<bool> {
         if !self.chunk_readable(id).await? {
@@ -4152,21 +4154,43 @@ impl ObjectDatabase {
         let Some(first_bad) = first_bad else {
             anyhow::bail!("chunk {id} failed one read and then read back intact");
         };
-        for member in &chain[..=first_bad] {
+        for member in chain[..=first_bad].iter().rev() {
+            // A member above the damage can read again once that is gone.
+            if self.chunk_readable(member).await? {
+                match self.get_chunk(member).await {
+                    Ok(_) => break,
+                    Err(e) => match read_failure(&e) {
+                        ReadFailure::Damaged => {}
+                        ReadFailure::Shape => return Ok(true),
+                        ReadFailure::Other => return Err(e),
+                    },
+                }
+            }
             let hex = member.to_hex();
+            // The `.meta` first, so a failed delete cannot leave one that
+            // points at a missing difference.
             for key in [
-                format!("chunks/{hex}"),
-                format!("chunk-deltas/{hex}"),
                 format!("chunk-deltas/{hex}.meta"),
+                format!("chunk-deltas/{hex}"),
             ] {
                 if self.storage.exists(&key).await? {
                     self.storage.delete(&key).await?;
                 }
             }
             self.base_chunk_cache.invalidate(member).await;
-            tracing::warn!(chunk = %member, "damaged chunk removed; it will be fetched again");
+            // With the difference gone, this read checks the full copy alone.
+            let full = format!("chunks/{hex}");
+            if self.storage.exists(&full).await?
+                && let Err(e) = self.get_chunk(member).await
+            {
+                match read_failure(&e) {
+                    ReadFailure::Damaged => self.storage.delete(&full).await?,
+                    _ => return Err(e),
+                }
+            }
+            tracing::warn!(chunk = %member, "damaged stored copy of a chunk removed");
         }
-        Ok(false)
+        Ok(self.get_chunk(id).await.is_ok())
     }
 
     /// Like [`Self::chunk_exists`], but a chunk stored as a difference counts
@@ -6290,6 +6314,12 @@ enum ReadFailure {
     Other,
 }
 
+/// Whether `e` says that stored bytes were read and are wrong (a piece or an
+/// object). A storage error or a missing key is not that.
+pub fn is_damaged_data(e: &anyhow::Error) -> bool {
+    matches!(read_failure(e), ReadFailure::Damaged)
+}
+
 fn read_failure(e: &anyhow::Error) -> ReadFailure {
     let text = format!("{e:#}");
     if text.contains("chain too deep") || text.contains("Circular reference") {
@@ -6297,7 +6327,12 @@ fn read_failure(e: &anyhow::Error) -> ReadFailure {
     }
     // A keyed repo opened without its key fails to decompress too, but its
     // bytes are fine.
-    if text.contains("no encryption key is configured") {
+    // Nor does a piece that is nowhere, whatever the packs said on the way;
+    // and bytes a download refused to store damaged nothing here.
+    if text.contains("no encryption key is configured")
+        || text.contains("not found loose or in packs")
+        || text.contains("refusing to store")
+    {
         return ReadFailure::Other;
     }
     // Messages built by `get_chunk_limited` and `apply_stored_delta` for
@@ -6312,10 +6347,115 @@ fn read_failure(e: &anyhow::Error) -> ReadFailure {
         "Invalid base OID in chunk delta meta",
         "chunk delta declares a",
         "Reconstructed chunk size",
+        // Whole objects and large files.
+        "Object integrity check failed",
+        "Chunk integrity check failed",
+        "Commit deserialization failed",
+        "Tree deserialization failed",
+        "Failed to deserialize chunk manifest",
     ];
-    if DAMAGE.iter().any(|d| text.contains(d)) {
+    // Only a message of its own: "could not be decoded: Decompression failed"
+    // can be a failed task.
+    let bad_stream =
+        |c: &(dyn std::error::Error + 'static)| c.to_string().starts_with("Decompression failed: ");
+    if DAMAGE.iter().any(|d| text.contains(d)) || e.chain().any(bad_stream) {
         ReadFailure::Damaged
     } else {
         ReadFailure::Other
+    }
+}
+
+/// #257: `read_failure` goes by message text. Each message here comes from
+/// real damage, so a reworded one turns this red instead of keeping the bytes.
+#[cfg(test)]
+mod read_failure_tests {
+    use super::*;
+    use crate::{Delta, DeltaEncoder};
+    use takewhale_compression::ZlibCompressor;
+    use takewhale_storage::mock::MockBackend;
+
+    fn zlib(data: &[u8]) -> Vec<u8> {
+        ZlibCompressor::default_level().compress(data).unwrap()
+    }
+
+    fn assert_damage(e: &anyhow::Error, message: &str) {
+        assert!(format!("{e:#}").contains(message), "{message}: {e:#}");
+        assert!(matches!(read_failure(e), ReadFailure::Damaged), "{e:#}");
+    }
+
+    /// The error from reading `id` when storage holds these entries.
+    async fn read(entries: &[(String, Vec<u8>)], id: &Oid) -> anyhow::Error {
+        let storage = Arc::new(MockBackend::new());
+        for (key, bytes) in entries {
+            storage.put(key, bytes).await.unwrap();
+        }
+        ObjectDatabase::new(storage, 10)
+            .get_chunk(id)
+            .await
+            .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn every_kind_of_damage_is_classed_as_damage() {
+        let base = b"the base of a difference, long enough to copy ".repeat(64);
+        let target = [base.as_slice(), b"and more"].concat();
+        let (base_id, id) = (Oid::hash(&base), Oid::hash(&target));
+        let (b, t) = (base_id.to_hex(), id.to_hex());
+        let full = (format!("chunks/{b}"), base.clone());
+        let meta = |text: String| (format!("chunk-deltas/{t}.meta"), text.into_bytes());
+        let diff = |bytes: Vec<u8>| (format!("chunk-deltas/{t}"), bytes);
+        let good_meta = meta(format!("base:{b}"));
+
+        let wrong = (format!("chunks/{b}"), b"other bytes".to_vec());
+        assert_damage(&read(&[wrong], &base_id).await, "failed integrity check");
+
+        // Codec streams fall back to raw bytes, so what fails to decompress is
+        // a sealed piece whose version byte is wrong, opened with its key.
+        let key = takewhale_compression::EncryptionKey::from_bytes(vec![7; 32]).unwrap();
+        let mut sealed = SmartCompressor::new()
+            .with_key(key.clone())
+            .seal_bytes(base.clone())
+            .unwrap();
+        sealed[4] = 0xEE;
+        let storage = Arc::new(MockBackend::new());
+        storage.put(&format!("chunks/{b}"), &sealed).await.unwrap();
+        let keyed = ObjectDatabase::with_smart_compression(storage, 10).with_at_rest_key(Some(key));
+        assert_damage(
+            &keyed.get_chunk(&base_id).await.unwrap_err(),
+            "Failed to decompress base chunk",
+        );
+
+        // A difference whose own compressed payload is cut short.
+        let mut cut_payload = DeltaEncoder::encode(&base, &target).to_bytes();
+        cut_payload.truncate(cut_payload.len() - 3);
+        for (bytes, message) in [
+            (
+                b"\x78\x9c\xff\xff\xff".to_vec(),
+                "Failed to decompress chunk delta",
+            ),
+            (zlib(b"not a delta"), "Failed to parse chunk delta"),
+            // Made against a longer base than the one stored.
+            (zlib(&cut_payload), "Failed to apply chunk delta"),
+        ] {
+            let entries = [full.clone(), good_meta.clone(), diff(bytes)];
+            assert_damage(&read(&entries, &id).await, message);
+        }
+
+        for (text, message) in [
+            ("nonsense".to_string(), "Invalid chunk delta meta"),
+            (
+                "base:zz".to_string(),
+                "Invalid base OID in chunk delta meta",
+            ),
+        ] {
+            assert_damage(&read(&[meta(text)], &id).await, message);
+        }
+
+        let delta: Delta = DeltaEncoder::encode(&base, &target);
+        let compressor: Arc<dyn Compressor> = Arc::new(ZlibCompressor::default_level());
+        let e =
+            apply_stored_delta(&None, &compressor, &base, &zlib(&delta.to_bytes()), 1).unwrap_err();
+        assert_damage(&e, "chunk delta declares a");
+        // "Reconstructed chunk size" needs a result over 16 GB: not made here.
     }
 }
