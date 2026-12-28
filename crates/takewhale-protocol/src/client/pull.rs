@@ -1385,6 +1385,10 @@ impl ProtocolClient {
         // `write_deferred_deltas` once every object is in.
         let deferred_deltas: std::sync::Arc<std::sync::Mutex<Vec<DeferredDelta>>> =
             std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        // Manifests whose pieces wait on a deferred delta (#256).
+        let mut waiting_manifests: Vec<(Oid, ChunkManifest)> = Vec::new();
+        let mut waiting_ids: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+        let mut waiting_seen = 0usize;
 
         for (
             obj_idx,
@@ -1818,8 +1822,22 @@ impl ProtocolClient {
                 );
             }
 
-            // Store manifest locally
-            odb.put_manifest(&oid, &manifest).await?;
+            // #256: a manifest is stored only once every piece it lists is.
+            // A piece whose delta waits for its base is not there yet, so its
+            // file's manifest waits too, until the deferred deltas are written.
+            // A cut in between then leaves no manifest that looks complete.
+            {
+                // Only the deltas set aside since the last file are added.
+                let deferred = deferred_deltas.lock().unwrap_or_else(|e| e.into_inner());
+                waiting_ids.extend(deferred[waiting_seen..].iter().map(|(id, _, _)| *id));
+                waiting_seen = deferred.len();
+            }
+            let waits = manifest.chunks.iter().any(|c| waiting_ids.contains(&c.id));
+            if waits {
+                waiting_manifests.push((oid, manifest));
+            } else {
+                odb.put_manifest(&oid, &manifest).await?;
+            }
 
             tracing::debug!(oid = %oid, "Chunked object downloaded");
         }
@@ -1827,6 +1845,9 @@ impl ProtocolClient {
         let pending =
             std::mem::take(&mut *deferred_deltas.lock().unwrap_or_else(|e| e.into_inner()));
         write_deferred_deltas(odb, pending).await?;
+        for (oid, manifest) in waiting_manifests {
+            odb.put_manifest(&oid, &manifest).await?;
+        }
 
         if let Some(b) = &_download_bench {
             b.summary();
