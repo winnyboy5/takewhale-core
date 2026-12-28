@@ -4158,7 +4158,8 @@ impl ObjectDatabase {
             // A member above the damage can read again once that is gone.
             if self.chunk_readable(member).await? {
                 match self.get_chunk(member).await {
-                    Ok(_) => break,
+                    // One higher up can still be bad on its own.
+                    Ok(_) => continue,
                     Err(e) => match read_failure(&e) {
                         ReadFailure::Damaged => {}
                         ReadFailure::Shape => return Ok(true),
@@ -4190,7 +4191,17 @@ impl ObjectDatabase {
             }
             tracing::warn!(chunk = %member, "damaged stored copy of a chunk removed");
         }
-        Ok(self.get_chunk(id).await.is_ok())
+        if !self.chunk_readable(id).await? {
+            return Ok(false);
+        }
+        match self.get_chunk(id).await {
+            Ok(_) => Ok(true),
+            Err(e) => match read_failure(&e) {
+                ReadFailure::Damaged => Ok(false),
+                ReadFailure::Shape => Ok(true),
+                ReadFailure::Other => Err(e),
+            },
+        }
     }
 
     /// Like [`Self::chunk_exists`], but a chunk stored as a difference counts
@@ -6325,21 +6336,34 @@ fn read_failure(e: &anyhow::Error) -> ReadFailure {
     if text.contains("chain too deep") || text.contains("Circular reference") {
         return ReadFailure::Shape;
     }
-    // A keyed repo opened without its key fails to decompress too, but its
-    // bytes are fine.
-    // Nor does a piece that is nowhere, whatever the packs said on the way;
-    // and bytes a download refused to store damaged nothing here.
-    if text.contains("no encryption key is configured")
-        || text.contains("not found loose or in packs")
-        || text.contains("refusing to store")
-    {
+    // Failures that leave the stored bytes in doubt, never condemned: they
+    // are kept and the error is returned.
+    const NOT_DAMAGE: &[&str] = &[
+        // A keyed repo opened without its key.
+        "no encryption key is configured",
+        // Possibly written by a newer build.
+        "Unsupported encryption version",
+        "Unsupported XP delta version",
+        "Unsupported ZP delta version",
+        "unsupported algorithm",
+        // The read itself failed.
+        "panicked",
+        "decode task failed",
+        "not enough memory",
+        "out of memory",
+        // A piece that is nowhere, whatever the packs said on the way.
+        "not found loose or in packs",
+        // Bytes a download refused to store, or damage on the server.
+        "refusing to store",
+        "the server sent a bad delta",
+    ];
+    if NOT_DAMAGE.iter().any(|d| text.contains(d)) {
         return ReadFailure::Other;
     }
     // Messages built by `get_chunk_limited` and `apply_stored_delta` for
     // bytes that were read and are wrong.
     const DAMAGE: &[&str] = &[
         "failed integrity check",
-        "Failed to decompress base chunk",
         "Failed to decompress chunk delta",
         "Failed to parse chunk delta",
         "Failed to apply chunk delta",
@@ -6351,8 +6375,6 @@ fn read_failure(e: &anyhow::Error) -> ReadFailure {
         "Object integrity check failed",
         "Chunk integrity check failed",
         "Pack object integrity check failed",
-        "Commit deserialization failed",
-        "Tree deserialization failed",
         "Failed to deserialize chunk manifest",
     ];
     // Only a message of its own: "could not be decoded: Decompression failed"
@@ -6384,6 +6406,10 @@ mod read_failure_tests {
         assert!(matches!(read_failure(e), ReadFailure::Damaged), "{e:#}");
     }
 
+    fn assert_kept(e: &anyhow::Error) {
+        assert!(!is_damaged_data(e), "{e:#}");
+    }
+
     /// The error from reading `id` when storage holds these entries.
     async fn read(entries: &[(String, Vec<u8>)], id: &Oid) -> anyhow::Error {
         let storage = Arc::new(MockBackend::new());
@@ -6410,21 +6436,43 @@ mod read_failure_tests {
         let wrong = (format!("chunks/{b}"), b"other bytes".to_vec());
         assert_damage(&read(&[wrong], &base_id).await, "failed integrity check");
 
-        // Codec streams fall back to raw bytes, so what fails to decompress is
-        // a sealed piece whose version byte is wrong, opened with its key.
+        // A sealed piece with a changed byte is damage. One whose envelope
+        // version this build does not know may come from a newer build.
         let key = takewhale_compression::EncryptionKey::from_bytes(vec![7; 32]).unwrap();
-        let mut sealed = SmartCompressor::new()
+        let sealed = SmartCompressor::new()
             .with_key(key.clone())
             .seal_bytes(base.clone())
             .unwrap();
-        sealed[4] = 0xEE;
-        let storage = Arc::new(MockBackend::new());
-        storage.put(&format!("chunks/{b}"), &sealed).await.unwrap();
-        let keyed = ObjectDatabase::with_smart_compression(storage, 10).with_at_rest_key(Some(key));
-        assert_damage(
-            &keyed.get_chunk(&base_id).await.unwrap_err(),
-            "Failed to decompress base chunk",
-        );
+        for (at, damaged) in [(sealed.len() - 1, true), (4, false)] {
+            let mut bytes = sealed.clone();
+            bytes[at] = 0xEE ^ u8::from(at != 4);
+            let storage = Arc::new(MockBackend::new());
+            storage.put(&format!("chunks/{b}"), &bytes).await.unwrap();
+            let keyed = ObjectDatabase::with_smart_compression(storage, 10)
+                .with_at_rest_key(Some(key.clone()));
+            let e = keyed.get_chunk(&base_id).await.unwrap_err();
+            if damaged {
+                assert_damage(&e, "failed integrity check");
+            } else {
+                assert_kept(&e);
+            }
+        }
+
+        // A difference format this build does not know is not damage either.
+        for bytes in [&b"ZP\x09rest"[..], b"XP\x09\x04\x00rest"] {
+            let entries = [full.clone(), good_meta.clone(), diff(zlib(bytes))];
+            assert_kept(&read(&entries, &id).await);
+        }
+
+        // Nor is a base that is nowhere, or bytes a download refused.
+        let nowhere = meta(format!("base:{}", Oid::hash(b"absent").to_hex()));
+        let entries = [nowhere, diff(zlib(b"x"))];
+        assert_kept(&read(&entries, &id).await);
+        let refused = ObjectDatabase::new(Arc::new(MockBackend::new()), 10)
+            .put_compressed_chunk(&id, b"other bytes")
+            .await
+            .unwrap_err();
+        assert_kept(&refused);
 
         // A difference whose own compressed payload is cut short.
         let mut cut_payload = DeltaEncoder::encode(&base, &target).to_bytes();
@@ -6457,7 +6505,9 @@ mod read_failure_tests {
         let e =
             apply_stored_delta(&None, &compressor, &base, &zlib(&delta.to_bytes()), 1).unwrap_err();
         assert_damage(&e, "chunk delta declares a");
-        // "Reconstructed chunk size" needs a result over 16 GB: not made here.
+        // Not made here: "Reconstructed chunk size" needs a result over 16 GB,
+        // and "Chunk integrity check failed" a piece that passed its own
+        // read's hash check.
     }
 
     #[tokio::test]
@@ -6483,14 +6533,10 @@ mod read_failure_tests {
             "Decompression failed: ",
         );
 
-        assert_damage(
-            &crate::Commit::deserialize(b"\xff").unwrap_err(),
-            "Commit deserialization failed",
-        );
-        assert_damage(
-            &crate::Tree::deserialize(b"\xff").unwrap_err(),
-            "Tree deserialization failed",
-        );
+        // The hash is checked first, so bytes that do not parse are what was
+        // stored, perhaps by a newer build.
+        assert_kept(&crate::Commit::deserialize(b"\xff").unwrap_err());
+        assert_kept(&crate::Tree::deserialize(b"\xff").unwrap_err());
         storage
             .put(&format!("manifests/{}", oid.to_hex()), b"\xff")
             .await
@@ -6500,13 +6546,52 @@ mod read_failure_tests {
             "Failed to deserialize chunk manifest",
         );
 
-        // Not damage: a piece that is nowhere, and a refused download.
+        // A large file whose piece holds other bytes.
+        let pieces = Arc::new(MockBackend::new());
+        let strategy = Some(crate::ChunkStrategy::Fixed { size: 256 * 1024 });
+        let db = ObjectDatabase::with_optimizations(pieces.clone(), 10, strategy, false, 0);
+        let data: Vec<u8> = (0..6u32 << 20)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let large = db
+            .write_chunked(ObjectType::Blob, &data, "a.bin")
+            .await
+            .unwrap();
+        let chunk = pieces.list_objects("chunks/").await.unwrap().remove(0);
+        pieces.put(&chunk, b"other").await.unwrap();
+        db.clear_cache().await;
+        assert_damage(
+            &db.read(&large).await.unwrap_err(),
+            "failed integrity check",
+        );
+
+        // A pack whose entry holds other bytes than its id.
+        let packed = Arc::new(MockBackend::new());
+        let mut writer = crate::PackWriter::new();
+        writer.add_object(oid, ObjectType::Blob, b"other");
+        let pack = writer.finalize();
+        let key = format!("packs/pack-{}.pack", Oid::hash(&pack).to_hex());
+        packed.put(&key, &pack).await.unwrap();
+        assert_damage(
+            &ObjectDatabase::new(packed, 10)
+                .read(&oid)
+                .await
+                .unwrap_err(),
+            "Pack object integrity check failed",
+        );
+
+        // Not damage: failures that say nothing about the stored bytes, and
+        // damage on the server.
         for text in [
-            "Failed to read base chunk x: not found loose or in packs: integrity check failed",
             "Chunk integrity check failed for chunk x: refusing to store",
             "object x could not be decoded: Decompression failed: task",
+            "Failed to decompress chunk delta: decompression failed: task 3 panicked",
+            "Failed to decompress chunk delta: decode task failed: cancelled",
+            "Failed to apply chunk delta: Allocation error : not enough memory",
+            "Failed to decompress chunk delta: unsupported algorithm: 9",
+            "the server sent a bad delta: chunk x: Failed to apply chunk delta: bad",
         ] {
-            assert!(!is_damaged_data(&anyhow::anyhow!(text)), "{text}");
+            assert_kept(&anyhow::anyhow!(text));
         }
     }
 }

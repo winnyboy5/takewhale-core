@@ -20,6 +20,8 @@ use tempfile::TempDir;
 struct Flaky {
     inner: LocalBackend,
     fail: std::sync::Mutex<Option<String>>,
+    /// When set, reads of this key work this many more times, then fail.
+    fail_later: std::sync::Mutex<Option<(String, u32)>>,
     /// When set, this many more deletes work; the ones after fail.
     deletes: std::sync::Mutex<Option<u32>>,
 }
@@ -29,6 +31,14 @@ impl StorageBackend for Flaky {
     async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
         if self.fail.lock().unwrap().as_deref() == Some(key) {
             anyhow::bail!("permission denied reading {key}");
+        }
+        if let Some((later, left)) = &mut *self.fail_later.lock().unwrap()
+            && later == key
+        {
+            match left.checked_sub(1) {
+                Some(n) => *left = n,
+                None => anyhow::bail!("permission denied reading {key}"),
+            }
         }
         self.inner.get(key).await
     }
@@ -69,6 +79,7 @@ async fn chain() -> Chain {
         inner: LocalBackend::new(dir.path()).await.unwrap(),
         fail: std::sync::Mutex::new(None),
         deletes: std::sync::Mutex::new(None),
+        fail_later: std::sync::Mutex::new(None),
     });
     let db = ObjectDatabase::new(storage.clone(), 100);
     let first = b"the full chunk at the end of the chain ".repeat(64);
@@ -301,4 +312,99 @@ async fn a_keyed_store_without_its_key_deletes_nothing() {
     let err = db.chunk_intact_or_drop(&id).await.unwrap_err();
     assert!(format!("{err:#}").contains("no encryption key"), "{err:#}");
     assert!(c.storage.exists(&key).await.unwrap());
+}
+
+/// Store one more difference on top of `c.leaf`.
+async fn extend(c: &Chain) -> Oid {
+    let below = c.db.get_chunk(&c.leaf).await.unwrap();
+    let above = [below.as_slice(), b"three"].concat();
+    let delta = takewhale_compression::ZlibCompressor::default_level()
+        .compress(&DeltaEncoder::encode(&below, &above).to_bytes())
+        .unwrap();
+    c.db.write_chunk_delta(&Oid::hash(&above), &c.leaf, &delta)
+        .await
+        .unwrap();
+    Oid::hash(&above)
+}
+
+#[tokio::test]
+async fn a_bad_difference_above_a_repaired_one_goes_too() {
+    let c = chain().await;
+    let mid = c.db.get_chunk(&c.mid).await.unwrap();
+    let top = extend(&c).await;
+    // Full copy under mid's difference; mid's and top's differences bad.
+    c.storage
+        .put(&format!("chunks/{}", c.mid.to_hex()), &mid)
+        .await
+        .unwrap();
+    damage(&c, &format!("chunk-deltas/{}", c.mid.to_hex())).await;
+    damage(&c, &format!("chunk-deltas/{}", top.to_hex())).await;
+    assert!(!c.db.chunk_intact_or_drop(&top).await.unwrap());
+    assert!(!here(&c, &top).await, "its bad difference is gone");
+    assert!(
+        c.db.get_chunk(&c.leaf).await.is_ok(),
+        "rests on the good copy"
+    );
+}
+
+#[tokio::test]
+async fn a_read_error_after_the_drop_is_returned() {
+    let c = chain().await;
+    let leaf = c.db.get_chunk(&c.leaf).await.unwrap();
+    let key = format!("chunks/{}", c.leaf.to_hex());
+    c.storage.put(&key, &leaf).await.unwrap();
+    damage(&c, &format!("chunk-deltas/{}", c.leaf.to_hex())).await;
+    // The full copy reads once (its own check), then not at all.
+    *c.storage.fail_later.lock().unwrap() = Some((key.clone(), 1));
+    let got = c.db.chunk_intact_or_drop(&c.leaf).await;
+    assert!(got.is_err(), "{got:?}");
+}
+
+/// A sealed piece whose envelope version this build does not know may come
+/// from a newer build: neither the drop nor `fsck --repair` touches it.
+#[tokio::test]
+async fn a_piece_from_a_newer_envelope_stays() {
+    use takewhale_versioning::{FsckIssue, FsckRepair, FsckReport, IssueCategory, IssueSeverity};
+
+    let dir = TempDir::new().unwrap();
+    let storage: Arc<dyn StorageBackend> = Arc::new(
+        LocalBackend::new(dir.path().join(".takewhale"))
+            .await
+            .unwrap(),
+    );
+    let key = takewhale_compression::EncryptionKey::from_bytes(vec![7; 32]).unwrap();
+    let data = b"a piece sealed by a newer build ".repeat(64);
+    let id = Oid::hash(&data);
+    let mut sealed = takewhale_compression::SmartCompressor::new()
+        .with_key(key.clone())
+        .seal_bytes(data)
+        .unwrap();
+    sealed[4] = 0xEE;
+    let stored = format!("chunks/{}", id.to_hex());
+    storage.put(&stored, &sealed).await.unwrap();
+    let db = Arc::new(
+        ObjectDatabase::with_smart_compression(storage.clone(), 10).with_at_rest_key(Some(key)),
+    );
+
+    let err = db.chunk_intact_or_drop(&id).await.unwrap_err();
+    assert!(format!("{err:#}").contains("Unsupported"), "{err:#}");
+
+    let mut report = FsckReport::new();
+    report.add_issue(
+        FsckIssue::new(
+            IssueSeverity::Error,
+            IssueCategory::ChecksumMismatch,
+            "flagged".to_string(),
+        )
+        .with_oid(id)
+        .repairable(),
+    );
+    let done = FsckRepair::new(storage.clone())
+        .with_odb(db)
+        .with_repo_root(dir.path())
+        .repair(&report, false)
+        .await
+        .unwrap();
+    assert!(done.quarantined.is_empty() && done.restored.is_empty());
+    assert_eq!(storage.get(&stored).await.unwrap(), sealed);
 }

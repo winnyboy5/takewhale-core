@@ -13,6 +13,7 @@ const CODES = [
   'internal', 'error', 'cli_not_found', 'spawn_failed', 'protocol', 'contract_mismatch', 'invalid_argument',
   'limit', 'already_listed', 'name_taken', 'not_server_folder', 'unsafe_folder', 'running', 'not_found', 'list_unreadable',
   'cancelled', 'input_required', 'author_missing', 'setup_failed', 'start_failed', 'wrong_passphrase', 'unknown', 'E_SOMETHING_NEW',
+  'damaged_data',
 ]
 const RAW = 'POST /admin/repos failed with status: 400 Bad Request'
 const FORBIDDEN = [/\bempty_commit\b/, /\bE_[A-Z_]+\b/, /failed with status/, /\b[1-5]\d\d (Bad|Not|Internal|Conflict|Forbidden|Unauthorized)/, /^error$/i]
@@ -32,6 +33,13 @@ describe('plainError', () => {
     const v = plainError('too_large', '')
     expect(v.text).toContain('trying again will not help')
     expect(v.retry).toBe(false)
+  })
+
+  it('damaged data: points to the app repair, not a terminal command', () => {
+    const v = plainError('damaged_data', 'Stored data is damaged. Run `takewhale fsck --repair` to restore it, then try again.')
+    expect(v.text).toContain('Maintenance')
+    expect(v.text).not.toContain('fsck')
+    expect(v.details).toContain('fsck')
   })
 
   it('shows a short plain message of an unmapped code, never the code', () => {
