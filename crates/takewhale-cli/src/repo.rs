@@ -751,6 +751,29 @@ async fn resolve_repo_id(repo_root: &Path, config: &takewhale_config::Config) ->
     Ok(id)
 }
 
+/// The remote a command uses when none is named (#251): the current
+/// branch's upstream remote while the config still has it, else `origin`.
+/// So after `remote rename origin other`, `push` and `pull` follow the
+/// branch to `other`.
+pub async fn default_remote(repo_root: &Path) -> String {
+    let Ok(config) = takewhale_config::Config::load(repo_root).await else {
+        return "origin".to_string();
+    };
+    let head = RefDatabase::new(repo_root.join(".takewhale"))
+        .read("HEAD")
+        .await
+        .ok();
+    head.and_then(|h| h.target)
+        .and_then(|t| t.strip_prefix("refs/heads/").map(str::to_string))
+        .and_then(|branch| {
+            config
+                .get_branch_upstream(&branch)
+                .map(|(remote, _)| remote.to_string())
+        })
+        .filter(|remote| config.remotes.contains_key(remote))
+        .unwrap_or_else(|| "origin".to_string())
+}
+
 /// Create the appropriate storage backend based on repository config.
 ///
 /// Reads `.takewhale/config.toml` to determine backend type (filesystem, S3, Azure, GCS).

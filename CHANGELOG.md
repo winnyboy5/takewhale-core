@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`remote rename` moves everything that names the remote (#251).** Tracking
+  branches, their reflogs, branches not downloaded yet and every branch's
+  upstream now move to the new name, and a rename that fails changes nothing.
+  `push`, `pull`, `fetch`, `lock` and `download` with no remote named use the
+  current branch's upstream remote, else `origin`. A remote name must now be
+  one folder name (no `/`, `\`, `:` and the like, no Windows reserved names).
 - **A clone that was cut off resumes with only what is missing (#236).** Run
   `takewhale clone` again: with a server that has the new `structure-v1` mode,
   the clone checks the hash of every object it already holds, fetches again

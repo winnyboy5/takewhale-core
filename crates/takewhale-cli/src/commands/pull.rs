@@ -54,7 +54,7 @@ pub struct PullReport {
 SEE ALSO:
     takewhale-push(1), takewhale-fetch(1), takewhale-merge(1), takewhale-rebase(1)")]
 pub struct PullCmd {
-    /// Remote name (defaults to origin)
+    /// Remote name (defaults to the current branch's upstream remote, else origin)
     #[arg(value_name = "REMOTE")]
     pub remote: Option<String>,
 
@@ -111,10 +111,17 @@ impl PullCmd {
         let mut stats = OperationStats::for_operation("pull");
         let progress = ProgressTracker::new(self.quiet());
 
-        let remote = self.remote.as_deref().unwrap_or("origin");
+        let repo_root = find_repo_root()?;
+        let default_remote;
+        let remote = match self.remote.as_deref() {
+            Some(name) => name,
+            None => {
+                default_remote = super::super::repo::default_remote(&repo_root).await;
+                default_remote.as_str()
+            }
+        };
 
         // Validate repository
-        let repo_root = find_repo_root()?;
         let storage_path = repo_root.join(".takewhale");
         let stopped_before = super::status::in_progress_operation(&storage_path).is_some();
         let storage = create_storage_backend(&repo_root).await?;

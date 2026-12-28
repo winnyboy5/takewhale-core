@@ -2,10 +2,11 @@
 // Copyright (C) 2025-2026 Aswin Krishnamoorthy
 
 use super::super::repo::find_repo_root;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use console::style;
 use serde::Serialize;
+use std::path::PathBuf;
 use takewhale_config::Config;
 
 use crate::output;
@@ -466,15 +467,18 @@ async fn repos_client(
     }
     let repo_root = find_repo_root()?;
     let config = Config::load(&repo_root).await?;
-    let name = target.remote.as_deref().unwrap_or("origin");
+    let name = match target.remote.as_deref() {
+        Some(name) => name.to_string(),
+        None => super::super::repo::default_remote(&repo_root).await,
+    };
     let url = config
-        .resolve_remote_url(name)
+        .resolve_remote_url(&name)
         .map_err(crate::output::remote_missing)?;
     let origin = crate::repo::remote_origin(&url).ok_or_else(|| {
         let url = crate::output::bare_url(&url);
         anyhow::anyhow!("remote '{name}' URL '{url}' is not a valid URL")
     })?;
-    let (creds, _) = crate::repo::resolve_credentials_tiered(&repo_root, &config, name);
+    let (creds, _) = crate::repo::resolve_credentials_tiered(&repo_root, &config, &name);
     let client = takewhale_protocol::ProtocolClient::new(origin.clone()).with_credentials(creds);
     Ok((origin, client))
 }
@@ -616,9 +620,7 @@ impl RemoteCmd {
         };
 
         // Validate remote name
-        if name.is_empty() {
-            anyhow::bail!("Remote name cannot be empty");
-        }
+        validate_remote_name(name)?;
 
         // Validate URL
         validate_url(url)?;
@@ -795,32 +797,111 @@ impl RemoteCmd {
                 "Remote name '{new_name}' cannot contain spaces in a partial clone; nothing was renamed"
             );
         }
+        // #251: the tracking branches move with the remote, as a folder
+        // named after it, so both names must be one plain folder name.
+        validate_remote_name(new_name).context("nothing was renamed")?;
+        if validate_remote_name(old_name).is_err() {
+            anyhow::bail!(
+                "remote '{old_name}' has a name that can't be a folder, so its tracking \
+                 branches can't be moved safely. Remove it with `takewhale remote remove` and \
+                 add it again under another name. Nothing was renamed"
+            );
+        }
+        let meta = repo_root.join(".takewhale");
+        let mut moves = Vec::new();
+        for dir in ["refs/remotes", "logs/refs/remotes"] {
+            let (from, to) = (meta.join(dir).join(old_name), meta.join(dir).join(new_name));
+            // A name that differs only in case is the same folder on a
+            // case-insensitive disk (macOS, Windows): rename it in place.
+            // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- both names checked above
+            if to.symlink_metadata().is_ok() && !same_entry(&from, &to) {
+                anyhow::bail!(
+                    "tracking branches for '{new_name}' already exist in {} (perhaps left \
+                     from a removed remote); pick another name. Nothing was renamed",
+                    to.display()
+                );
+            }
+            if from.is_dir() {
+                moves.push((from, to));
+            }
+        }
         let before = config.clone();
 
-        // Rename by removing and re-adding
+        // Rename by removing and re-adding, and point every branch that
+        // tracked the old remote at the new one.
         if let Some(remote_config) = config.remotes.remove(old_name) {
             config.remotes.insert(new_name.to_string(), remote_config);
         }
+        for upstream in config.branches.values_mut() {
+            if upstream.remote == old_name {
+                upstream.remote = new_name.to_string();
+            }
+        }
 
-        // Save config
-        config.save(&repo_root)?;
-
-        // The config first, then the marker. Both writes are atomic; if the
-        // second fails, put the config back so both still name the old remote.
+        // The tracking-branch folders first (each move is one atomic rename,
+        // so all of a remote's branches move at once), then the config, then
+        // the partial-clone marker. If a step fails, the earlier ones are put
+        // back so every name still says `old_name`.
+        // Every undo step is tried; what fails is named, so the user knows
+        // exactly what is left to put back.
+        let undo = |moved: &[(PathBuf, PathBuf)], lazy: bool, config_saved: bool| -> Result<()> {
+            let mut left = Vec::new();
+            if config_saved && let Err(e) = before.save(&repo_root) {
+                left.push(format!("the config still names '{new_name}' ({e:#})"));
+            }
+            if lazy && let Err(e) = rename_lazy_refs(&repo_root, new_name, old_name) {
+                left.push(format!(
+                    ".takewhale/lazy-refs still lists refs/remotes/{new_name}/ ({e:#})"
+                ));
+            }
+            for (from, to) in moved.iter().rev() {
+                if let Err(e) = std::fs::rename(to, from) {
+                    left.push(format!(
+                        "move {} back to {} ({e})",
+                        to.display(),
+                        from.display()
+                    ));
+                }
+            }
+            if left.is_empty() {
+                Ok(())
+            } else {
+                anyhow::bail!("left to do by hand: {}", left.join("; "))
+            }
+        };
+        let failed = |e: anyhow::Error, what: &str, undone: Result<()>| match undone {
+            Ok(()) => e.context(format!("{what}; remote '{old_name}' was not renamed")),
+            Err(undo) => e.context(format!(
+                "{what}, and putting everything back failed too; {undo:#}"
+            )),
+        };
+        let moved = move_all(moves)
+            .with_context(|| format!("could not move the tracking branches of '{old_name}'"))?;
+        // Branches a clone recorded but did not download (BUG-006) are listed
+        // by their full ref name; they move with the refs, or fsck would call
+        // them broken.
+        if let Err(e) = rename_lazy_refs(&repo_root, old_name, new_name) {
+            return Err(failed(
+                e,
+                "could not update the list of branches not downloaded yet",
+                undo(&moved, false, false),
+            ));
+        }
+        if let Err(e) = config.save(&repo_root) {
+            return Err(failed(
+                e,
+                "could not save the config",
+                undo(&moved, true, false),
+            ));
+        }
         if let Some(mut partial) = partial {
             partial.remote = new_name.to_string();
             if let Err(e) = takewhale_versioning::partial::save(&repo_root, &partial) {
-                return Err(match before.save(&repo_root) {
-                    Ok(()) => e.context(format!(
-                        "could not record the new remote name for this partial clone; \
-                         remote '{old_name}' was not renamed"
-                    )),
-                    Err(undo) => e.context(format!(
-                        "could not record the new remote name for this partial clone, \
-                         and putting the old name back failed too ({undo:#}). Run \
-                         `takewhale remote rename {new_name} {old_name}` to undo the rename"
-                    )),
-                });
+                return Err(failed(
+                    e,
+                    "could not record the new remote name for this partial clone",
+                    undo(&moved, true, true),
+                ));
             }
         }
 
@@ -1165,9 +1246,134 @@ pub fn validate_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// A remote name becomes a folder under `refs/remotes`, so it must be one
+/// plain folder name on every platform (#251).
+fn validate_remote_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        anyhow::bail!("Remote name cannot be empty");
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    if name.contains(['/', '<', '>', '"', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+        || reserved
+        || takewhale_versioning::check_ref_name(&format!("refs/remotes/{name}/x")).is_err()
+    {
+        anyhow::bail!(
+            "'{name}' can't name a remote: it becomes a folder name, so use one name \
+             without / \\ : < > \" | ? * or control characters, a trailing '.' or space, \
+             or a name Windows reserves (CON, NUL, COM1...)"
+        );
+    }
+    Ok(())
+}
+
+/// Whether two paths name the same folder (a case-only rename on a
+/// case-insensitive disk).
+fn same_entry(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Move the not-yet-downloaded entries of remote `from` to remote `to`.
+fn rename_lazy_refs(repo_root: &std::path::Path, from: &str, to: &str) -> Result<()> {
+    let (from, to) = (
+        format!("refs/remotes/{from}/"),
+        format!("refs/remotes/{to}/"),
+    );
+    takewhale_versioning::lazy_refs::update(repo_root, |refs| {
+        let names: Vec<String> = refs
+            .keys()
+            .filter(|n| n.starts_with(&from))
+            .cloned()
+            .collect();
+        for name in names {
+            if let Some(oid) = refs.remove(&name) {
+                refs.insert(format!("{to}{}", &name[from.len()..]), oid);
+            }
+        }
+    })
+    .context("updating .takewhale/lazy-refs")
+}
+
+/// #251: move each folder (`from`, `to`) with one rename. If one fails, the
+/// folders already moved are put back, so either all moved or none did.
+fn move_all(moves: Vec<(PathBuf, PathBuf)>) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let mut moved = Vec::with_capacity(moves.len());
+    for (from, to) in moves {
+        if let Err(e) = std::fs::rename(&from, &to) {
+            let e = anyhow::Error::from(e).context(format!("moving {}", from.display()));
+            return Err(match move_back(&moved) {
+                Ok(()) => e.context("nothing was moved"),
+                Err(undo) => e.context(format!(
+                    "and moving the folders already moved back failed too ({undo:#}); \
+                     that move is left to do by hand"
+                )),
+            });
+        }
+        moved.push((from, to));
+    }
+    Ok(moved)
+}
+
+/// Undo [`move_all`], last move first.
+fn move_back(moved: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (from, to) in moved.iter().rev() {
+        std::fs::rename(to, from)
+            .with_context(|| format!("moving {} back to {}", to.display(), from.display()))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #251: a remote name must be one plain folder name everywhere.
+    #[test]
+    fn remote_names_that_cannot_be_a_folder_are_refused() {
+        for good in [
+            "origin",
+            "Other",
+            "my-remote",
+            "back.up",
+            "com",
+            "COM10",
+            "studio_2",
+        ] {
+            assert!(validate_remote_name(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "", "a/b", "../heads", "..", "x.", "x ", "a\\b", "c:d", "CON", "nul.txt", "Com1",
+            "LPT9",
+        ] {
+            assert!(validate_remote_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// #251: when one folder can't be moved, the ones already moved go back.
+    #[test]
+    fn move_all_moves_back_on_failure() {
+        let t = tempfile::TempDir::new().unwrap();
+        let (a, a2) = (t.path().join("a"), t.path().join("a2"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::write(a.join("main"), "x").unwrap();
+        let missing = (t.path().join("missing"), t.path().join("m2"));
+        let err = move_all(vec![(a.clone(), a2.clone()), missing]).unwrap_err();
+        assert!(format!("{err:#}").contains("missing"), "{err:#}");
+        assert!(a.join("main").exists(), "moved back");
+        assert!(!a2.exists());
+
+        let moved = move_all(vec![(a.clone(), a2.clone())]).unwrap();
+        assert!(a2.join("main").exists() && !a.exists());
+        move_back(&moved).unwrap();
+        assert!(a.join("main").exists() && !a2.exists());
+    }
 
     #[test]
     fn loopback_origin_covers_all_of_127_8() {

@@ -17,7 +17,7 @@ To download and join in one step, use [pull](./pull.md).
 takewhale fetch [OPTIONS] [REMOTE] [BRANCH]
 ```
 
-- `REMOTE` is the remote name. It defaults to `origin`.
+- `REMOTE` is the remote name. It defaults to the current branch's upstream remote, or `origin` when it has none.
 - `BRANCH` is the branch to fetch. It defaults to your current branch.
 
 ## Flags

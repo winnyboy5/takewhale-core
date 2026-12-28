@@ -133,7 +133,8 @@ impl DownloadCmd {
         self.refuse_existing(&out_path)?;
 
         let (mut credentials, cred_source) = if attach_credentials {
-            crate::repo::resolve_credentials_tiered(&repo_root, &config, "origin")
+            let remote = crate::repo::default_remote(&repo_root).await;
+            crate::repo::resolve_credentials_tiered(&repo_root, &config, &remote)
         } else {
             // F4: full-URL mode with no repo, or with a repo whose configured
             // remotes don't match the typed host — never fall through to
@@ -338,7 +339,7 @@ impl DownloadCmd {
         )?;
         let config = takewhale_config::Config::load(&repo_root).await?;
         let base_url = config
-            .resolve_remote_url("origin")
+            .resolve_remote_url(&crate::repo::default_remote(&repo_root).await)
             .map_err(crate::output::remote_missing)?;
         Ok((base_url, self.remote_path.clone(), config, repo_root, true))
     }

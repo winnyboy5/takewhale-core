@@ -54,7 +54,7 @@ pub struct FetchReport {
 /// By default, fetches only the current branch from the remote.
 #[derive(Parser, Debug)]
 #[command(after_help = "EXAMPLES:
-    # Fetch current branch from origin (default)
+    # Fetch the current branch from its upstream remote (default; else origin)
     takewhale fetch
 
     # Fetch from a specific remote
@@ -69,7 +69,7 @@ pub struct FetchReport {
 SEE ALSO:
     takewhale-pull(1), takewhale-push(1), takewhale-clone(1)")]
 pub struct FetchCmd {
-    /// Remote name (defaults to origin)
+    /// Remote name (defaults to the current branch's upstream remote, else origin)
     #[arg(value_name = "REMOTE")]
     pub remote: Option<String>,
 
@@ -127,10 +127,17 @@ impl FetchCmd {
         let mut stats = OperationStats::for_operation("fetch");
         let progress = ProgressTracker::new(self.quiet());
 
-        let remote = self.remote.as_deref().unwrap_or("origin");
+        let repo_root = find_repo_root()?;
+        let default_remote;
+        let remote = match self.remote.as_deref() {
+            Some(name) => name,
+            None => {
+                default_remote = super::super::repo::default_remote(&repo_root).await;
+                default_remote.as_str()
+            }
+        };
 
         // Find repository root
-        let repo_root = find_repo_root()?;
         let storage_path = repo_root.join(".takewhale");
         let storage = create_storage_backend(&repo_root).await?;
         let refdb = RefDatabase::new(&storage_path);

@@ -621,10 +621,11 @@ async fn resolve_server_target(server: &Option<String>) -> Result<ServerTarget> 
     let config = takewhale_config::Config::load(&repo_root)
         .await
         .context("failed to load repository config")?;
+    let remote = crate::repo::default_remote(&repo_root).await;
     let remote_url = config
-        .resolve_remote_url("origin")
+        .resolve_remote_url(&remote)
         .map_err(|e| anyhow::anyhow!("{e}"))
-        .context("no 'origin' remote configured; pass --server <URL>")?;
+        .with_context(|| format!("no '{remote}' remote configured; pass --server <URL>"))?;
     let origin = crate::repo::remote_origin(&remote_url).with_context(|| {
         let url = crate::output::bare_url(&remote_url);
         format!("remote 'origin' URL '{url}' is not a valid URL")

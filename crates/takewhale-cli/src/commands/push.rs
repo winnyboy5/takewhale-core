@@ -49,7 +49,7 @@ fn update_report(u: &takewhale_protocol::RefUpdate) -> RefUpdateReport {
 /// By default, pushes only the current branch to the remote.
 #[derive(Parser, Debug)]
 #[command(after_help = "EXAMPLES:
-    # Push current branch to origin (default)
+    # Push the current branch to its upstream remote (default; else origin)
     takewhale push
 
     # Push specific branch to origin
@@ -73,7 +73,7 @@ fn update_report(u: &takewhale_protocol::RefUpdate) -> RefUpdateReport {
 SEE ALSO:
     takewhale-pull(1), takewhale-fetch(1), takewhale-remote(1)")]
 pub struct PushCmd {
-    /// Remote name or URL
+    /// Remote name or URL (defaults to the current branch's upstream remote, else origin)
     #[arg(value_name = "REMOTE")]
     pub remote: Option<String>,
 
@@ -180,10 +180,17 @@ impl PushCmd {
         let start_time = Instant::now();
         let mut stats = OperationStats::for_operation("push");
 
-        let remote = self.remote.as_deref().unwrap_or("origin");
+        let repo_root = find_repo_root()?;
+        let default_remote;
+        let remote = match self.remote.as_deref() {
+            Some(name) => name,
+            None => {
+                default_remote = super::super::repo::default_remote(&repo_root).await;
+                default_remote.as_str()
+            }
+        };
 
         // Validate repository
-        let repo_root = find_repo_root()?;
         // #154: a partial clone lacks large files that only its own remote has,
         // so pushing elsewhere could leave the other remote without them.
         let partial = takewhale_versioning::partial::load(&repo_root);

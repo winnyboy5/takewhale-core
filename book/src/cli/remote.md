@@ -54,7 +54,7 @@ url = "http://localhost:3000/my-project"
 | `add` | Save a new remote name and address. |
 | `remove` | Delete a remote from the config. |
 | `list` | List remote names. With `-v`, also the fetch and push URLs. With none, it says how to add one; with `--quiet` it prints nothing. |
-| `rename` | Give a remote a new name. |
+| `rename` | Give a remote a new name. Its tracking branches and every branch that tracked it move to the new name too. A name must work as a folder name: no `/`, `\`, `:`, `<>"\|?*`, no trailing dot or space, and not a name Windows reserves such as `CON`. |
 | `set-url` | Change a remote's address. |
 | `show` | Show a remote's URLs, its default branch, its branches and the branches you track. |
 | `ls-tree` | List one folder of a server repository, without cloning. |

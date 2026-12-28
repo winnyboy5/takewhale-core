@@ -142,7 +142,7 @@ impl LockCmd {
         }
     }
 
-    /// Build a `ProtocolClient` for `remote_opt` (defaults to "origin"),
+    /// Build a `ProtocolClient` for `remote_opt` (defaults to the current branch's upstream remote, else "origin"),
     /// following the same remote-URL + credential resolution as
     /// push/pull/fetch. Also returns the config, resolved remote name, repo
     /// root, and the credentials used (with their [`crate::repo::CredentialSource`])
@@ -163,7 +163,10 @@ impl LockCmd {
     )> {
         let repo_root = find_repo_root()?;
         let config = takewhale_config::Config::load(&repo_root).await?;
-        let remote = remote_opt.as_deref().unwrap_or("origin").to_string();
+        let remote = match remote_opt.as_deref() {
+            Some(name) => name.to_string(),
+            None => crate::repo::default_remote(&repo_root).await,
+        };
         let remote_url = config
             .resolve_remote_url(&remote)
             // #217: the same coded error and "Add it with" line as push and pull.
