@@ -2001,6 +2001,18 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    /// #257: the server's delta was refused before it was stored, so nothing
+    /// here is damaged.
+    #[test]
+    fn a_refused_server_delta_is_not_damage_here() {
+        let e = anyhow::anyhow!("chunk x failed integrity check");
+        let id = takewhale_versioning::Oid::hash(b"x");
+        let text = deferred_failure_message(&e, true, &id, &id, 1);
+        assert!(!takewhale_versioning::is_damaged_data(&anyhow::anyhow!(
+            text
+        )));
+    }
+
     #[test]
     fn server_errors_and_throttling_are_transient() {
         for s in [

@@ -73,8 +73,15 @@ fn apply_stored_delta(
         compressor.decompress(payload)
     }
     .map_err(|e| anyhow::anyhow!("Failed to decompress chunk delta: {}", e))?;
-    let delta = Delta::from_bytes(&delta_bytes)
-        .map_err(|e| anyhow::anyhow!("Failed to parse chunk delta: {}", e))?;
+    let delta = Delta::from_bytes(&delta_bytes).map_err(|e| {
+        // Bytes that decompressed passed their own check, so an unknown kind
+        // of delta is from a newer build. Unchanged bytes passed none.
+        if delta_bytes[..] != *payload && e.to_string().contains("magic bytes") {
+            anyhow::anyhow!("Unsupported delta format: {}", e)
+        } else {
+            anyhow::anyhow!("Failed to parse chunk delta: {}", e)
+        }
+    })?;
     if delta.result_size > max_result {
         anyhow::bail!(
             "chunk delta declares a {} byte result, larger than a chunk ({} bytes)",
@@ -6372,6 +6379,8 @@ fn read_failure(e: &anyhow::Error) -> ReadFailure {
         "Unsupported encryption version",
         "Unsupported XP delta version",
         "Unsupported ZP delta version",
+        "Unsupported delta format",
+        "is newer than the highest version this build supports",
         "unsupported algorithm",
         // The read itself failed.
         "panicked",
@@ -6397,10 +6406,8 @@ fn read_failure(e: &anyhow::Error) -> ReadFailure {
         "Invalid chunk delta meta",
         "Invalid base OID in chunk delta meta",
         "chunk delta declares a",
-        "Reconstructed chunk size",
         // Whole objects and large files.
         "Object integrity check failed",
-        "Chunk integrity check failed",
         "Pack object integrity check failed",
         "Failed to deserialize chunk manifest",
     ];
@@ -6472,7 +6479,12 @@ mod read_failure_tests {
             .unwrap();
         for (at, damaged) in [(sealed.len() - 1, true), (4, false)] {
             let mut bytes = sealed.clone();
-            bytes[at] = 0xEE ^ u8::from(at != 4);
+            // The nonce is random: flip a bit, a fixed value may already be there.
+            if damaged {
+                bytes[at] ^= 1;
+            } else {
+                bytes[at] = 0xEE;
+            }
             let storage = Arc::new(MockBackend::new());
             storage.put(&format!("chunks/{b}"), &bytes).await.unwrap();
             let keyed = ObjectDatabase::with_smart_compression(storage, 10)
@@ -6490,6 +6502,23 @@ mod read_failure_tests {
             let entries = [full.clone(), good_meta.clone(), diff(zlib(bytes))];
             assert_kept(&read(&entries, &id).await);
         }
+
+        // A kind of difference with a magic of its own, from a newer build: it
+        // passed its compression check. Bytes that came back as they are did
+        // not pass any, so those stay damage.
+        let entries = [full.clone(), good_meta.clone(), diff(zlib(b"QQ new kind"))];
+        assert_kept(&read(&entries, &id).await);
+        let smart = Some(Arc::new(SmartCompressor::new()));
+        let none: Arc<dyn Compressor> = Arc::new(ZlibCompressor::default_level());
+        let e = apply_stored_delta(&smart, &none, &base, b"QQ new kind", 1).unwrap_err();
+        assert_damage(&e, "Failed to parse chunk delta");
+
+        // Nor is a chunk list in a newer format.
+        let manifest = crate::chunking::ChunkManifest::from_chunks(Vec::new(), None);
+        let mut bytes = manifest.to_bytes().unwrap();
+        bytes[4] = 200; // the version, after the magic
+        let e = crate::chunking::ChunkManifest::from_bytes(&bytes).unwrap_err();
+        assert_kept(&e.context("Failed to deserialize chunk manifest"));
 
         // Nor is a base that is nowhere, or bytes a download refused.
         let nowhere = meta(format!("base:{}", Oid::hash(b"absent").to_hex()));
@@ -6509,7 +6538,6 @@ mod read_failure_tests {
                 b"\x78\x9c\xff\xff\xff".to_vec(),
                 "Failed to decompress chunk delta",
             ),
-            (zlib(b"not a delta"), "Failed to parse chunk delta"),
             // Made against a longer base than the one stored.
             (zlib(&cut_payload), "Failed to apply chunk delta"),
         ] {
@@ -6532,9 +6560,6 @@ mod read_failure_tests {
         let e =
             apply_stored_delta(&None, &compressor, &base, &zlib(&delta.to_bytes()), 1).unwrap_err();
         assert_damage(&e, "chunk delta declares a");
-        // Not made here: "Reconstructed chunk size" needs a result over 16 GB,
-        // and "Chunk integrity check failed" a piece that passed its own
-        // read's hash check.
     }
 
     #[tokio::test]
