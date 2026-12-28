@@ -493,3 +493,67 @@ async fn download_full_url_different_host_strips_env_token() {
         "origin's host differs from the typed URL — token must not be attached"
     );
 }
+
+// --- #251 (F3): the download, its sign-in and its saved login use one remote ---
+
+/// A repo whose `origin` is server A (token "tok-a") and whose branch
+/// tracks remote `studio`, server B (token "tok-b").
+async fn repo_tracking_second_server(dir: &Path, a: &str, b: &str) {
+    init_repo_with_origin(dir, &format!("{a}/proj"));
+    takewhale()
+        .args(["remote", "add", "studio", &format!("{b}/proj")])
+        .current_dir(dir)
+        .assert()
+        .success();
+    let mut config = takewhale_config::Config::load(dir).await.unwrap();
+    config.remotes.get_mut("origin").unwrap().token = Some("tok-a".into());
+    config.remotes.get_mut("studio").unwrap().token = Some("tok-b".into());
+    config.set_branch_upstream("main", "studio", "refs/heads/main");
+    config.save(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bare_path_signs_in_to_the_remote_it_downloads_from() {
+    let (a, seen_a, _ha) = start_capture_server().await;
+    let (b, seen_b, _hb) = start_capture_server().await;
+    let repo = TempDir::new().unwrap();
+    repo_tracking_second_server(repo.path(), &a, &b).await;
+
+    takewhale()
+        .args(["download", "file.bin", "--ref", "main"])
+        .env("TAKEWHALE_NO_KEYRING", "1")
+        .current_dir(repo.path())
+        .assert()
+        .success();
+
+    assert!(
+        !seen_a.lock().unwrap().hit,
+        "the branch tracks studio, not origin"
+    );
+    let b = seen_b.lock().unwrap();
+    assert!(b.hit);
+    assert_eq!(
+        b.authorization.as_deref(),
+        Some("Bearer tok-b"),
+        "studio's own token"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_url_signs_in_to_the_remote_it_names() {
+    let (a, seen_a, _ha) = start_capture_server().await;
+    let (b, seen_b, _hb) = start_capture_server().await;
+    let repo = TempDir::new().unwrap();
+    repo_tracking_second_server(repo.path(), &a, &b).await;
+
+    // Server A by full URL while the branch tracks B: A's token, never B's.
+    takewhale()
+        .args(["download", &format!("{a}/proj/file.bin"), "--ref", "main"])
+        .env("TAKEWHALE_NO_KEYRING", "1")
+        .current_dir(repo.path())
+        .assert()
+        .success();
+    let got = seen_a.lock().unwrap().authorization.clone();
+    assert_eq!(got.as_deref(), Some("Bearer tok-a"));
+    assert!(!seen_b.lock().unwrap().hit);
+}

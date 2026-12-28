@@ -48,7 +48,7 @@ describe('remote browse lib', () => {
   })
 
   it('addresses origin by relative path and other http remotes by URL', () => {
-    expect(downloadTarget({ name: 'origin', url: 'https://h/r' }, 'a/b.png')).toBe('a/b.png')
+    expect(downloadTarget({ name: 'origin', url: 'https://h/r' }, 'a/b.png')).toBe('https://h/r/a/b.png')
     expect(downloadTarget({ name: 'backup', url: 'https://b/r/' }, 'a/b.png')).toBe('https://b/r/a/b.png')
     expect(downloadTarget({ name: 'local', url: '/srv/r' }, 'a/b.png')).toBe('a/b.png')
   })
