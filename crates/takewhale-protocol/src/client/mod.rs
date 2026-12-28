@@ -3858,7 +3858,9 @@ mod pull_deadline_tests {
                     let mut buf = [0u8; 1024];
                     let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
                     let _ = sock
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n")
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n",
+                        )
                         .await;
                     for part in [b"abc", b"def", b"ghi", b"jkl"] {
                         tokio::time::sleep(gap).await;
