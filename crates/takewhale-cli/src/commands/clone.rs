@@ -533,9 +533,24 @@ url = "{}"
                 phase = "get-encryption-key",
                 "clone: refs received; asking for escrowed key"
             );
-            if let takewhale_protocol::client::escrow::EscrowedKey::Present(key) =
+            if resuming && crate::encryption::has_key(&target_dir) {
+                // #236: the first attempt stored the key. It is used again,
+                // never written again.
+                crate::encryption::verify_remote_key_compatible(&target_dir, &client).await?;
+                if let Some(repo_key) = crate::encryption::load_repo_key(&target_dir)? {
+                    takewhale_compression::set_process_key(&target_dir, repo_key)
+                        .context("installing the cloned repository's at-rest encryption key")?;
+                }
+            } else if let takewhale_protocol::client::escrow::EscrowedKey::Present(key) =
                 client.get_encryption_key().await?
             {
+                if resuming && crate::encryption::repo_has_objects(&target_dir).await? {
+                    anyhow::bail!(
+                        "the earlier download is not encrypted, but the remote now is. \
+                         Delete '{}' and clone again.",
+                        target_dir.display()
+                    );
+                }
                 let source = crate::encryption::adopt_repo_key(&target_dir, &key)?;
                 let repo_key =
                     takewhale_security::encryption::EncryptionKey::from_bytes(key.to_vec())

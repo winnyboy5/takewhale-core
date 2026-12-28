@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `restore`, `checkout` or `pull` now says to run `takewhale fsck --repair`.
 - **A resumed clone deletes only damaged objects (#236).** A storage error or
   a missing encryption key now stops the resume and deletes nothing.
+- **An encrypted clone can be resumed (#236).** A key that is not the
+  remote's, or does not open, stops the resume and changes nothing.
 - **An interrupted partial clone resumes too (#236, #257).** It fetches only
   what is missing, keeps the left-out large files out, and fetches a damaged
   piece again.

@@ -731,3 +731,170 @@ async fn a_resume_that_cannot_reach_the_server_keeps_the_clone() {
     run(&cut, &["fsck"]);
     assert_eq!(tree_files(&cut), tree_files(&full));
 }
+
+/// Everything in a clone's control folder but its lock files.
+fn state(clone: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = tree_files(&clone.join(".takewhale"));
+    files.retain(|p, _| p.extension().is_none_or(|e| e != "lock"));
+    files
+}
+
+/// `takewhale` with its at-rest master in `keyfile`: no OS keychain.
+fn keyed(dir: &Path, keyfile: &Path) -> Command {
+    let mut c = takewhale(dir);
+    c.env("TAKEWHALE_ENCRYPTION_KEYFILE", keyfile)
+        .env("TAKEWHALE_NO_KEYRING", "1");
+    c
+}
+
+fn keyfile(dir: &Path, byte: u8) -> PathBuf {
+    let path = dir.join(format!("master-{byte}"));
+    fs::write(&path, format!("{byte:02x}").repeat(32)).unwrap();
+    path
+}
+
+async fn start_escrow_server(repos_dir: PathBuf) -> String {
+    let master = takewhale_security::encryption::EncryptionKey::from_bytes(vec![0xa7; 32]).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = takewhale_server::AppState::new(repos_dir).with_encryption_master(Some(master));
+    let app = takewhale_server::create_router(Arc::new(state));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// A server with an escrow and one pushed repository, encrypted or not.
+async fn escrow_repo(work: &Path, key: Option<&Path>) -> (String, TempDir) {
+    let repos = TempDir::new().unwrap();
+    fs::create_dir_all(repos.path().join("media")).unwrap();
+    let server = start_escrow_server(repos.path().to_path_buf()).await;
+    push_files(work, &server, key);
+    (server, repos)
+}
+
+/// Push a new repository to `<server>/media`, encrypted under `key` if given.
+fn push_files(work: &Path, server: &str, key: Option<&Path>) {
+    let src = TempDir::new().unwrap();
+    let master = key.map_or_else(|| keyfile(work, 0x11), Path::to_path_buf);
+    let run = |args: &[&str]| {
+        keyed(src.path(), &master).args(args).assert().success();
+    };
+    run(&["init", "-q"]);
+    if key.is_some() {
+        run(&["key", "init"]);
+    }
+    for i in 0..120u64 {
+        fs::write(src.path().join(format!("f{i}.bin")), noise(6000, i)).unwrap();
+    }
+    run(&["add", "."]);
+    run(&["commit", "-m", "v0"]);
+    run(&["remote", "add", "origin", &format!("{server}/media")]);
+    run(&["push", "origin", "--all"]);
+}
+
+/// Clone `url` into `cut`, stopped in the pack.
+async fn cut_clone(work: &Path, proxy: &Proxy, key: &Path, cut: &Path) -> String {
+    let url = format!("{}/media", proxy.url);
+    proxy.cut_after.store(300_000, Ordering::SeqCst);
+    keyed(work, key)
+        .args(["clone", &url, cut.to_str().unwrap()])
+        .assert()
+        .failure();
+    assert!(proxy.cut_done.load(Ordering::SeqCst), "the pack was cut");
+    assert!(object_files(cut).len() > 10);
+    url
+}
+
+/// #236: the key the first attempt stored is used again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_encrypted_clone_resumes() {
+    let work = TempDir::new().unwrap();
+    let key = keyfile(work.path(), 0x11);
+    let (server, _repos) = escrow_repo(work.path(), Some(&key)).await;
+    let proxy = start_proxy(&server).await;
+    let cut = work.path().join("cut");
+    let url = cut_clone(work.path(), &proxy, &key, &cut).await;
+    let key_file = fs::read(cut.join(".takewhale/encryption-key")).unwrap();
+
+    keyed(work.path(), &key)
+        .args(["clone", &url, cut.to_str().unwrap()])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read(cut.join(".takewhale/encryption-key")).unwrap(),
+        key_file
+    );
+    keyed(&cut, &key).args(["fsck"]).assert().success();
+    let full = work.path().join("full");
+    keyed(work.path(), &key)
+        .args(["clone", &url, full.to_str().unwrap()])
+        .assert()
+        .success();
+    assert_eq!(tree_files(&cut), tree_files(&full));
+}
+
+/// #236: a key that is not the server's, or cannot be opened, stops the
+/// resume and changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resume_with_the_wrong_key_changes_nothing() {
+    let work = TempDir::new().unwrap();
+    let key = keyfile(work.path(), 0x11);
+    let (server, _repos) = escrow_repo(work.path(), Some(&key)).await;
+    let proxy = start_proxy(&server).await;
+    let cut = work.path().join("cut");
+    let url = cut_clone(work.path(), &proxy, &key, &cut).await;
+    let args = ["clone", &url, cut.to_str().unwrap()];
+    let refused = |master: &Path, says: &str| {
+        let before = state(&cut);
+        let out = keyed(work.path(), master).args(args).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && text.contains(says),
+            "{says}: {text}"
+        );
+        assert!(state(&cut) == before, "{says}");
+    };
+
+    // A master that does not open the stored key.
+    refused(&keyfile(work.path(), 0x22), "could not unlock");
+
+    // Another repository's key in its place.
+    let other = work.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    keyed(&other, &key).args(["init", "-q"]).assert().success();
+    keyed(&other, &key).args(["key", "init"]).assert().success();
+    fs::copy(
+        other.join(".takewhale/encryption-key"),
+        cut.join(".takewhale/encryption-key"),
+    )
+    .unwrap();
+    refused(&key, "DIFFERENT");
+}
+
+/// #236: the server takes no key for a project holding plain data, but the
+/// project can be deleted and made again, encrypted, at the same address.
+/// Resuming would then mix plain and sealed objects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plain_clone_is_not_resumed_under_a_new_key() {
+    let work = TempDir::new().unwrap();
+    let key = keyfile(work.path(), 0x11);
+    let (server, repos) = escrow_repo(work.path(), None).await;
+    let proxy = start_proxy(&server).await;
+    let cut = work.path().join("cut");
+    let url = cut_clone(work.path(), &proxy, &key, &cut).await;
+    fs::remove_dir_all(repos.path().join("media")).unwrap();
+    fs::create_dir_all(repos.path().join("media")).unwrap();
+    push_files(work.path(), &server, Some(&key));
+
+    let before = state(&cut);
+    let out = keyed(work.path(), &key)
+        .args(["clone", &url, cut.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("not encrypted"), "{text}");
+    assert!(state(&cut) == before, "{text}");
+}
