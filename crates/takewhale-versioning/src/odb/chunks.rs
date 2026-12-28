@@ -4151,7 +4151,7 @@ impl ObjectDatabase {
     }
 
     /// Leaf first: `id`, its base, that base's base, ... the full piece.
-    async fn chunk_chain(&self, id: &Oid) -> anyhow::Result<Vec<Oid>> {
+    pub(crate) async fn chunk_chain(&self, id: &Oid) -> anyhow::Result<Vec<Oid>> {
         let mut chain = vec![*id];
         while chain.len() <= super::CHAIN_WALK_CAP {
             let meta = format!("chunk-deltas/{}.meta", chain[chain.len() - 1].to_hex());

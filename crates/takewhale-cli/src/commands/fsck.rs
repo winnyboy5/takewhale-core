@@ -402,20 +402,30 @@ async fn restore_from_remote(
             return;
         }
     }
-    // A difference kept in place is replaced by the piece itself, if the
-    // server has it.
+    // A difference kept in place gets its missing base, or is replaced by the
+    // piece itself, if the server has it.
     for oid in done.kept.clone() {
-        let Ok(wire) = client.download_chunk(&oid).await else {
-            continue;
-        };
-        match repair.replace_difference(&oid, &wire).await {
-            Ok(true) => done.mark_restored(&[oid]),
-            Ok(false) => {}
-            Err(e) => done
-                .errors
-                .push(format!("{oid}: could not be replaced: {e:#}")),
+        let base = repair.missing_base(&oid).await;
+        for id in base.into_iter().chain([oid]) {
+            if repair.is_healthy(&oid).await {
+                break;
+            }
+            let Ok(wire) = client.download_chunk(&id).await else {
+                continue;
+            };
+            if let Err(e) = repair.accept_piece(&id, &wire).await {
+                done.errors
+                    .push(format!("{id}: could not be stored: {e:#}"));
+            }
         }
     }
+    let mut healthy = Vec::new();
+    for oid in done.lost_oids() {
+        if repair.is_healthy(&oid).await {
+            healthy.push(oid);
+        }
+    }
+    done.mark_restored(&healthy);
     if !done.lost_oids().is_empty() {
         note(&format!(
             "The server for '{name}' did not have a good copy of {} object(s).",

@@ -2896,23 +2896,32 @@ impl FsckRepair {
         Ok(())
     }
 
-    /// Replace a kept difference with `wire`, the piece as a server sends it.
-    /// The bytes are checked against `oid` before the difference moves to
-    /// quarantine. `true`: `oid` reads back.
-    pub async fn replace_difference(&self, oid: &Oid, wire: &[u8]) -> anyhow::Result<bool> {
+    /// The base `oid`'s chain ends at, when that base is not here at all. No
+    /// branch on a server may lead to it, so it is asked for by id.
+    pub async fn missing_base(&self, oid: &Oid) -> Option<Oid> {
+        let odb = self.odb.as_ref()?;
+        let base = *odb.chunk_chain(oid).await.ok()?.last()?;
+        let gone = base != *oid && matches!(odb.chunk_readable(&base).await, Ok(false));
+        gone.then_some(base)
+    }
+
+    /// Store `wire`, a piece as a server sends it, where `oid` is missing or
+    /// only a kept difference. The bytes are checked against `oid` before a
+    /// difference moves to quarantine. `true`: `oid` reads back.
+    pub async fn accept_piece(&self, oid: &Oid, wire: &[u8]) -> anyhow::Result<bool> {
         let Some(odb) = &self.odb else {
             return Ok(false);
         };
         let hex = oid.to_hex();
-        if !self
+        let pieces = self.stored_pieces(oid).await;
+        let difference = self
             .storage
             .exists(&format!("chunk-deltas/{hex}.meta"))
-            .await?
-            || !odb.chunk_hashes_to_id(oid, wire).await
-        {
+            .await?;
+        if !(difference || pieces.is_empty()) || !odb.chunk_hashes_to_id(oid, wire).await {
             return Ok(false);
         }
-        for (kind, key) in self.stored_pieces(oid).await {
+        for (kind, key) in pieces {
             if kind != "chunk" {
                 self.quarantine(kind, &key, oid).await?;
             }

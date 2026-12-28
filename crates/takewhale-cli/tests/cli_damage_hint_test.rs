@@ -134,6 +134,9 @@ enum Damage {
     PayloadOverFullCopy,
     /// The full piece the difference rests on.
     Base,
+    BaseGone,
+    /// The same, and no branch on the server leads to the base any more.
+    BaseGoneUnlisted,
     /// A repair cut after the `.meta` moved.
     MetaGone,
     /// The `.meta` names a base that is nowhere.
@@ -225,6 +228,13 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
     let mut bytes = storage.get(&victim).await.unwrap();
     match damage {
         Damage::MetaGone => storage.delete(&meta).await.unwrap(),
+        Damage::BaseGone | Damage::BaseGoneUnlisted => {
+            storage.delete(&format!("chunks/{base}")).await.unwrap();
+            if damage == Damage::BaseGoneUnlisted {
+                let refs = repos.path().join("media/.takewhale/refs/heads");
+                fs::remove_dir_all(refs).unwrap();
+            }
+        }
         Damage::MetaNamesNothing => {
             let nothing = format!("base:{}", Oid::hash(b"nothing").to_hex());
             storage.put(&meta, nothing.as_bytes()).await.unwrap();
@@ -254,8 +264,13 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
     let text =
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     // Healed by a good copy already here, or by one the server has.
-    let heals =
-        damage == Damage::PayloadOverFullCopy || (remote && (pushed || damage == Damage::Base));
+    let heals = damage == Damage::PayloadOverFullCopy
+        || (remote
+            && (pushed
+                || matches!(
+                    damage,
+                    Damage::Base | Damage::BaseGone | Damage::BaseGoneUnlisted
+                )));
     if heals {
         assert!(out.status.success(), "{text}");
         run(&repo, &["fsck"]);
@@ -306,6 +321,8 @@ repair_cases! {
     repair_bad_difference_without_a_remote: Payload, true, false;
     repair_damaged_base_under_unpushed_work: Base, false, true;
     repair_damaged_base_without_a_remote: Base, false, false;
+    repair_missing_base_under_unpushed_work: BaseGone, false, true;
+    repair_missing_base_no_branch_leads_to: BaseGoneUnlisted, false, true;
     repair_difference_whose_meta_is_gone: MetaGone, true, true;
     repair_meta_naming_nothing_from_the_server: MetaNamesNothing, true, true;
     repair_meta_naming_nothing_keeps_unpushed_work: MetaNamesNothing, false, true;
