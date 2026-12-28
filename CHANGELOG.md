@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window that covers the whole piece, so they keep their savings at level
   9: 20 small edits to an 8 MiB piece store 0.9 KB, in about a tenth of
   the time level 19 takes, with about 48 MB per encode (synthetic data).
+- **`download` with a full URL finds its remote by the remote's whole
+  address (#251).** A server behind a path prefix now works. In such a URL
+  `?` starts a query and `%XX` is decoded, so write a `?` in a file name as
+  `%3F`. A repository no remote names, on a server with several remotes,
+  gets that server's stored sign-in (`TAKEWHALE_TOKEN` or the keychain).
 - **`remote rename` moves everything that names the remote (#251).** Tracking
   branches, their reflogs, branches not downloaded yet and every branch's
   upstream now move to the new name, and a rename that fails changes nothing.

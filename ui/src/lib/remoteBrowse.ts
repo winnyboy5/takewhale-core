@@ -19,7 +19,9 @@ export function breadcrumbs(rootLabel: string, path: string): Crumb[] {
  */
 export function downloadTarget(remote: Pick<RemoteReport, 'name' | 'url'>, path: string): string {
   if (!/^https?:\/\//.test(remote.url)) return path
-  return `${remote.url.replace(/\/+$/, '')}/${path}`
+  // The CLI reads `?` in a URL as the start of a query and decodes `%XX`.
+  const name = path.replace(/[%?#]/g, (c) => encodeURIComponent(c))
+  return `${remote.url.replace(/\/+$/, '')}/${name}`
 }
 
 /** Join a chosen folder and a file name with the folder's own separator. */

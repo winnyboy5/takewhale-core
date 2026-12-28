@@ -130,15 +130,13 @@ impl DownloadCmd {
         // #251 (F3): one remote names every credential step below, so a
         // token is only ever sent to, invalidated for or saved for the
         // remote whose URL this download goes to.
-        let attach_credentials = source_remote.is_some();
-        // Only read behind `attach_credentials`.
-        let remote = source_remote.unwrap_or_default();
+        let sign_in = source_remote;
         validate_no_path_traversal(&file_path)?;
         let out_path = self.output_path(&file_path);
         self.refuse_existing(&out_path)?;
 
-        let (mut credentials, cred_source) = if attach_credentials {
-            crate::repo::resolve_credentials_tiered(&repo_root, &config, &remote)
+        let (mut credentials, cred_source) = if let Some(s) = &sign_in {
+            s.resolve(&repo_root, &config)
         } else {
             // F4: full-URL mode with no repo, or with a repo whose configured
             // remotes don't match the typed host — never fall through to
@@ -207,15 +205,13 @@ impl DownloadCmd {
             // invalidate it and retry once with the next tier (I11). The
             // partially-written file must be truncated before retrying.
             Err(e)
-                if attach_credentials
-                    && crate::repo::invalidate_on_unauthorized(
-                        &config,
-                        &remote,
-                        cred_source,
-                        &e,
-                    ) =>
+                if sign_in.as_ref().is_some_and(|s| {
+                    crate::repo::invalidate_on_unauthorized(&config, s.remote(), cred_source, &e)
+                }) =>
             {
-                credentials = crate::repo::resolve_credentials(&repo_root, &config, &remote);
+                if let Some(s) = &sign_in {
+                    credentials = s.resolve(&repo_root, &config).0;
+                }
                 client = takewhale_protocol::ProtocolClient::new(base_url.clone())
                     .with_credentials(credentials.clone());
                 file = tokio::fs::File::create(&part).await.with_context(|| {
@@ -259,8 +255,8 @@ impl DownloadCmd {
                 .with_context(|| format!("Failed to write output file '{}'", out_path.display()));
         }
         bar.finish_and_clear();
-        if attach_credentials {
-            crate::repo::remember_credentials(&config, &remote, &credentials);
+        if let Some(s) = &sign_in {
+            crate::repo::remember_credentials(&config, s.remote(), &credentials);
         }
 
         if !self.quiet {
@@ -295,14 +291,16 @@ impl DownloadCmd {
     }
 
     /// Resolve the server base URL, the repo-relative file path, a config +
-    /// repo root, and the remote whose sign-in may be sent (F4, #251): every
-    /// credential step uses that remote, and `None` sends no sign-in.
+    /// repo root, and the sign-in that may be sent (F4, #251): every
+    /// credential step uses it, and `None` sends no sign-in.
     ///
-    /// Full-URL mode (match-remote-else-strip): best-effort `find_repo_root`
-    /// — if inside a repo, its real `Config` is loaded and credentials are
-    /// allowed only for the configured remote the typed URL belongs to (see
-    /// [`remote_for_url`]). No repo, or no
-    /// matching remote, and credentials are disallowed outright: `execute`
+    /// Full-URL mode (match-remote-else-split): best-effort `find_repo_root`
+    /// — if inside a repo, its real `Config` is loaded. A URL under a
+    /// remote's whole address is that remote's (see [`match_remote`]); any
+    /// other is split by [`split_repo_url`] and gets the sign-in of
+    /// [`remote_for_url`]. Both read the file path with [`url_file_path`].
+    /// No repo, or a host no remote has, and credentials are disallowed
+    /// outright: `execute`
     /// then skips `resolve_credentials` entirely, so `TAKEWHALE_TOKEN`/
     /// `TAKEWHALE_API_KEY` never gets attached to an arbitrary host the user
     /// happened to type. This intentionally departs from the old behavior,
@@ -319,26 +317,31 @@ impl DownloadCmd {
         String,
         takewhale_config::Config,
         PathBuf,
-        Option<String>,
+        Option<SignIn>,
     )> {
         if self.remote_path.starts_with("http://") || self.remote_path.starts_with("https://") {
-            let (base_url, file_path) = split_repo_url(&self.remote_path)?;
-            let cwd = std::env::current_dir().context("Failed to get current directory")?;
-
-            if let Ok(repo_root) = crate::repo::find_repo_root() {
-                let config = takewhale_config::Config::load(&repo_root)
+            let found = crate::repo::find_repo_root().ok();
+            let config = match &found {
+                Some(root) => takewhale_config::Config::load(root)
                     .await
-                    .unwrap_or_default();
-                let remote = remote_for_url(&config, &base_url);
-                return Ok((base_url, file_path, config, repo_root, remote));
-            }
-            return Ok((
-                base_url,
-                file_path,
-                takewhale_config::Config::default(),
-                cwd,
-                None,
-            ));
+                    .unwrap_or_default(),
+                None => takewhale_config::Config::default(),
+            };
+            let repo_root = match found {
+                Some(root) => root,
+                None => std::env::current_dir().context("Failed to get current directory")?,
+            };
+            let (base_url, file_path, sign_in) = match match_remote(&config, &self.remote_path) {
+                Some((name, base_url, rest)) => {
+                    (base_url, url_file_path(rest), Some(SignIn::Remote(name)))
+                }
+                None => {
+                    let (base_url, file_path) = split_repo_url(&self.remote_path)?;
+                    let sign_in = remote_for_url(&config, &base_url);
+                    (base_url, file_path, sign_in)
+                }
+            };
+            return Ok((base_url, file_path, config, repo_root, sign_in));
         }
 
         let repo_root = crate::repo::find_repo_root().context(
@@ -355,7 +358,7 @@ impl DownloadCmd {
             self.remote_path.clone(),
             config,
             repo_root,
-            Some(remote),
+            Some(SignIn::Remote(remote)),
         ))
     }
 
@@ -434,35 +437,112 @@ pub(super) async fn default_remote_ref(
     Ok("HEAD".to_string())
 }
 
-/// #251 (F3): the configured remote a typed repository URL belongs to, if
-/// any. Among the remotes on the same scheme, host and port, the one whose
-/// repository path equals the typed one; with none, a remote that is alone on
-/// that server. Two or more on one server and no path match: none, so no
-/// sign-in is sent. Host case, a default port and user info don't count.
-fn remote_for_url(config: &takewhale_config::Config, typed: &str) -> Option<String> {
-    fn key(url: &str) -> Option<(String, String)> {
-        let origin = crate::repo::remote_origin(url)?;
-        let path = url::Url::parse(url)
-            .ok()?
-            .path()
-            .trim_end_matches('/')
-            .to_string();
-        Some((origin, path))
+/// Which sign-in a download sends.
+#[derive(Debug, PartialEq)]
+enum SignIn {
+    /// A configured remote's: every tier of the usual chain.
+    Remote(String),
+    /// The one stored for a server, for a repository no remote names. `remote`
+    /// is any remote on that server: its keychain account is the server's.
+    Server { origin: String, remote: String },
+}
+
+impl SignIn {
+    /// The remote that names the keychain account to forget or save.
+    fn remote(&self) -> &str {
+        match self {
+            Self::Remote(remote) | Self::Server { remote, .. } => remote,
+        }
     }
-    let (origin, path) = key(typed)?;
-    let on_host: Vec<(&String, String)> = config
+
+    fn resolve(
+        &self,
+        repo_root: &Path,
+        config: &takewhale_config::Config,
+    ) -> (
+        takewhale_protocol::Credentials,
+        crate::repo::CredentialSource,
+    ) {
+        match self {
+            Self::Remote(name) => crate::repo::resolve_credentials_tiered(repo_root, config, name),
+            Self::Server { origin, .. } => crate::repo::resolve_credentials_for_origin(origin),
+        }
+    }
+}
+
+/// `scheme://authority` and the path (with its leading `/`) of a URL.
+fn split_authority(url: &str) -> Option<(&str, &str)> {
+    let start = url.find("://")? + 3;
+    let end = url[start..].find('/').map_or(url.len(), |i| start + i);
+    Some(url.split_at(end))
+}
+
+/// #251 (F3): the remote whose whole URL, plus `/`, starts the typed one, as
+/// `(name, base URL, untouched rest)`. The longest remote URL wins. Scheme and
+/// host case, a default port and user info don't count; the path is exact.
+fn match_remote<'a>(
+    config: &takewhale_config::Config,
+    typed: &'a str,
+) -> Option<(String, String, &'a str)> {
+    let (server, path) = split_authority(typed)?;
+    let origin = crate::repo::remote_origin(server)?;
+    config
         .remotes
         .iter()
-        .filter_map(|(name, r)| key(r.fetch_url()).map(|k| (name, k)))
-        .filter(|(_, (o, _))| *o == origin)
-        .map(|(name, (_, p))| (name, p))
+        .filter_map(|(name, r)| {
+            let (remote_server, remote_path) = split_authority(r.fetch_url())?;
+            let remote_path = remote_path.trim_end_matches('/');
+            if remote_path.is_empty()
+                || crate::repo::remote_origin(remote_server).as_ref() != Some(&origin)
+            {
+                return None;
+            }
+            let rest = path.strip_prefix(remote_path)?.strip_prefix('/')?;
+            Some((name, remote_path, rest))
+        })
+        .max_by_key(|(name, remote_path, _)| (remote_path.len(), *name == "origin"))
+        .map(|(name, remote_path, rest)| (name.clone(), format!("{server}{remote_path}"), rest))
+}
+
+/// The file name in the part of a URL after its repository. The first literal
+/// `?` starts a query, which is no part of the name and can hold a token; the
+/// rest is percent-decoded, so a name with `?` is written `%3F` (and `%` as
+/// `%25`), as the desktop app sends it. `#` can be literal. A bare path, not
+/// in a URL, is never read this way.
+fn url_file_path(rest: &str) -> String {
+    rest.split('?')
+        .next()
+        .unwrap_or(rest)
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            percent_encoding::percent_decode_str(s)
+                .decode_utf8()
+                .map_or_else(|_| s.to_string(), |d| d.into_owned())
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// #251 (F3): the sign-in for a repository URL no remote's address starts.
+/// Among the remotes on the same scheme, host and port: a remote that is alone
+/// on that server, else the server's stored sign-in. A host no remote has gets
+/// none.
+fn remote_for_url(config: &takewhale_config::Config, typed: &str) -> Option<SignIn> {
+    let origin = crate::repo::remote_origin(typed)?;
+    let on_host: Vec<&String> = config
+        .remotes
+        .iter()
+        .filter(|(_, r)| crate::repo::remote_origin(r.fetch_url()).as_ref() == Some(&origin))
+        .map(|(name, _)| name)
         .collect();
-    if let Some((name, _)) = on_host.iter().find(|(_, p)| *p == path) {
-        return Some((*name).clone());
-    }
     match on_host.as_slice() {
-        [(name, _)] => Some((*name).clone()),
-        _ => None,
+        [] => None,
+        [name] => Some(SignIn::Remote((*name).clone())),
+        [name, ..] => Some(SignIn::Server {
+            origin,
+            remote: (*name).clone(),
+        }),
     }
 }
 
@@ -495,7 +575,7 @@ fn split_repo_url(url_str: &str) -> Result<(String, String)> {
             crate::output::bare_url(url_str)
         )
     })?;
-    let file_path: String = segments.collect::<Vec<_>>().join("/");
+    let file_path = url_file_path(&segments.collect::<Vec<_>>().join("/"));
     if file_path.is_empty() {
         anyhow::bail!(
             "URL must include a file path after the repository segment '{}' (got '{}')",
@@ -609,7 +689,7 @@ mod tests {
 
 #[cfg(test)]
 mod remote_for_url_tests {
-    use super::remote_for_url;
+    use super::{SignIn, match_remote, remote_for_url};
 
     fn config(remotes: &[(&str, &str)]) -> takewhale_config::Config {
         let mut c = takewhale_config::Config::default();
@@ -622,41 +702,41 @@ mod remote_for_url_tests {
         c
     }
 
+    fn alone(name: &str) -> Option<SignIn> {
+        Some(SignIn::Remote(name.into()))
+    }
+
     #[test]
     fn the_matching_repository_wins_on_a_shared_server() {
         let c = config(&[
             ("origin", "http://h:3000/a"),
             ("studio", "http://h:3000/b/"),
         ]);
-        assert_eq!(
-            remote_for_url(&c, "http://h:3000/b").as_deref(),
-            Some("studio")
-        );
-        assert_eq!(
-            remote_for_url(&c, "http://h:3000/a").as_deref(),
-            Some("origin")
-        );
+        let name = |c: &takewhale_config::Config, url| match_remote(c, url).map(|m| m.0);
+        assert_eq!(name(&c, "http://h:3000/b/x").as_deref(), Some("studio"));
+        assert_eq!(name(&c, "http://h:3000/a/x").as_deref(), Some("origin"));
+        // `/a` is not a prefix of `/ab`.
+        assert_eq!(name(&c, "http://h:3000/ab/x"), None);
         // Host case, a default port and user info are the same server.
         let c = config(&[("origin", "http://H:80/a"), ("studio", "http://h/b")]);
-        assert_eq!(
-            remote_for_url(&c, "http://u@h/a").as_deref(),
-            Some("origin")
-        );
+        assert_eq!(name(&c, "http://u@h/a/x").as_deref(), Some("origin"));
+        // The path is not.
+        assert_eq!(name(&c, "http://h/A/x"), None);
     }
 
     #[test]
     fn a_lone_remote_on_the_server_matches_any_repository() {
         let c = config(&[("origin", "http://h:3000/a"), ("other", "http://x:3000/a")]);
-        assert_eq!(
-            remote_for_url(&c, "http://h:3000/zzz").as_deref(),
-            Some("origin")
-        );
+        assert_eq!(remote_for_url(&c, "http://h:3000/zzz"), alone("origin"));
     }
 
     #[test]
-    fn two_on_a_server_and_no_repository_match_sends_no_sign_in() {
+    fn two_on_a_server_and_no_repository_match_uses_the_servers_sign_in() {
         let c = config(&[("origin", "http://h:3000/a"), ("studio", "http://h:3000/b")]);
-        assert_eq!(remote_for_url(&c, "http://h:3000/c"), None);
+        assert!(matches!(
+            remote_for_url(&c, "http://h:3000/c"),
+            Some(SignIn::Server { origin, .. }) if origin == "http://h:3000"
+        ));
         assert_eq!(remote_for_url(&c, "http://other:1/a"), None);
         // https on the same host is another server.
         assert_eq!(remote_for_url(&c, "https://h:3000/a"), None);
@@ -669,5 +749,171 @@ mod remote_for_url_tests {
             (base.as_str(), file.as_str()),
             ("http://h:3000/b", "x/y.png")
         );
+    }
+}
+
+/// #251 (F3): whole downloads against a fake server that records each request.
+#[cfg(test)]
+mod full_url_download_tests {
+    use super::DownloadCmd;
+    use crate::commands::utils::test_support::REPO_ENV_LOCK;
+    use std::sync::{Arc, Mutex};
+
+    /// (request path, `Authorization` header or "")
+    type Seen = Arc<Mutex<Vec<(String, String)>>>;
+
+    async fn server(status: u16) -> (String, Seen) {
+        let seen = Seen::default();
+        let log = seen.clone();
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let auth = req.headers().get("authorization");
+            let auth = auth.map_or("", |v| v.to_str().unwrap()).to_string();
+            log.lock()
+                .unwrap()
+                .push((req.uri().path().to_string(), auth));
+            async move { (axum::http::StatusCode::from_u16(status).unwrap(), "data") }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, seen)
+    }
+
+    /// A repository with these `(name, url, token)` remotes.
+    async fn repo(remotes: &[(&str, String, Option<&str>)]) -> tempfile::TempDir {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join(".takewhale")).unwrap();
+        let mut config = takewhale_config::Config::default();
+        for (name, url, token) in remotes {
+            let mut remote = takewhale_config::RemoteConfig::new(url.clone());
+            remote.token = token.map(str::to_string);
+            config.remotes.insert((*name).to_string(), remote);
+        }
+        config.save(tmp.path()).unwrap();
+        takewhale_test_utils::set_var("TAKEWHALE_REPO", tmp.path());
+        takewhale_test_utils::remove_var("TAKEWHALE_TOKEN");
+        takewhale_test_utils::remove_var("TAKEWHALE_API_KEY");
+        tmp
+    }
+
+    /// Download `url`; give back the one request it made.
+    async fn download(url: String, seen: &Seen) -> (String, String) {
+        seen.lock().unwrap().clear();
+        let out = tempfile::TempDir::new().unwrap();
+        let cmd = DownloadCmd {
+            remote_path: url,
+            r#ref: Some("main".into()),
+            output: Some(out.path().join("f").to_string_lossy().into_owned()),
+            force: false,
+            quiet: true,
+        };
+        let _ = cmd.execute().await;
+        seen.lock().unwrap().first().cloned().unwrap_or_default()
+    }
+
+    fn got(path: &str, auth: &str) -> (String, String) {
+        (path.to_string(), auth.to_string())
+    }
+
+    #[allow(clippy::await_holding_lock)] // the env lock is held for the whole test
+    #[tokio::test]
+    async fn a_full_url_finds_its_remote_by_the_whole_address() {
+        takewhale_protocol::ensure_crypto_provider();
+        let _guard = REPO_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        takewhale_test_utils::set_var("TAKEWHALE_NO_KEYRING", "1");
+        let (a, seen) = server(200).await;
+        let (foreign, foreign_seen) = server(200).await;
+        let _repo = repo(&[
+            ("outer", format!("{a}/s"), Some("outer")),
+            ("origin", format!("{a}/s/repo/"), Some("inner")),
+        ])
+        .await;
+
+        // A server behind a path prefix; the longest remote URL wins.
+        assert_eq!(
+            download(format!("{a}/s/repo/d/a.png"), &seen).await,
+            got("/s/repo/files/d/a.png", "Bearer inner")
+        );
+        // The desktop's encoding of a real "?", "%" and "#" in a name.
+        assert_eq!(
+            download(format!("{a}/s/repo/a%3Fb%25%23.png"), &seen).await,
+            got("/s/repo/files/a%3Fb%25%23.png", "Bearer inner")
+        );
+        // A query is no part of the name.
+        assert_eq!(
+            download(format!("{a}/s/repo/a.png?token=made-up"), &seen).await,
+            got("/s/repo/files/a.png", "Bearer inner")
+        );
+        // A host no remote has gets nothing.
+        takewhale_test_utils::set_var("TAKEWHALE_TOKEN", "env");
+        assert_eq!(
+            download(format!("{foreign}/s/a.png"), &foreign_seen).await,
+            got("/s/files/a.png", "")
+        );
+        takewhale_test_utils::remove_var("TAKEWHALE_TOKEN");
+        takewhale_test_utils::remove_var("TAKEWHALE_REPO");
+        takewhale_test_utils::remove_var("TAKEWHALE_NO_KEYRING");
+    }
+
+    /// The mock keychain. Linux CI has no secret service to start from.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[allow(clippy::await_holding_lock)] // the env lock is held for the whole test
+    #[tokio::test]
+    async fn a_shared_server_uses_and_forgets_only_its_own_sign_in() {
+        takewhale_protocol::ensure_crypto_provider();
+        let _guard = REPO_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        takewhale_test_utils::remove_var("TAKEWHALE_NO_KEYRING");
+        // Start the OS store first, so that it cannot replace the mock.
+        keyring::Entry::store_status().as_ref().unwrap();
+        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+
+        let (a, a_seen) = server(200).await;
+        let (b, b_seen) = server(401).await;
+        let saved = |url: &str| {
+            let entry = keyring::Entry::new("takewhale", url).unwrap();
+            entry.get_password().ok()
+        };
+        let save = |url: &str, v: &str| {
+            let entry = keyring::Entry::new("takewhale", url).unwrap();
+            entry.set_password(v).unwrap();
+        };
+        save(&a, "bearer:aaa");
+        save(&b, "bearer:bbb");
+        let _repo = repo(&[
+            ("origin", format!("{a}/one"), Some("config-one")),
+            ("two", format!("{a}/two"), Some("config-two")),
+            ("three", format!("{b}/three"), None),
+            ("four", format!("{b}/four"), None),
+        ])
+        .await;
+
+        // A third repository on a shared server: the server's sign-in.
+        assert_eq!(
+            download(format!("{a}/third/x.png"), &a_seen).await,
+            got("/third/files/x.png", "Bearer aaa")
+        );
+        takewhale_test_utils::set_var("TAKEWHALE_TOKEN", "env");
+        assert_eq!(
+            download(format!("{a}/third/x.png"), &a_seen).await,
+            got("/third/files/x.png", "Bearer env")
+        );
+        takewhale_test_utils::remove_var("TAKEWHALE_TOKEN");
+
+        // A 401 from server B drops B's sign-in and leaves A's.
+        assert_eq!(
+            download(format!("{b}/third/x.png"), &b_seen).await,
+            got("/third/files/x.png", "Bearer bbb")
+        );
+        assert_eq!(saved(&b), None);
+        assert_eq!(saved(&a).as_deref(), Some("bearer:aaa"));
+        assert!(
+            b_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, h)| h != "Bearer aaa"),
+            "A's token reached B"
+        );
+        takewhale_test_utils::remove_var("TAKEWHALE_REPO");
     }
 }

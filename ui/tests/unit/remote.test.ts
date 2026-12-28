@@ -47,10 +47,13 @@ describe('remote browse lib', () => {
     ])
   })
 
-  it('addresses origin by relative path and other http remotes by URL', () => {
+  it('addresses every http remote by its full URL', () => {
     expect(downloadTarget({ name: 'origin', url: 'https://h/r' }, 'a/b.png')).toBe('https://h/r/a/b.png')
     expect(downloadTarget({ name: 'backup', url: 'https://b/r/' }, 'a/b.png')).toBe('https://b/r/a/b.png')
     expect(downloadTarget({ name: 'local', url: '/srv/r' }, 'a/b.png')).toBe('a/b.png')
+    // The CLI reads '?' as a query and decodes '%XX', so a name keeps its own.
+    expect(downloadTarget({ name: 'origin', url: 'https://h/r' }, 'a b/c?%#.png')).toBe('https://h/r/a b/c%3F%25%23.png')
+    expect(downloadTarget({ name: 'local', url: '/srv/r' }, 'c?%.png')).toBe('c?%.png')
   })
 
   it('joins a folder and file name with the folder separator', () => {
@@ -99,7 +102,7 @@ describe('remote browser store', () => {
     expect(rb.preview?.status).toBe('loading')
     await vi.waitFor(() => expect(rb.preview?.status).toBe('ready'))
     expect(rb.preview?.path).toBe('/p/hero.png')
-    expect(api.downloadPreview).toHaveBeenCalledWith('/repos/hero', 'hero.png', null, expect.stringMatching(/^preview-/), expect.any(Function))
+    expect(api.downloadPreview).toHaveBeenCalledWith('/repos/hero', 'https://h.example/r/hero.png', null, expect.stringMatching(/^preview-/), expect.any(Function))
   })
 
   it('cancels the old preview when another file is picked and ignores its late result', async () => {
@@ -140,7 +143,7 @@ describe('remote browser store', () => {
     rb.select(E('shot.mp4', 'file', 'video/shot.mp4', 100))
     api.download.mockResolvedValue({ path: 'video/shot.mp4', output: '/out/shot.mp4', bytes: 100, source: 'remote' })
     expect(await rb.download('/out')).toBe(true)
-    expect(api.download).toHaveBeenCalledWith('/repos/hero', 'video/shot.mp4', null, '/out/shot.mp4', expect.stringMatching(/^op-/), expect.any(Function))
+    expect(api.download).toHaveBeenCalledWith('/repos/hero', 'https://h.example/r/video/shot.mp4', null, '/out/shot.mp4', expect.stringMatching(/^op-/), expect.any(Function))
     const op = useOpsStore().finished[0]!
     expect(op.kind).toBe('download')
     expect(op.summary).toContain('/out/shot.mp4')

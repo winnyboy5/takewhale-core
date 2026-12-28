@@ -360,11 +360,11 @@ pub(crate) const KEYRING_SERVICE: &str = "takewhale";
 
 /// scheme+host+port for a remote URL — the shared "origin" normalization
 /// used both as the keychain account key (I11, below) and to gate
-/// credential attachment in `download`'s full-URL mode (see
-/// [`host_matches_remote`]). Port is the explicit port if given, else the
-/// scheme's well-known default (80/443/...); either URL failing to parse or
-/// missing a host yields `None` (fail closed for `host_matches_remote`'s
-/// caller; falls back to the bare URL string for the keychain-key caller).
+/// credential attachment in `download`'s full-URL mode. Port is
+/// the explicit port if given, else the scheme's well-known default
+/// (80/443/...); a URL failing to parse or
+/// missing a host yields `None` (the credential gate then matches nothing;
+/// the keychain key falls back to the bare URL string).
 pub(crate) fn remote_origin(url_str: &str) -> Option<String> {
     let url = url::Url::parse(url_str).ok()?;
     let host = url.host_str()?;
@@ -661,15 +661,9 @@ pub fn invalidate_on_unauthorized(
     true
 }
 
-/// True if `typed_url` and `remote_url` point at the same host for
-/// credential-attachment purposes (F4): same origin (scheme+host+effective
-/// port — see [`remote_origin`]). Path, query, and userinfo are ignored;
-/// either URL failing to parse is treated as "no match" (fail closed).
-///
-/// Used only to gate credential attachment in `download`'s full-URL mode:
-/// env/config credentials are attached only if the user-typed URL's host
-/// matches one of the repo's configured remotes, so a typo'd or malicious
-/// host never receives a token meant for the real remote.
+/// True if both URLs have the same origin (see [`remote_origin`]); either one
+/// failing to parse is no match. The tests use it to check origin equality.
+#[cfg(test)]
 pub fn host_matches_remote(typed_url: &str, remote_url: &str) -> bool {
     match (remote_origin(typed_url), remote_origin(remote_url)) {
         (Some(a), Some(b)) => a == b,
