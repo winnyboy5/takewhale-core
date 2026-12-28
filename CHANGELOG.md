@@ -23,8 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   3 % more storage. One 60 MB PSD now peaks near 240 MB instead of 460 MB.
   Pieces over 3 MiB (files over 100 MB use pieces of up to 8 MiB) get a
   window that covers the whole piece, so they keep their savings at level
-  9: 20 small edits to an 8 MiB piece store 0.9 KB, in about a tenth of
-  the time level 19 takes, with about 48 MB per encode (synthetic data).
+  9: 20 small edits to an 8 MiB piece store under 1 KB, in about a quarter
+  of the time level 19 takes. Pieces over 6 MiB use a larger table, with
+  about 93 MB of compressor context per encode at 8 MiB (synthetic data).
 - **`download` with a full URL finds its remote by the remote's whole
   address (#251).** A server behind a path prefix now works. In such a URL
   `?` starts a query and `%XX` is decoded, so write a `?` in a file name as

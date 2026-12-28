@@ -83,16 +83,20 @@ fn zstd_dict_level() -> i32 {
 /// 4 MiB window, so a piece over 4 MiB (files over 100 MB use pieces of up to
 /// 8 MiB) lost its savings: 20 small edits to an 8 MiB piece gave an 8.1 MB
 /// delta at level 9 against 0.8 KB at level 19. With the window raised to
-/// cover base and target and a 2^22 hash table, level 9 gives 0.9 KB for that
-/// piece in ~0.1 s, against ~0.9 s at level 19, and up to 8 MiB matches level
-/// 19 within a few percent for edits in place. Bytes inserted into an 8 MiB
-/// piece still cost more: 394 KB for 1,000 bytes, against 1.7 KB at level 19.
+/// cover base and target and a larger hash table, level 9 stays close to level
+/// 19: under 2 KB at 8 MiB in ~0.16 s, against ~0.7 s. A 2^22 table is enough
+/// up to 7 MiB; at 8 MiB it lost up to 396 KB to 20 edits and 525 KB to a
+/// 1,000 byte insert (random data, varies with the data), so pieces over 6 MiB
+/// get 2^23: 93 MB of compressor context at 8 MiB, against 51 MB with 2^22
+/// (level 19: 177 MB).
 /// The line is 3 MiB, under level 9's window, because inserted bytes push the
 /// end of a near-4 MiB piece out of it (3.75 MiB: 126 KB for that insert,
 /// 1.4 KB with the raised window). Pieces over 8 MiB still lose most of their
 /// savings at either level (a 16 MiB piece: ~8 MB), as in 0.9.0.
 const LARGE_PIECE: usize = 3 * 1024 * 1024;
 const LARGE_PIECE_HASH_LOG: u32 = 22;
+/// Over this size, the hash table is twice as large (see `LARGE_PIECE`).
+const HUGE_PIECE: usize = 6 * 1024 * 1024;
 
 /// Magic bytes identifying the XOR-planes delta format
 const XOR_PLANES_MAGIC: [u8; 2] = [0x58, 0x50]; // "XP"
@@ -380,7 +384,9 @@ impl DeltaEncoder {
             encoder.set_parameter(CParameter::WindowLog(window_log))?;
             // Levels above the default keep their own, larger tables.
             if level <= DEFAULT_ZSTD_DICT_LEVEL {
-                encoder.set_parameter(CParameter::HashLog(LARGE_PIECE_HASH_LOG))?;
+                let huge = base.len().max(target.len()) > HUGE_PIECE;
+                let hash_log = LARGE_PIECE_HASH_LOG + u32::from(huge);
+                encoder.set_parameter(CParameter::HashLog(hash_log))?;
             }
         }
         let compressed = encoder.compress(target)?;
@@ -1079,8 +1085,14 @@ mod tests {
                 .collect()
         }
         const MIB: usize = 1 << 20;
-        for n in [39 * MIB / 10, 4 * MIB, 5 * MIB, 6 * MIB, 8 * MIB] {
-            let base = noise(n, n as u64);
+        let mut pieces = vec![39 * MIB / 10, 4 * MIB, 5 * MIB, 6 * MIB, 8 * MIB]
+            .into_iter()
+            .map(|n| (n, n as u64))
+            .collect::<Vec<_>>();
+        // The loss at 8 MiB varies with the data.
+        pieces.extend([1, 2, 3].map(|seed| (8 * MIB, seed * 0x9E37_79B9)));
+        for (n, seed) in pieces {
+            let base = noise(n, seed);
             let mut edited = base.clone();
             for i in 0..20 {
                 let at = (i * 7919 * 1013) % (n - 16);
@@ -1090,16 +1102,11 @@ mod tests {
             let mut inserted = base.clone();
             inserted.splice(100..100, noise(1000, 7));
             inserted.truncate(n);
-            let mut cases = vec![("20 edits", edited)];
-            // At 8 MiB level 9 still loses 394 KB to an insert (`LARGE_PIECE`).
-            if n < 8 * MIB {
-                cases.push(("an insert", inserted));
-            }
-            for (change, target) in cases {
+            for (change, target) in [("20 edits", edited), ("an insert", inserted)] {
                 let bytes = DeltaEncoder::encode(&base, &target).to_bytes();
                 assert!(
                     bytes.len() < n / 100,
-                    "{n} byte piece, {change}: {} byte delta",
+                    "{n} byte piece, seed {seed}, {change}: {} byte delta",
                     bytes.len()
                 );
                 let delta = Delta::from_bytes(&bytes).unwrap();
