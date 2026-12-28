@@ -2242,7 +2242,14 @@ impl FsckRepair {
             }
         }
 
-        out.refresh_unrestorable_files();
+        // A later issue may have repaired what a kept piece rests on.
+        let mut healed = Vec::new();
+        for oid in &out.kept {
+            if self.is_healthy(oid).await {
+                healed.push(*oid);
+            }
+        }
+        out.mark_restored(&healed);
         info!(
             restored = out.restored.len(),
             quarantined = out.quarantined.len(),
@@ -2727,13 +2734,18 @@ impl FsckRepair {
         if difference && let Some(odb) = &self.odb {
             match odb.lowest_bad_chunk(oid).await {
                 Ok(Some(bad)) if bad == *oid => {}
-                // It rests on a damaged or missing member.
-                Ok(_) => {
+                // It rests on a damaged or missing member. A good copy here
+                // still repairs it; without one it stays.
+                Ok(_)
+                    if self.find_source(oid, true, files).await.is_none()
+                        && !odb.has_good_full_copy(oid).await.unwrap_or(false) =>
+                {
                     out.kept.push(*oid);
                     out.lost
                         .extend(files.iter().map(|f| (*oid, f.path.clone())));
                     return Ok(());
                 }
+                Ok(_) => {}
                 Err(e) => {
                     warn!("Cannot re-check {oid}: {e:#}; left untouched");
                     out.errors.push(format!(

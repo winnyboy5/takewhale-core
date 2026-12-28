@@ -141,6 +141,9 @@ enum Damage {
     MetaGone,
     /// The `.meta` names a base that is nowhere.
     MetaNamesNothing,
+    /// The base is such a difference, so both pieces are kept and only the
+    /// base is full on the server. No branch there leads to it.
+    BaseNamesNothing,
 }
 
 fn kept_as_is(text: &str, name: &str) -> bool {
@@ -235,6 +238,17 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
                 fs::remove_dir_all(refs).unwrap();
             }
         }
+        Damage::BaseNamesNothing => {
+            storage.delete(&format!("chunks/{base}")).await.unwrap();
+            let nothing = format!("base:{}", Oid::hash(b"nothing").to_hex());
+            let key = format!("chunk-deltas/{base}");
+            storage
+                .put(&format!("{key}.meta"), nothing.as_bytes())
+                .await
+                .unwrap();
+            storage.put(&key, b"junk").await.unwrap();
+            fs::remove_dir_all(repos.path().join("media/.takewhale/refs/heads")).unwrap();
+        }
         Damage::MetaNamesNothing => {
             let nothing = format!("base:{}", Oid::hash(b"nothing").to_hex());
             storage.put(&meta, nothing.as_bytes()).await.unwrap();
@@ -269,7 +283,10 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
             && (pushed
                 || matches!(
                     damage,
-                    Damage::Base | Damage::BaseGone | Damage::BaseGoneUnlisted
+                    Damage::Base
+                        | Damage::BaseGone
+                        | Damage::BaseGoneUnlisted
+                        | Damage::BaseNamesNothing
                 )));
     if heals {
         assert!(out.status.success(), "{text}");
@@ -300,7 +317,10 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
             assert_eq!(fs::read(kept).unwrap(), bytes);
         }
         // The difference itself is fine, or cannot be judged: it stays.
-        _ => assert_eq!(storage.get(&payload).await.unwrap(), difference),
+        _ => {
+            assert_eq!(storage.get(&payload).await.unwrap(), difference);
+            assert!(storage.exists(&meta).await.unwrap(), "{text}");
+        }
     }
 }
 
@@ -323,6 +343,7 @@ repair_cases! {
     repair_damaged_base_without_a_remote: Base, false, false;
     repair_missing_base_under_unpushed_work: BaseGone, false, true;
     repair_missing_base_no_branch_leads_to: BaseGoneUnlisted, false, true;
+    repair_replaces_a_difference_no_download_would: BaseNamesNothing, false, true;
     repair_difference_whose_meta_is_gone: MetaGone, true, true;
     repair_meta_naming_nothing_from_the_server: MetaNamesNothing, true, true;
     repair_meta_naming_nothing_keeps_unpushed_work: MetaNamesNothing, false, true;

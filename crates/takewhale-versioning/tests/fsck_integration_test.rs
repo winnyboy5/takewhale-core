@@ -1481,3 +1481,127 @@ async fn test_fsck_accept_piece_keeps_the_difference_when_the_write_fails() {
     let kept = repo.root.join(".takewhale/quarantine/chunk-delta");
     assert!(kept.join(id.to_hex()).exists());
 }
+
+/// Store `above` as a difference on the full chunk `base`.
+async fn difference_on(odb: &ObjectDatabase, base: &[u8], above: &[u8]) {
+    odb.write_full_chunk(&Oid::hash(base), base).await.unwrap();
+    let delta = takewhale_compression::Compressor::compress(
+        &takewhale_compression::ZlibCompressor::default_level(),
+        &takewhale_versioning::DeltaEncoder::encode(base, above).to_bytes(),
+    )
+    .unwrap();
+    odb.write_chunk_delta(&Oid::hash(above), &Oid::hash(base), &delta)
+        .await
+        .unwrap();
+}
+
+fn damaged_report(oids: &[Oid]) -> takewhale_versioning::FsckReport {
+    let mut report = takewhale_versioning::FsckReport::new();
+    for oid in oids {
+        report.add_issue(
+            takewhale_versioning::FsckIssue::new(
+                IssueSeverity::Error,
+                IssueCategory::ChecksumMismatch,
+                "damaged".to_string(),
+            )
+            .with_oid(*oid)
+            .repairable(),
+        );
+    }
+    report
+}
+
+/// #257: a difference on a damaged base is repaired from a good copy that is
+/// already here: the file in the working folder, or a packed full copy.
+#[tokio::test]
+async fn test_fsck_repair_uses_a_good_copy_it_has_for_a_difference_on_a_damaged_base() {
+    for packed in [false, true] {
+        let repo = Layout::new().await;
+        let odb = ObjectDatabase::with_optimizations(
+            repo.storage.clone(),
+            100,
+            Some(takewhale_versioning::ChunkStrategy::Fixed { size: 1 << 20 }),
+            false,
+            0,
+        );
+        // Two pieces; the first is the one stored as a difference.
+        let data: Vec<u8> = (0..2u32 << 20)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8 ^ (i >> 20) as u8)
+            .collect();
+        let above = data[..1 << 20].to_vec();
+        let base = above[..4000].to_vec();
+        let (base_id, id) = (Oid::hash(&base), Oid::hash(&above));
+        let blob = odb
+            .write_chunked(ObjectType::Blob, &data, "photo.bin")
+            .await
+            .unwrap();
+        repo.commit_entries(&odb, &[("photo.bin", blob)]).await;
+        let key = format!("chunks/{}", id.to_hex());
+        let stored = repo.storage.get(&key).await.unwrap();
+        repo.storage
+            .delete(&format!("chunks/{}", id.to_hex()))
+            .await
+            .unwrap();
+        difference_on(&odb, &base, &above).await;
+        odb.write_full_chunk(&base_id, b"not the base")
+            .await
+            .unwrap();
+        if packed {
+            let mut pack = takewhale_versioning::PackWriter::new();
+            pack.add_object(id, ObjectType::Blob, &stored);
+            repo.storage
+                .put("packs/test.pack", &pack.finalize())
+                .await
+                .unwrap();
+        } else {
+            std::fs::write(repo.root.join("photo.bin"), &data).unwrap();
+        }
+
+        let done = repo
+            .repair(&repo.checker())
+            .repair(&damaged_report(&[id]), false)
+            .await
+            .unwrap();
+
+        assert!(done.errors.is_empty(), "{:?}", done.errors);
+        assert_eq!(done.restored, [id], "packed: {packed}");
+        // The damaged base itself is still looked for.
+        assert!(!done.lost_oids().contains(&id), "packed: {packed}");
+        let fresh = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
+        assert_eq!(fresh.get_chunk(&id).await.unwrap(), above);
+    }
+}
+
+/// #257: a piece kept in place reads again once a later issue repairs what it
+/// rests on; it is then not lost.
+#[tokio::test]
+async fn test_fsck_repair_does_not_report_a_healed_piece_as_lost() {
+    let repo = Layout::new().await;
+    let odb = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
+    let base = photo_bytes();
+    let above = [base.as_slice(), b"unpushed".as_slice()].concat();
+    let (base_id, id) = (Oid::hash(&base), Oid::hash(&above));
+    difference_on(&odb, &base, &above).await;
+    // The base has a good full copy under a difference that names nothing.
+    let hex = base_id.to_hex();
+    let nothing = format!("base:{}", Oid::hash(b"nothing").to_hex());
+    repo.storage
+        .put(&format!("chunk-deltas/{hex}.meta"), nothing.as_bytes())
+        .await
+        .unwrap();
+    repo.storage
+        .put(&format!("chunk-deltas/{hex}"), b"junk")
+        .await
+        .unwrap();
+
+    let done = repo
+        .repair(&repo.checker())
+        .repair(&damaged_report(&[id, base_id]), false)
+        .await
+        .unwrap();
+
+    assert!(done.errors.is_empty(), "{:?}", done.errors);
+    assert!(done.kept.is_empty(), "{:?}", done.kept);
+    assert!(done.lost_oids().is_empty(), "{:?}", done.lost_oids());
+    assert!(done.restored.contains(&id), "{:?}", done.restored);
+}
