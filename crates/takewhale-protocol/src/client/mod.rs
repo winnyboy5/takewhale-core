@@ -3140,13 +3140,15 @@ pub(crate) mod send_control_tests {
         };
         let url = format!("http://127.0.0.1:{port}/x");
         let started = Instant::now();
-        let out = tokio::time::timeout(Duration::from_secs(30), get(&url, Retry::Safe))
+        // The last try starts before the 10 s cap, after a backoff of 16 s at
+        // most: 26 s. Then 10 s for connect attempts and a loaded machine. The
+        // 120 s retry budget alone gives up after 90 s at the earliest.
+        let limit = Duration::from_secs(10 + 16 + 10);
+        let out = tokio::time::timeout(limit, get(&url, Retry::Safe))
             .await
             .expect("a refused connect must not burn the retry budget");
         assert!(out.is_err());
         eprintln!("safe refused elapsed {:?}", started.elapsed());
-        // 10 s cap plus one connect attempt and one backoff of slack.
-        assert!(started.elapsed() < Duration::from_secs(25));
     }
 
     /// The short-control wrapper is the only retry layer (#131): its total time

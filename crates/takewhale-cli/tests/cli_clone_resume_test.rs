@@ -960,10 +960,25 @@ async fn a_resume_stops_when_the_clone_was_finished_while_it_waited() {
     // The first run: it holds the lock while the second one reads the marker.
     let held = fs::File::create(cut.join(".takewhale/command.lock")).unwrap();
     held.lock().unwrap();
-    let mut second = takewhale(parent.path());
-    second.args(args);
-    let second = std::thread::spawn(move || second.output().unwrap());
-    tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+    let mut second = std::process::Command::new(env!("CARGO_BIN_EXE_takewhale"))
+        .env("TAKEWHALE_AUTHOR_NAME", "Test User")
+        .env("TAKEWHALE_AUTHOR_EMAIL", "test@example.com")
+        .current_dir(parent.path())
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // "Cloning into" is printed right before the marker is read. The second
+    // after it covers that read; the wait for the lock is 10 s.
+    let mut stdout = std::io::BufReader::new(second.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("Cloning into") {
+        line.clear();
+        let read = std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
+        assert!(read > 0, "the second run ended early");
+    }
+    tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
     // It finishes, the user edits a file, and it lets go.
     let edited = cut.join("shots/s0/f0.bin");
     fs::create_dir_all(edited.parent().unwrap()).unwrap();
@@ -971,7 +986,7 @@ async fn a_resume_stops_when_the_clone_was_finished_while_it_waited() {
     fs::remove_file(cut.join(".takewhale/CLONE_IN_PROGRESS")).unwrap();
     drop(held);
 
-    let out = second.join().unwrap();
+    let out = second.wait_with_output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(!out.status.success(), "{err}");
     assert!(err.contains("finished or removed by another run"), "{err}");

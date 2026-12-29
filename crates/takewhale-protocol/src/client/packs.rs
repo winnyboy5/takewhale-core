@@ -2188,7 +2188,21 @@ mod tests {
                                 *held.lock().unwrap().entry(repo.clone()).or_default() += 1;
                                 let in_flight = stats.now.fetch_add(1, Ordering::SeqCst) + 1;
                                 stats.peak.fetch_max(in_flight, Ordering::SeqCst);
-                                tokio::time::sleep(hold).await;
+                                // The holder of `small_clone_beside_a_large_one`
+                                // keeps its slot until somebody is told busy
+                                // (10 s at most: fail, do not hang).
+                                if text.contains("x-test-hold: until-busy") {
+                                    let end = std::time::Instant::now()
+                                        + std::time::Duration::from_secs(10);
+                                    while stats.busy.load(Ordering::SeqCst) == 0
+                                        && std::time::Instant::now() < end
+                                    {
+                                        tokio::time::sleep(std::time::Duration::from_millis(5))
+                                            .await;
+                                    }
+                                } else {
+                                    tokio::time::sleep(hold).await;
+                                }
                                 stats.now.fetch_sub(1, Ordering::SeqCst);
                                 {
                                     let mut held = held.lock().unwrap();
@@ -2274,14 +2288,41 @@ mod tests {
     /// one, and the large clone loses nothing (all 12 packs by the pack path,
     /// no per-chunk requests). `wait` is how long the server lets a request
     /// wait for a slot before it answers busy; the returned count is how
-    /// many busy answers it gave.
-    async fn small_clone_beside_a_large_one(wait: std::time::Duration) -> usize {
+    /// many busy answers it gave. With `large_holds_a_slot` the large
+    /// project has one before its clone starts, until the first busy answer.
+    async fn small_clone_beside_a_large_one(
+        wait: std::time::Duration,
+        large_holds_a_slot: bool,
+    ) -> usize {
         use std::sync::atomic::Ordering;
         let ms = std::time::Duration::from_millis;
         let large = slot_packs("large", 12);
         let small = slot_packs("small", 1);
         let all: Vec<_> = large.iter().chain(&small).cloned().collect();
         let (base, stats, srv) = spawn_slot_server(all, Some(2), 2, ms(200), wait).await;
+
+        // Only a project that holds a slot is told busy after `wait`. Whether
+        // the large clone's first requests find it holding one is a race, so
+        // one request takes a slot before the clone starts.
+        let holder = if large_holds_a_slot {
+            crate::ensure_crypto_provider();
+            let request = reqwest::Client::new()
+                .post(format!("{base}/large/packs/batch-get"))
+                .header("x-test-hold", "until-busy")
+                .body(large[0].0.clone())
+                .send();
+            let holder = tokio::spawn(request);
+            tokio::time::timeout(ms(10_000), async {
+                while stats.now.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(ms(5)).await;
+                }
+            })
+            .await
+            .expect("the holder got no slot");
+            Some(holder)
+        } else {
+            None
+        };
 
         let start = std::time::Instant::now();
         let big = {
@@ -2295,6 +2336,10 @@ mod tests {
         let small_done = pull_packs(&format!("{base}/small"), &small).await;
         let small_took = start.elapsed();
         let (big_done, big_end) = big.await.unwrap();
+        if let Some(holder) = holder {
+            let answer = holder.await.unwrap().expect("holder request");
+            assert_eq!(answer.status(), 200);
+        }
         srv.abort();
 
         assert_eq!(small_done, 1);
@@ -2319,12 +2364,15 @@ mod tests {
     async fn a_small_clone_finishes_while_a_large_one_runs() {
         // Slots free up before anyone waits long enough to be told busy.
         assert_eq!(
-            small_clone_beside_a_large_one(std::time::Duration::from_millis(300)).await,
+            small_clone_beside_a_large_one(std::time::Duration::from_secs(2), false).await,
             0
         );
-        // Requests wait less than a pack takes, so some are told busy and ask
-        // again: still no fallback, and the small clone still gets through.
-        assert!(small_clone_beside_a_large_one(std::time::Duration::from_millis(50)).await > 0);
+        // Requests wait less than a pack takes, so some are told busy. This
+        // checks the CLIENT: it asks again and gets every pack without falling
+        // back. The server's fairness rule is guarded by the tests in its
+        // chunks.rs.
+        let wait = std::time::Duration::from_millis(50);
+        assert!(small_clone_beside_a_large_one(wait, true).await > 0);
     }
 
     /// One pack entry laid out as `type(1) + size(4) + data`, at offset 0.

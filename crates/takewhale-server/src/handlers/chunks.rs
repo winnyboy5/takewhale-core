@@ -3924,6 +3924,13 @@ mod batch_slot_tests {
 
     const WAIT: Duration = Duration::from_secs(30);
 
+    #[test]
+    fn the_server_has_no_more_slots_than_it_advertises() {
+        // `<=`: the semaphore is shared, and another test may hold a permit.
+        let free = super::batch_get_semaphore().available_permits();
+        assert!(free <= super::batch_get_slots(), "{free}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_project_holding_a_slot_is_told_busy_after_the_wait() {
         let sem = Arc::new(Semaphore::new(1));
