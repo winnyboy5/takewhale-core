@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the folders to move back.
 - **Delta levels 10 and 11 keep their savings on 8 MiB pieces too (#239).**
 - **`fsck --repair` writes the good copy before it moves anything healthy
-  (#257).** A failed write leaves the store as it was.
+  (#257).** A failed write leaves the healthy difference in place. A piece's
+  repair no longer moves a file's difference of the same id.
 - **Adding a new file that shares a damaged piece under a broken difference
   now replaces that piece (#257).** For a file already added, run
   `takewhale fsck --repair`.
