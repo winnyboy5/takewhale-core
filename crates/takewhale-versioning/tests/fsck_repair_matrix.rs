@@ -8,13 +8,13 @@ use futures::StreamExt;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use takewhale_compression::{Compressor, ZlibCompressor};
 use takewhale_storage::{LocalBackend, StorageBackend};
 use takewhale_versioning::{
     ChunkManifest, ChunkRef, ChunkType, Commit, DeltaEncoder, FileMode, FsckChecker, FsckOptions,
-    FsckRepair, ObjectDatabase, ObjectType, Oid, PackWriter, Ref, RefDatabase, Signature, Tree,
-    TreeEntry,
+    FsckRepair, IssueSeverity, ObjectDatabase, ObjectType, Oid, PackWriter, Ref, RefDatabase,
+    Signature, Tree, TreeEntry,
 };
 use tempfile::TempDir;
 
@@ -23,6 +23,7 @@ use tempfile::TempDir;
 struct Store {
     inner: LocalBackend,
     full: AtomicBool,
+    refused: AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -32,6 +33,7 @@ impl StorageBackend for Store {
     }
     async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
         if self.full.load(Ordering::SeqCst) {
+            self.refused.fetch_add(1, Ordering::SeqCst);
             anyhow::bail!("injected I/O error writing {key}");
         }
         self.inner.put(key, data).await
@@ -191,6 +193,7 @@ impl Repo {
                 .await
                 .unwrap(),
             full: AtomicBool::new(false),
+            refused: AtomicUsize::new(0),
         });
         let x = letters(7, 4096);
         let mut long = x.clone();
@@ -384,6 +387,9 @@ impl Repo {
 }
 
 /// The rules `case` breaks.
+/// Cases in which the store refused at least one write.
+static REFUSED_CASES: AtomicUsize = AtomicUsize::new(0);
+
 async fn run(case: Case) -> Vec<String> {
     let Case(file, _, _, copy, write) = case;
     let repo = Repo::new(case).await;
@@ -466,15 +472,36 @@ async fn run(case: Case) -> Vec<String> {
                 broken.push(format!("run {n}: rule 3: restored but unreadable: {id}"));
             }
         }
+        let a_read = read_after.contains(&"a.txt");
+        for id in &done.restored {
+            // Restored as the file, so the file reads.
+            if file != File::None
+                && *id == repo.id
+                && !done.pieces.contains(id)
+                && !read_before.contains(&"a.txt")
+                && !a_read
+            {
+                broken.push(format!("run {n}: rule 3: a.txt restored but unreadable"));
+            }
+        }
+        if matches!(
+            case.limit(),
+            Some(Limit::FileDifference | Limit::PackedFile)
+        ) && !a_read
+            && done.restored.contains(&repo.id)
+            && !(done.pieces.contains(&repo.id) && repo.reads(&repo.id, true).await)
+        {
+            broken.push(format!("run {n}: known limit: falsely restored"));
+        }
         // 4. What does not read is reported.
         let again = repo.checker().check(FsckOptions::default()).await.unwrap();
         let named = |id: &Oid| {
             again
                 .issues
                 .iter()
+                .filter(|i| i.severity == IssueSeverity::Error)
                 .any(|i| i.oid == Some(*id) || i.message.contains(&id.to_hex()))
         };
-        let a_read = read_after.contains(&"a.txt");
         if case.limit() == Some(Limit::PackedFile) {
             let pack = again
                 .issues
@@ -499,6 +526,22 @@ async fn run(case: Case) -> Vec<String> {
             ));
         }
     }
+    // A failed write is one that repair tried.
+    let piece_damaged = matches!(
+        case.2,
+        Damage::PieceFlipped | Damage::PieceGone | Damage::PieceBaseFlipped | Damage::PieceBaseGone
+    );
+    if write == 1
+        && copy == Copy_::FromStart
+        && piece_damaged
+        // A whole good copy is already stored, or the piece is only in a
+        // damaged pack: nothing to write.
+        && !matches!(case.1, Piece::OverFull | Piece::Packed)
+        && case.0 != File::Packed
+        && repo.store.refused.load(Ordering::SeqCst) == 0
+    {
+        broken.push("run 1: no write was refused".into());
+    }
     // 5. With a good copy, everything reads in the end, but for the limits.
     if copy != Copy_::Never {
         let limit = case.limit();
@@ -513,6 +556,9 @@ async fn run(case: Case) -> Vec<String> {
         if read.contains(&"b.bin") == (limit == Some(Limit::PackedPiece)) {
             broken.push(format!("end: rule 5: b.bin, limit {limit:?}"));
         }
+    }
+    if repo.store.refused.load(Ordering::SeqCst) > 0 {
+        REFUSED_CASES.fetch_add(1, Ordering::SeqCst);
     }
     broken
 }
@@ -575,4 +621,8 @@ async fn fsck_repair_keeps_its_rules_in_every_combination() {
     );
     assert_eq!(ran, 756, "combinations");
     assert_eq!(limits, [18, 27, 72, 18], "cases under each known limit");
+    // Pinned, so that the condition on "no write was refused" cannot shrink
+    // unseen. The other cases need no write: a good copy is already stored, or
+    // it is the damaged-pack limit.
+    assert_eq!(REFUSED_CASES.load(Ordering::SeqCst), 27, "refused writes");
 }
