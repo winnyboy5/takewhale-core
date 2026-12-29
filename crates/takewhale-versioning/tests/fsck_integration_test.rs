@@ -1910,14 +1910,39 @@ async fn test_fsck_repair_moves_a_bad_loose_copy_off_a_good_packed_one() {
 /// when the write fails, the file difference of the same id still stays.
 #[tokio::test]
 async fn test_fsck_second_repair_leaves_a_file_difference_of_the_same_id_alone() {
-    for write_fails in [false, true] {
+    // `fails_in`: the repair run whose write fails, 0 for none. `loose`: the
+    // file is a plain loose object, not a difference.
+    for (loose, fails_in) in [
+        (false, 0),
+        (false, 2),
+        (false, 1),
+        (true, 0),
+        (true, 1),
+        (true, 2),
+    ] {
         let repo = Layout::new().await;
         let odb = chunked_odb(&repo);
         let (id, text, long) = shared_id(&repo, &odb).await;
-        let key = format!("deltas/{}", id.to_hex());
-        let meta = format!("{key}.meta");
-        let delta = repo.storage.get(&key).await.unwrap();
-        let delta_meta = repo.storage.get(&meta).await.unwrap();
+        let delta_key = format!("deltas/{}", id.to_hex());
+        let meta = format!("{delta_key}.meta");
+        let key = if loose {
+            repo.storage.delete(&meta).await.unwrap();
+            repo.storage.delete(&delta_key).await.unwrap();
+            // Written with the piece aside, or the write is skipped.
+            let full = format!("chunks/{}", id.to_hex());
+            let piece = repo.storage.get(&full).await.unwrap();
+            repo.storage.delete(&full).await.unwrap();
+            chunked_odb(&repo)
+                .write(ObjectType::Blob, &text)
+                .await
+                .unwrap();
+            repo.storage.put(&full, &piece).await.unwrap();
+            id.to_hex()
+        } else {
+            delta_key
+        };
+        let stored = repo.storage.get(&key).await.unwrap();
+        let case = format!("loose {loose}, fails in {fails_in}");
         let full = format!("chunks/{}", id.to_hex());
         repo.storage.put(&full, b"damaged").await.unwrap();
         std::fs::write(repo.root.join("a.txt"), &text).unwrap();
@@ -1928,21 +1953,22 @@ async fn test_fsck_second_repair_leaves_a_file_difference_of_the_same_id_alone()
             repair.repair(&report, false).await.unwrap()
         };
         let untouched = async || {
-            let now = repo.storage.get(&key).await.unwrap();
-            assert_eq!(now, delta, "{write_fails}");
-            assert_eq!(repo.storage.get(&meta).await.unwrap(), delta_meta);
+            let now = repo.storage.get(&key).await.expect(&case);
+            assert_eq!(now, stored, "{case}");
+            let file = chunked_odb(&repo).read(&id).await.expect(&case);
+            assert_eq!(file, text, "{case}");
         };
         let probe = Probe::new(repo.storage.clone());
 
-        repair_all(&probe).await;
-        untouched().await;
-        if write_fails {
-            std::fs::write(repo.root.join("b.bin"), &long).unwrap();
-            *probe.fail_put.lock().unwrap() = Some(full.clone());
+        for run in 1..=2 {
+            if run == fails_in {
+                std::fs::write(repo.root.join("b.bin"), &long).unwrap();
+                *probe.fail_put.lock().unwrap() = Some(full.clone());
+            }
+            let done = repair_all(&probe).await;
+            assert!(done.restored.is_empty(), "{case}: {:?}", done.restored);
+            untouched().await;
         }
-        let done = repair_all(&probe).await;
-        assert!(done.restored.is_empty(), "{:?}", done.restored);
-        untouched().await;
 
         *probe.fail_put.lock().unwrap() = None;
         std::fs::write(repo.root.join("b.bin"), &long).unwrap();
@@ -1957,7 +1983,7 @@ async fn test_fsck_second_repair_leaves_a_file_difference_of_the_same_id_alone()
 /// difference has the same id.
 #[tokio::test]
 async fn test_fsck_accepts_a_piece_missing_beside_a_file_difference() {
-    for packed in [false, true] {
+    for (packed, loose) in [(false, false), (true, false), (false, true)] {
         let repo = Layout::new().await;
         let odb = chunked_odb(&repo);
         let (id, text, _) = shared_id(&repo, &odb).await;
@@ -1973,11 +1999,29 @@ async fn test_fsck_accepts_a_piece_missing_beside_a_file_difference() {
                 .unwrap();
         }
 
+        if loose {
+            chunked_odb(&repo)
+                .write(ObjectType::Blob, &text)
+                .await
+                .unwrap();
+            for key in ["deltas/{}.meta", "deltas/{}"] {
+                let key = key.replace("{}", &id.to_hex());
+                repo.storage.delete(&key).await.unwrap();
+            }
+        }
+
         let repair = repo.repair(&repo.checker());
         assert!(repair.accept_piece(&id, &wire).await.unwrap(), "{packed}");
         assert_eq!(chunked_odb(&repo).get_chunk(&id).await.unwrap(), text);
-        let delta = format!("deltas/{}", id.to_hex());
-        assert!(repo.storage.exists(&delta).await.unwrap(), "{packed}");
+        let file = if loose {
+            id.to_hex()
+        } else {
+            format!("deltas/{}", id.to_hex())
+        };
+        assert!(
+            repo.storage.exists(&file).await.unwrap(),
+            "{packed} {loose}"
+        );
     }
 }
 
@@ -2007,4 +2051,32 @@ async fn test_fsck_repair_judges_a_file_base_as_a_file_not_as_a_piece() {
         .await
         .unwrap();
     assert_eq!(repo.storage.get(&key).await.unwrap(), delta);
+}
+
+/// #257: for a kept file difference no piece of its id is asked for.
+#[tokio::test]
+async fn test_fsck_asks_for_no_piece_of_a_kept_file_difference() {
+    let repo = Layout::new().await;
+    let odb = chunked_odb(&repo);
+    let (id, mut text, _) = shared_id(&repo, &odb).await;
+    text.truncate(text.len() - 50);
+    let above = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10)
+        .write_delta_against_base(ObjectType::Blob, &text, "c.txt", id)
+        .await
+        .unwrap()
+        .expect("stored as a difference");
+    let under = format!("deltas/{}", id.to_hex());
+    let mut bytes = repo.storage.get(&under).await.unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xFF;
+    repo.storage.put(&under, &bytes).await.unwrap();
+
+    let repair = repo.repair(&repo.checker());
+    let done = repair
+        .repair(&damaged_report(&[above]), false)
+        .await
+        .unwrap();
+    assert_eq!(done.kept, [above], "{:?}", done.errors);
+    let wanted = repair.wanted_pieces(&done, &above).await;
+    assert!(!wanted.contains(&above), "{wanted:?}");
 }

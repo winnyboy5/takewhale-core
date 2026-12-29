@@ -404,8 +404,7 @@ async fn restore_from_remote(
     // piece itself, if the server has it.
     let mut unfetched = Vec::new();
     for oid in done.kept.clone() {
-        let base = repair.missing_base(&oid).await;
-        for id in base.into_iter().chain([oid]) {
+        for id in repair.wanted_pieces(done, &oid).await {
             if repair.reads_back(done, &oid).await {
                 break;
             }

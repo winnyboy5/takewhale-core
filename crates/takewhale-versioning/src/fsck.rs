@@ -2582,6 +2582,14 @@ impl FsckRepair {
         pieces
     }
 
+    /// The stored keys that are the piece `oid`. A whole file of the same id,
+    /// loose or a difference, is not one of them.
+    async fn piece_keys(&self, oid: &Oid) -> Vec<(&'static str, String)> {
+        let mut keys = self.stored_pieces(oid).await;
+        keys.retain(|(kind, _)| kind.starts_with("chunk"));
+        keys
+    }
+
     /// Move one stored key to `.takewhale/quarantine/<kind>/<oid>[.n]`.
     /// The original is removed only after the copy is on disk at full length,
     /// and an existing quarantine file is never overwritten.
@@ -2875,10 +2883,11 @@ impl FsckRepair {
             }
             _ => {}
         }
-        let mut pieces = self.stored_pieces(oid).await;
-        if missing_piece {
-            pieces.retain(|(kind, _)| !kind.starts_with("blob"));
-        }
+        let pieces = if missing_piece {
+            self.piece_keys(oid).await
+        } else {
+            self.stored_pieces(oid).await
+        };
         // A payload without its `.meta` (a repair cut short) is quarantined
         // like any piece, and the good copy is looked for.
         let missing = missing && !is_orphan_payload(&pieces);
@@ -3026,13 +3035,15 @@ impl FsckRepair {
             return Ok(());
         }
         // A rewrite that failed its read-back must not stay behind live. With
-        // the piece gone, a file's difference of this id is listed: not ours.
+        // the piece gone, a whole file of this id is listed: not ours.
         // A second run finds the piece gone already: `missing_piece` says so.
         let was_piece = missing_piece || pieces.iter().any(|(k, _)| k.starts_with("chunk"));
-        for (kind, key) in self.stored_pieces(oid).await {
-            if was_piece && kind.starts_with("blob") {
-                continue;
-            }
+        let rewritten = if was_piece {
+            self.piece_keys(oid).await
+        } else {
+            self.stored_pieces(oid).await
+        };
+        for (kind, key) in rewritten {
             if let Err(e) = self.quarantine(kind, &key, oid).await {
                 warn!("Cannot quarantine bad rewrite of {}: {}", oid, e);
                 out.errors.push(format!(
@@ -3054,6 +3065,18 @@ impl FsckRepair {
         gone.then_some(base)
     }
 
+    /// The pieces to ask a server for so that the kept `oid` reads again: the
+    /// base it lacks, and itself. A kept file difference is not a piece: a
+    /// chunk stored under its id would be what the file is judged by.
+    pub async fn wanted_pieces(&self, out: &RepairOutcome, oid: &Oid) -> Vec<Oid> {
+        let is_piece = out.pieces.contains(oid);
+        let base = self.missing_base(oid).await;
+        base.into_iter()
+            .chain([*oid])
+            .filter(|id| id != oid || is_piece)
+            .collect()
+    }
+
     /// Store `wire`, a piece as a server sends it, where `oid` is missing or
     /// only a kept difference. The bytes are checked against `oid` and written
     /// before the difference moves to quarantine, so a failed write changes
@@ -3063,13 +3086,11 @@ impl FsckRepair {
             return Ok(false);
         };
         let hex = oid.to_hex();
-        let pieces = self.stored_pieces(oid).await;
         let difference = self
             .storage
             .exists(&format!("chunk-deltas/{hex}.meta"))
             .await?;
-        // A file's difference of the same id does not count as the piece.
-        let no_piece = pieces.iter().all(|(k, _)| k.starts_with("blob"));
+        let no_piece = self.piece_keys(oid).await.is_empty();
         if !(difference || no_piece) || !odb.chunk_hashes_to_id(oid, wire).await {
             return Ok(false);
         }

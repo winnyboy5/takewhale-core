@@ -288,7 +288,16 @@ async fn fsck_repair_restores_a_damaged_commit_from_the_remote() {
 /// the same id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fsck_repair_judges_a_lost_piece_by_the_piece() {
-    for remote_has_it in [false, true] {
+    // `loose`: the file is a plain loose object, not a difference. `later`:
+    // the server is out of reach on the first run.
+    for (loose, remote_has_it, later) in [
+        (false, false, false),
+        (false, true, false),
+        (false, true, true),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
         let repos = TempDir::new().unwrap();
         let (base, _server) = start_test_server(repos.path().to_path_buf()).await;
         std::fs::create_dir_all(repos.path().join("r")).unwrap();
@@ -306,8 +315,8 @@ async fn fsck_repair_judges_a_lost_piece_by_the_piece() {
             .unwrap();
         let odb = ObjectDatabase::with_smart_compression(storage.clone(), 10);
 
-        // Store the damaged piece's bytes as a file difference too. The piece
-        // is the one that no longer reads.
+        // Store the damaged piece's bytes as a whole file too. The piece is
+        // the one that no longer reads.
         let mut id = None;
         for key in storage.list_objects("chunks/").await.unwrap() {
             let oid = Oid::from_hex(&key.replace("chunks/", "").replace('/', "")).unwrap();
@@ -330,12 +339,16 @@ async fn fsck_repair_judges_a_lost_piece_by_the_piece() {
             .write(ObjectType::Blob, &piece[..piece.len() - 100])
             .await
             .unwrap();
-        // The loose full copy of the piece would win over a new difference.
+        // The loose full copy of the piece would win over a new file.
         storage.delete(&full).await.unwrap();
-        odb.write_delta_against_base(ObjectType::Blob, &piece, "a.txt", base_id)
-            .await
-            .unwrap()
-            .expect("stored as a difference");
+        if loose {
+            odb.write(ObjectType::Blob, &piece).await.unwrap();
+        } else {
+            odb.write_delta_against_base(ObjectType::Blob, &piece, "a.txt", base_id)
+                .await
+                .unwrap()
+                .expect("stored as a difference");
+        }
         storage.put(&full, &damaged).await.unwrap();
         if !remote_has_it {
             for f in files_under(repos.path()) {
@@ -347,8 +360,22 @@ async fn fsck_repair_judges_a_lost_piece_by_the_piece() {
             }
         }
 
+        if later {
+            let url = format!("{base}/r");
+            run(
+                repo,
+                &["remote", "set-url", "origin", "http://127.0.0.1:1/r"],
+            );
+            let (ok, text) = fsck(repo, &["--repair"]);
+            assert!(!ok, "{text}");
+            run(repo, &["remote", "set-url", "origin", &url]);
+        }
         let (ok, text) = fsck(repo, &["--repair"]);
-        assert_eq!(ok, remote_has_it, "{text}");
+        assert_eq!(ok, remote_has_it, "loose {loose}, later {later}: {text}");
+        if loose {
+            let kept = storage.exists(&id.to_hex()).await.unwrap();
+            assert!(kept, "the file moved: {text}");
+        }
         let read = ObjectDatabase::with_smart_compression(storage, 10)
             .get_chunk(&id)
             .await;
