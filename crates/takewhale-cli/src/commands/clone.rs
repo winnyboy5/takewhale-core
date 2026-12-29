@@ -299,6 +299,8 @@ impl CloneCmd {
                         marker.branch
                     );
                 }
+                // One resume at a time: held until the process ends.
+                crate::chunks_lock::command(&target_dir).await?;
                 if !self.quiet() {
                     println!(
                         "{} Resuming interrupted clone in '{}' (already-downloaded objects \

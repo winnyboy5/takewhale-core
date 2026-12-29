@@ -898,3 +898,29 @@ async fn a_plain_clone_is_not_resumed_under_a_new_key() {
     assert!(text.contains("but no encryption key"), "{text}");
     assert!(state(&cut) == before, "{text}");
 }
+
+/// #236: a second resume of the same clone is refused while one runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_resume_is_refused_while_one_holds_the_clone() {
+    let (server, _repos) = pushed_repo(false).await;
+    let proxy = start_proxy(&server).await;
+    let url = format!("{}/media", proxy.url);
+    let parent = TempDir::new().unwrap();
+    let cut = parent.path().join("cut");
+    let args = ["clone", &url, cut.to_str().unwrap()];
+    proxy.cut_after.store(100_000, Ordering::SeqCst);
+    takewhale(parent.path()).args(args).assert().failure();
+    assert!(proxy.cut_done.load(Ordering::SeqCst), "fixture: not cut");
+
+    // What the running resume holds.
+    let held = fs::File::create(cut.join(".takewhale/command.lock")).unwrap();
+    held.lock().unwrap();
+    let before = object_files(&cut);
+    let out = takewhale(parent.path()).args(args).assert().failure();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("Another takewhale command"), "{err}");
+    assert_eq!(object_files(&cut), before, "it changed the clone");
+
+    drop(held);
+    takewhale(parent.path()).args(args).assert().success();
+}
