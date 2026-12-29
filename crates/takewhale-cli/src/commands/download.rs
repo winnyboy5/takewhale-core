@@ -126,11 +126,10 @@ impl DownloadCmd {
             }
         }
 
-        let (base_url, file_path, config, repo_root, source_remote) = self.resolve_source().await?;
         // #251 (F3): one remote names every credential step below, so a
         // token is only ever sent to, invalidated for or saved for the
         // remote whose URL this download goes to.
-        let sign_in = source_remote;
+        let (base_url, file_path, config, repo_root, sign_in) = self.resolve_source().await?;
         validate_no_path_traversal(&file_path)?;
         let out_path = self.output_path(&file_path);
         self.refuse_existing(&out_path)?;
@@ -142,16 +141,7 @@ impl DownloadCmd {
             // remotes don't match the typed host — never fall through to
             // TAKEWHALE_TOKEN/TAKEWHALE_API_KEY, which would otherwise ship a
             // token to whatever host the user typed.
-            if !self.quiet
-                && (std::env::var("TAKEWHALE_TOKEN")
-                    .ok()
-                    .filter(|t| !t.trim().is_empty())
-                    .is_some()
-                    || std::env::var("TAKEWHALE_API_KEY")
-                        .ok()
-                        .filter(|k| !k.trim().is_empty())
-                        .is_some())
-            {
+            if !self.quiet && crate::repo::env_credentials().is_some() {
                 output::info(
                     "Not attaching TAKEWHALE_TOKEN/TAKEWHALE_API_KEY: URL host doesn't match a configured remote",
                 );
@@ -249,7 +239,7 @@ impl DownloadCmd {
             .with_credentials(credentials);
         let ref_name = match &self.r#ref {
             Some(r) => r.clone(),
-            None => self.default_ref(&client).await?,
+            None => default_remote_ref(&client).await?,
         };
 
         if let Some(parent) = out_path.parent()
@@ -274,16 +264,6 @@ impl DownloadCmd {
                 Err(e)
             }
         }
-    }
-
-    /// Determine which ref to request when `--ref` wasn't given: the
-    /// server's advertised `main`, else `master`, else the first
-    /// `refs/heads/*` entry. Falls back to the literal string `"HEAD"` only
-    /// if the server advertises no branches at all (e.g. `GET /info/refs`
-    /// unsupported/empty) — some server-side repo really might have an
-    /// explicit HEAD file in that case.
-    async fn default_ref(&self, client: &takewhale_protocol::ProtocolClient) -> Result<String> {
-        default_remote_ref(client).await
     }
 
     /// Resolve the server base URL, the repo-relative file path, a config +
@@ -408,7 +388,13 @@ impl DownloadCmd {
     }
 }
 
-/// The server's default ref (see `DownloadCmd::default_ref`); shared with `remote ls-tree`.
+/// Determine which ref to request when `--ref` wasn't given: the
+/// server's advertised `main`, else `master`, else the first
+/// `refs/heads/*` entry. Falls back to the literal string `"HEAD"` only
+/// if the server advertises no branches at all (e.g. `GET /info/refs`
+/// unsupported/empty) — some server-side repo really might have an
+/// explicit HEAD file in that case.
+/// Shared with `remote ls-tree`.
 pub(super) async fn default_remote_ref(
     client: &takewhale_protocol::ProtocolClient,
 ) -> Result<String> {
@@ -558,22 +544,13 @@ fn remote_for_url(config: &takewhale_config::Config, typed: &str) -> Option<Sign
 /// Split a full remote URL into `(base_url_including_repo, file_path)`.
 /// The repo name is exactly the first path segment (matching the server's
 /// `/{repo}/files/{*path}` route); everything after it is the file path.
-///
-/// Deliberately parsed with plain string splitting rather than a URL crate
-/// — takewhale-cli doesn't otherwise depend on one, and a takewhale remote
-/// URL's shape (`scheme://host[:port]/repo/path...`) doesn't need general
-/// URL parsing to split at the first two `/`.
 fn split_repo_url(url_str: &str) -> Result<(String, String)> {
-    let (scheme, rest) = url_str.split_once("://").ok_or_else(|| {
+    let (server, path) = split_authority(url_str).ok_or_else(|| {
         anyhow::anyhow!(
             "Invalid URL '{}': missing scheme",
             crate::output::bare_url(url_str)
         )
     })?;
-    let (authority, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx + 1..]),
-        None => (rest, ""),
-    };
     // A query is no part of the file name and can hold a token. `#` can be.
     let path = path.split('?').next().unwrap_or(path);
     let mut segments = path.split('/').filter(|s| !s.is_empty());
@@ -593,7 +570,7 @@ fn split_repo_url(url_str: &str) -> Result<(String, String)> {
             crate::output::bare_url(url_str)
         );
     }
-    Ok((format!("{scheme}://{authority}/{repo}"), file_path))
+    Ok((format!("{server}/{repo}"), file_path))
 }
 
 /// Reject `..` path-traversal components client-side, in addition to
@@ -876,6 +853,8 @@ mod full_url_download_tests {
         takewhale_protocol::ensure_crypto_provider();
         let _guard = REPO_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _keyring = Restore::of("TAKEWHALE_NO_KEYRING");
+        let _token = Restore::of("TAKEWHALE_TOKEN");
+        let _repo_var = Restore::of("TAKEWHALE_REPO");
         takewhale_test_utils::set_var("TAKEWHALE_NO_KEYRING", "1");
         let (a, seen) = server("").await;
         let (foreign, foreign_seen) = server("").await;
@@ -927,7 +906,6 @@ mod full_url_download_tests {
                 .all(|(_, h)| h.is_empty())
         );
         takewhale_test_utils::remove_var("TAKEWHALE_TOKEN");
-        takewhale_test_utils::remove_var("TAKEWHALE_REPO");
     }
 
     /// The mock keychain. Linux CI has no secret service to start from.
@@ -938,6 +916,8 @@ mod full_url_download_tests {
         takewhale_protocol::ensure_crypto_provider();
         let _guard = REPO_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _keyring = Restore::of("TAKEWHALE_NO_KEYRING");
+        let _token = Restore::of("TAKEWHALE_TOKEN");
+        let _repo_var = Restore::of("TAKEWHALE_REPO");
         takewhale_test_utils::remove_var("TAKEWHALE_NO_KEYRING");
         // Start the OS store first, so that it cannot replace the mock.
         keyring::Entry::store_status().as_ref().unwrap();
@@ -1018,6 +998,5 @@ mod full_url_download_tests {
                 got("/third/info/refs", ""),
             ]
         );
-        takewhale_test_utils::remove_var("TAKEWHALE_REPO");
     }
 }

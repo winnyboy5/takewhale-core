@@ -299,7 +299,7 @@ pub fn resolve_credentials(
 }
 
 /// The env tier: `TAKEWHALE_TOKEN`, then `TAKEWHALE_API_KEY` (blank = unset).
-fn env_credentials() -> Option<takewhale_protocol::Credentials> {
+pub(crate) fn env_credentials() -> Option<takewhale_protocol::Credentials> {
     let var = |k| {
         std::env::var(k)
             .ok()
