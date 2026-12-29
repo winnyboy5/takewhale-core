@@ -902,6 +902,56 @@ fn rename_onto_existing_tracking_branches_changes_nothing() {
     assert!(meta.join("logs/refs/remotes/origin/main").exists());
 }
 
+/// #251: a rename stopped after it moved a folder, the config still naming the
+/// old remote, says how to finish it. Each mix of the two folders.
+#[test]
+fn an_interrupted_rename_says_how_to_finish() {
+    let both = ["refs/remotes", "logs/refs/remotes"];
+    for moved in [&both[..1], &both[1..], &both[..]] {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path();
+        repo_tracking_origin(dir);
+        let meta = dir.join(".takewhale");
+        for root in moved {
+            fs::rename(
+                meta.join(root).join("origin"),
+                meta.join(root).join("other"),
+            )
+            .unwrap();
+        }
+        let config = config_text(dir);
+        let rename = || {
+            let mut c = takewhale();
+            c.args(["remote", "rename", "origin", "other"])
+                .current_dir(dir);
+            c
+        };
+
+        let out = rename().output().unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).replace('\\', "/");
+        assert!(!out.status.success(), "{moved:?}: {text}");
+        assert!(text.contains("interrupted"), "{moved:?}: {text}");
+        for root in both {
+            let named = text.contains(&format!(".takewhale/{root}/other' back to"));
+            assert_eq!(named, moved.contains(&root), "{moved:?}: {text}");
+        }
+        assert_eq!(config_text(dir), config);
+
+        // Do what it says, then rename again.
+        for root in moved {
+            fs::rename(
+                meta.join(root).join("other"),
+                meta.join(root).join("origin"),
+            )
+            .unwrap();
+        }
+        rename().assert().success();
+        for root in both {
+            assert!(meta.join(root).join("other/main").is_file(), "{moved:?}");
+        }
+    }
+}
+
 /// #251: the new name becomes a folder, so a name with `/` is refused.
 #[test]
 fn rename_to_a_path_like_name_changes_nothing() {

@@ -809,8 +809,14 @@ impl RemoteCmd {
         }
         let meta = repo_root.join(".takewhale");
         let mut moves = Vec::new();
+        // Folders under the new name with none under the old one.
+        let mut stranded = Vec::new();
         for dir in ["refs/remotes", "logs/refs/remotes"] {
             let (from, to) = (meta.join(dir).join(old_name), meta.join(dir).join(new_name));
+            if from.symlink_metadata().is_err() && to.is_dir() {
+                stranded.push(format!("'{}' back to '{}'", to.display(), from.display()));
+                continue;
+            }
             // A name that differs only in case is the same folder on a
             // case-insensitive disk (macOS, Windows): rename it in place.
             // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- both names checked above
@@ -824,6 +830,14 @@ impl RemoteCmd {
             if from.is_dir() {
                 moves.push((from, to));
             }
+        }
+        if !stranded.is_empty() {
+            anyhow::bail!(
+                "tracking branches for '{new_name}' already exist. If a rename was \
+                 interrupted, move {}, then run the rename again. Else pick another name. \
+                 Nothing was renamed",
+                stranded.join(" and ")
+            );
         }
         let before = config.clone();
 
