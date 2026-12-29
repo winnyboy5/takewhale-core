@@ -834,8 +834,8 @@ impl RemoteCmd {
         if !stranded.is_empty() {
             anyhow::bail!(
                 "tracking branches for '{new_name}' already exist. If a rename was \
-                 interrupted, move {}, then run the rename again. Else pick another name. \
-                 Nothing was renamed",
+                 interrupted, move {}, then run the rename again. Else (perhaps left from a \
+                 removed remote) pick another name. Nothing was renamed",
                 stranded.join(" and ")
             );
         }

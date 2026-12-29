@@ -127,7 +127,7 @@ takewhale gc --repack --max-pack-size 500
 
 > **Known issue:** Today `gc --repack` adds no differences for most files. In the 2026-12-28 benchmark it stored none on any of 9 media formats, and saved 0 bytes. See [#254](https://github.com/winnyboy5/takewhale-core/issues/254).
 
-`add` already stores many new versions and pieces as differences. `--repack` packs those as they are. The rules below say when it makes a new one.
+`add` already stores many new versions and pieces as differences. `--repack` leaves those where they are. The rules below say when it makes a new one.
 
 ### Small files
 

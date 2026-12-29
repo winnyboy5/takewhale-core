@@ -931,6 +931,7 @@ fn an_interrupted_rename_says_how_to_finish() {
         let text = String::from_utf8_lossy(&out.stderr).replace('\\', "/");
         assert!(!out.status.success(), "{moved:?}: {text}");
         assert!(text.contains("interrupted"), "{moved:?}: {text}");
+        assert!(text.contains("removed remote"), "{moved:?}: {text}");
         for root in both {
             let named = text.contains(&format!(".takewhale/{root}/other' back to"));
             assert_eq!(named, moved.contains(&root), "{moved:?}: {text}");
