@@ -106,7 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   may load slower: update the client, or raise
   `TAKEWHALE_BATCH_GET_WAIT_SECS`.
 
-## [v0.9.0-rc.1] - unreleased (release candidate)
+## [v0.9.0-rc.1] - 2026-12-27
 
 This release renames MediaGit to Takewhale. It adds partial clones, a user-wide
 author name and email, and a desktop app that uses plain words. It also fixes
@@ -3634,7 +3634,9 @@ throughput improvements, pack negotiation fixes, and several cloud-backend bug f
 - Dependency security audits in CI
 - Encryption at rest with Argon2 key derivation
 
-[Unreleased]: https://github.com/winnyboy5/mediagit-core/compare/v0.8.0-rc.1...HEAD
+[Unreleased]: https://github.com/winnyboy5/takewhale-core/compare/v0.9.1-rc.1...HEAD
+[v0.9.1-rc.1]: https://github.com/winnyboy5/takewhale-core/compare/v0.9.0-rc.1...v0.9.1-rc.1
+[v0.9.0-rc.1]: https://github.com/winnyboy5/takewhale-core/compare/v0.8.0-rc.1...v0.9.0-rc.1
 [v0.8.0-rc.1]: https://github.com/winnyboy5/mediagit-core/compare/v0.7.0-rc.1...v0.8.0-rc.1
 [v0.7.0-rc.1]: https://github.com/winnyboy5/mediagit-core/compare/v0.6.0-rc.1...v0.7.0-rc.1
 [v0.6.0-rc.1]: https://github.com/winnyboy5/mediagit-core/compare/v0.5.0-rc.1...v0.6.0-rc.1
