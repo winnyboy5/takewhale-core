@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A cut pull or clone no longer leaves a large file that looks complete
   (#256).** A large file's list of pieces is stored only after every piece
   is stored, so a cut leaves it to be fetched again.
+- **`fsck --repair` writes the good copy before it moves anything healthy
+  (#257).** A failed write leaves the store as it was.
 - **`add` replaces a damaged piece that lies under a broken difference
   (#257).** It used to keep the damaged copy and report success.
 - **A resumed clone fetches again a damaged piece it already holds (#257).**

@@ -373,6 +373,8 @@ async fn restore_from_remote(
             return;
         }
     };
+    // Then a quarantined piece was perhaps never asked for.
+    let mut download_failed = false;
     for branch in branches {
         match client.pull_streaming(&odb, &branch, vec![]).await {
             Ok(chunked) if !chunked.is_empty() => {
@@ -381,12 +383,14 @@ async fn restore_from_remote(
                     .await
                 {
                     note(&describe_remote_error(&name, &e));
+                    download_failed = true;
                     break;
                 }
             }
             Ok(_) => {}
             Err(e) => {
                 note(&describe_remote_error(&name, &e));
+                download_failed = true;
                 break;
             }
         }
@@ -440,7 +444,7 @@ async fn restore_from_remote(
     done.mark_restored(&healthy);
     let mut without = done.lost_oids();
     without.retain(|o| !unfetched.contains(o));
-    if !without.is_empty() {
+    if !without.is_empty() && !download_failed {
         note(&format!(
             "The server for '{name}' did not have a good copy of {} object(s).",
             without.len()

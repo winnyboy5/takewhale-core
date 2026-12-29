@@ -150,6 +150,29 @@ enum Damage {
     /// The `.meta` names nothing and no branch on the server leads to the
     /// piece, which the server holds as a difference.
     ServerHoldsDifference,
+    /// As `MetaNamesNothing`, and the server refuses the branch download.
+    DownloadFails,
+}
+
+/// A server over `repos_dir` that refuses every pack download.
+async fn start_server_without_packs(repos_dir: PathBuf) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = Arc::new(takewhale_server::AppState::new(repos_dir));
+    let app = takewhale_server::create_router(state).layer(axum::middleware::from_fn(
+        |request: axum::extract::Request, next: axum::middleware::Next| async {
+            if request.uri().path().ends_with("/objects/pack") {
+                return axum::response::IntoResponse::into_response(
+                    axum::http::StatusCode::FORBIDDEN,
+                );
+            }
+            next.run(request).await
+        },
+    ));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
 }
 
 fn kept_as_is(text: &str, name: &str) -> bool {
@@ -259,6 +282,7 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
             fs::remove_dir_all(repos.path().join("media/.takewhale/refs/heads")).unwrap();
         }
         Damage::MetaNamesNothing
+        | Damage::DownloadFails
         | Damage::FullCopyUnderLostBase
         | Damage::ServerHoldsDifference => {
             let nothing = format!("base:{}", Oid::hash(b"nothing").to_hex());
@@ -275,6 +299,11 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
         }
     }
     fs::remove_file(repo.join("m.safetensors")).unwrap();
+    if damage == Damage::DownloadFails {
+        let url = start_server_without_packs(repos.path().to_path_buf()).await;
+        run(&repo, &["remote", "remove", "origin"]);
+        run(&repo, &["remote", "add", "origin", &format!("{url}/media")]);
+    }
 
     if damage == Damage::PayloadOverFullCopy {
         let dry = takewhale(&repo)
@@ -330,6 +359,10 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
         // A failed request is not "the server has no copy".
         assert!(text.contains("could not be fetched"), "{text}");
         assert!(!text.contains("did not have a good copy"), "{text}");
+    } else if damage == Damage::DownloadFails {
+        // Not every piece was asked for, so nothing is said about the copies.
+        assert!(text.contains("refused the login"), "{text}");
+        assert!(!text.contains("did not have a good copy"), "{text}");
     } else if damage == Damage::MetaNamesNothing {
         assert!(text.contains("did not have a good copy"), "{text}");
     }
@@ -372,4 +405,5 @@ repair_cases! {
     repair_meta_naming_nothing_keeps_unpushed_work: MetaNamesNothing, false, true;
     repair_uses_the_full_copy_a_cut_repair_wrote: FullCopyUnderLostBase, true, false;
     repair_says_why_a_piece_was_not_fetched: ServerHoldsDifference, true, true;
+    repair_does_not_blame_the_server_for_a_failed_download: DownloadFails, false, true;
 }
