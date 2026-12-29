@@ -396,6 +396,16 @@ fn seal_from_wire<'a>(
 /// come through here — a raw `storage.get` is the "ODB bypass" defect this
 /// codebase has shipped six times, and on a keyed repo it now returns
 /// ciphertext that `from_bytes` will misparse.
+fn chunk_ref_of(chunk: &crate::chunking::ContentChunk) -> ChunkRef {
+    ChunkRef {
+        id: chunk.id,
+        offset: chunk.offset,
+        size: chunk.size,
+        chunk_type: chunk.chunk_type,
+        codec_hint: chunk.codec_hint,
+    }
+}
+
 fn open_manifest<'a>(
     compressor: Option<&SmartCompressor>,
     bytes: &'a [u8],
@@ -708,6 +718,7 @@ impl ObjectDatabase {
         let size_ratio_threshold = crate::similarity::get_size_ratio_threshold(Some(filename));
 
         for chunk in &chunks {
+            let _piece = self.piece_lock(&chunk.id).lock().await;
             // Use to_hex() for consistent storage paths (LocalBackend handles sharding)
             let chunk_key = format!("chunks/{}", chunk.id.to_hex());
 
@@ -727,6 +738,9 @@ impl ObjectDatabase {
             } else {
                 chunk_exists
             };
+            if delta_exists && !stored {
+                debug!(chunk_id = %chunk.id, "Stored difference cannot be read, storing in full");
+            }
 
             if !stored {
                 // Try delta encoding first via shared helper
@@ -966,7 +980,14 @@ impl ObjectDatabase {
         let producer_delta_enabled = self.delta_enabled;
         let producer_base_chunk_cache = self.base_chunk_cache.clone();
         let producer = tokio::spawn(async move {
+            // A piece that repeats in this file goes to one worker only.
+            let mut sent = std::collections::HashSet::new();
+            let mut repeats: Vec<(usize, ChunkRef)> = Vec::new();
             for (seq_id, chunk) in chunks.into_iter().enumerate() {
+                if !sent.insert(chunk.id) {
+                    repeats.push((seq_id, chunk_ref_of(&chunk)));
+                    continue;
+                }
                 let delta_candidate = is_delta_candidate(producer_delta_enabled, &chunk, comp_type);
                 let base_oid_opt: Option<Oid> = if delta_candidate {
                     let mut chunk_meta = crate::similarity::ObjectMetadata::new(
@@ -1018,6 +1039,7 @@ impl ObjectDatabase {
                 }
             }
             // tx is dropped here, closing the channel
+            repeats
         });
 
         // Spawn worker tasks
@@ -1035,18 +1057,13 @@ impl ObjectDatabase {
                 let mut results: Vec<(usize, ChunkRef)> = Vec::new();
 
                 while let Ok((seq_id, chunk, base_oid_opt)) = rx.recv().await {
-                    let chunk_ref = ChunkRef {
-                        id: chunk.id,
-                        offset: chunk.offset,
-                        size: chunk.size,
-                        chunk_type: chunk.chunk_type,
-                        codec_hint: chunk.codec_hint,
-                    };
+                    let chunk_ref = chunk_ref_of(&chunk);
 
                     // 1. Dedup check
                     let chunk_key = format!("chunks/{}", chunk.id.to_hex());
                     let delta_meta_key = format!("chunk-deltas/{}.meta", chunk.id.to_hex());
 
+                    let _piece = odb.piece_lock(&chunk.id).lock().await;
                     let chunk_exists = storage.exists(&chunk_key).await.unwrap_or(false);
                     let delta_exists = storage.exists(&delta_meta_key).await.unwrap_or(false);
 
@@ -1055,6 +1072,9 @@ impl ObjectDatabase {
                     } else {
                         chunk_exists
                     };
+                    if delta_exists && !stored {
+                        debug!(chunk_id = %chunk.id, "Stored difference cannot be read, storing in full");
+                    }
                     if stored {
                         debug!(chunk_id = %chunk.id, "Parallel: chunk deduplicated");
                         results.push((seq_id, chunk_ref));
@@ -1295,12 +1315,13 @@ impl ObjectDatabase {
         drop(rx);
 
         // Wait for producer to finish sending
-        producer
+        let repeats = producer
             .await
             .map_err(|e| anyhow::anyhow!("Producer task failed: {}", e))?;
 
         // Collect results from all workers
         let mut all_refs: Vec<(usize, ChunkRef)> = Vec::with_capacity(num_chunks);
+        all_refs.extend(repeats);
         for handle in worker_handles {
             let worker_refs = handle
                 .await
@@ -1577,17 +1598,12 @@ impl ObjectDatabase {
                 while let Ok((seq_id, chunk, base_oid_opt, xp_params, _inflight_permit)) =
                     rx.recv().await
                 {
-                    let chunk_ref = ChunkRef {
-                        id: chunk.id,
-                        offset: chunk.offset,
-                        size: chunk.size,
-                        chunk_type: chunk.chunk_type,
-                        codec_hint: chunk.codec_hint,
-                    };
+                    let chunk_ref = chunk_ref_of(&chunk);
 
                     // 1. Dedup check
                     let chunk_key = format!("chunks/{}", chunk.id.to_hex());
                     let delta_meta_key = format!("chunk-deltas/{}.meta", chunk.id.to_hex());
+                    let _piece = odb.piece_lock(&chunk.id).lock().await;
                     // Two round trips to storage per chunk, before any work is
                     // done. Cheap on a local ODB, not cheap on a remote one, and
                     // invisible in the wall figure until now.
@@ -1604,6 +1620,9 @@ impl ObjectDatabase {
                     } else {
                         chunk_exists
                     };
+                    if delta_exists && !stored {
+                        debug!(chunk_id = %chunk.id, "Stored difference cannot be read, storing in full");
+                    }
                     if stored {
                         debug!(chunk_id = %chunk.id, "Streaming parallel: chunk deduplicated");
                         if let Some(ref cb) = on_progress {
@@ -1999,10 +2018,21 @@ impl ObjectDatabase {
         // that are actually stored; the file may have changed since `file_oid`.
         let mut stored_hasher = crate::hash::Hasher::new();
         let mut stored_len = 0u64;
+        let mut sent = std::collections::HashSet::new();
+        let mut repeats: Vec<(usize, ChunkRef)> = Vec::new();
         while let Some(chunk) = blocking_rx.recv().await {
             let seq_id = seq_counter.fetch_add(1, Ordering::SeqCst) as usize;
             stored_hasher.update(&chunk.data);
             stored_len += chunk.data.len() as u64;
+
+            // A piece that repeats in this file goes to one worker only.
+            if !sent.insert(chunk.id) {
+                if let Some(ref cb) = on_progress {
+                    cb(chunk.size as u64);
+                }
+                repeats.push((seq_id, chunk_ref_of(&chunk)));
+                continue;
+            }
 
             // Producer-side similarity: replicate the delta-eligibility predicate,
             // then query the detector for the best base.
@@ -2090,7 +2120,7 @@ impl ObjectDatabase {
         drop(tx);
 
         // Collect results from all workers
-        let mut all_refs: Vec<(usize, ChunkRef)> = Vec::new();
+        let mut all_refs = repeats;
         for handle in worker_handles {
             let worker_refs = handle
                 .await

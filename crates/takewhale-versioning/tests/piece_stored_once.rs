@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (C) 2025-2026 Aswin Krishnamoorthy
 
-//! No file is staged whose pieces cannot be read.
+//! A piece that two jobs meet at the same time is stored once, and no file
+//! is staged whose pieces cannot be read.
 
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,6 +118,33 @@ impl Gate {
         Ok(())
     }
 
+    /// No piece was written twice, and none is stored in both forms.
+    async fn assert_stored_once(&self, what: &str) {
+        let writes = self.writes.lock().unwrap().clone();
+        let mut ids = std::collections::HashSet::new();
+        let twice: Vec<_> = writes
+            .iter()
+            .filter(|k| !ids.insert(piece_of(k).unwrap().to_string()))
+            .collect();
+        assert!(
+            twice.is_empty(),
+            "{what}: {} pieces encoded and stored twice, first {}",
+            twice.len(),
+            twice[0]
+        );
+    }
+
+    /// The held piece is stored as a difference and not in full.
+    async fn assert_held_is_a_difference(&self, what: &str) {
+        let id = self.held().expect("fixture: a write was held");
+        let meta = format!("chunk-deltas/{id}.meta");
+        let full = format!("chunks/{id}");
+        assert!(
+            self.inner.exists(&meta).await.unwrap() && !self.inner.exists(&full).await.unwrap(),
+            "{what}: the held piece is not stored as a difference only"
+        );
+    }
+
     /// A difference over the held piece is in the store.
     async fn has_difference_over_held(&self) -> bool {
         let Some(id) = self.held() else {
@@ -188,12 +216,17 @@ fn new_odb(gate: &Arc<Gate>) -> ObjectDatabase {
 
 #[derive(Debug, Clone, Copy)]
 enum Writer {
+    Sequential,
     Parallel,
     FromFile,
 }
 
 async fn add(odb: ObjectDatabase, how: Writer, data: Vec<u8>) -> anyhow::Result<Oid> {
     match how {
+        Writer::Sequential => {
+            odb.write_chunked(ObjectType::Blob, &data, "asset.psd")
+                .await
+        }
         Writer::Parallel => {
             odb.write_chunked_parallel(ObjectType::Blob, &data, "asset.psd")
                 .await
@@ -226,6 +259,85 @@ async fn assert_reads_back(gate: &Arc<Gate>, oid: &Oid, data: &[u8], what: &str)
         "{what} does not read back: {:?}",
         got.err()
     );
+}
+
+/// A database that already holds `base()`, cut the way `how` cuts it.
+async fn with_base(gate: &Arc<Gate>, how: Writer) -> ObjectDatabase {
+    let odb = new_odb(gate);
+    add(odb.clone(), how, base()).await.unwrap();
+    gate.writes.lock().unwrap().clear();
+    odb
+}
+
+/// A piece repeats in one file while its base is still being written. A second
+/// worker would find the difference unreadable and write the piece again.
+async fn repeated_piece(how: Writer) {
+    let what = format!("{how:?}");
+    let gate = Arc::new(Gate::default());
+    gate.arm("chunks/", false, 2, false);
+    let mut data = base();
+    data.extend(edited().repeat(2));
+    let oid = add(new_odb(&gate), how, data.clone()).await.unwrap();
+    gate.assert_stored_once(&what).await;
+    assert_reads_back(&gate, &oid, &data, &what).await;
+}
+
+#[tokio::test]
+async fn a_piece_repeated_in_one_file_is_stored_once() {
+    repeated_piece(Writer::Parallel).await;
+}
+
+#[tokio::test]
+async fn a_piece_repeated_in_one_file_from_disk_is_stored_once() {
+    repeated_piece(Writer::FromFile).await;
+}
+
+/// Job 1 is held while it writes a difference; job 2 meets the same pieces.
+async fn two_jobs(how: Writer, first_fails: bool) -> (Arc<Gate>, anyhow::Result<Oid>, Oid) {
+    let gate = Arc::new(Gate::default());
+    let odb = with_base(&gate, how).await;
+    gate.arm("chunk-deltas/", true, 5, first_fails);
+    let first = tokio::spawn(add(odb.clone(), how, file_with(edited(), 20)));
+    wait_until("job 1 never wrote a difference", async || {
+        gate.held().is_some()
+    })
+    .await;
+    let second = add(odb, how, file_with(edited(), 30)).await.unwrap();
+    (gate, first.await.unwrap(), second)
+}
+
+async fn two_jobs_store_once(how: Writer) {
+    let what = format!("{how:?}");
+    let (gate, first, second) = two_jobs(how, false).await;
+    gate.assert_stored_once(&what).await;
+    gate.assert_held_is_a_difference(&what).await;
+    assert_reads_back(&gate, &first.unwrap(), &file_with(edited(), 20), "file 1").await;
+    assert_reads_back(&gate, &second, &file_with(edited(), 30), "file 2").await;
+}
+
+#[tokio::test]
+async fn two_sequential_jobs_store_a_piece_once() {
+    two_jobs_store_once(Writer::Sequential).await;
+}
+
+#[tokio::test]
+async fn two_parallel_jobs_store_a_piece_once() {
+    two_jobs_store_once(Writer::Parallel).await;
+}
+
+#[tokio::test]
+async fn two_jobs_from_file_store_a_piece_once() {
+    two_jobs_store_once(Writer::FromFile).await;
+}
+
+#[tokio::test]
+async fn the_second_job_stores_the_piece_when_the_first_fails() {
+    for how in [Writer::Sequential, Writer::Parallel, Writer::FromFile] {
+        let (gate, first, second) = two_jobs(how, true).await;
+        assert!(first.is_err(), "{how:?}: fixture: job 1 must fail");
+        let data = file_with(edited(), 30);
+        assert_reads_back(&gate, &second, &data, &format!("{how:?}")).await;
+    }
 }
 
 /// Job 1 writes `base()` and is held on its first piece; job 2 stores a

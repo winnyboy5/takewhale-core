@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   killed `add`, a later `add` could reuse the file's list of pieces although a
   piece was unreadable. The list is now reused only when every piece is
   readable; otherwise the file is written again.
+- **Files with repeated or similar content take less space and time to add.**
+  Jobs that met the same piece at the same moment stored it twice, in full and
+  as a difference. A piece is now stored once. Measured: three PSD files take
+  202 MB instead of about 221 MB, the same on every run; six similar PSD files
+  take 56 MB instead of 77 MB, and 3 s instead of 12 s. Known limit: similar
+  files added together can still store a few pieces twice (at most about 5 MB
+  of 56 MB in that test).
 - **A sign-in goes only to the server it was saved for (#251).** The server
   a command contacts now picks the sign-in, not the remote's name. A remote's
   config token or API key is not sent to a push or fetch address on another
