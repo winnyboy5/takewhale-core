@@ -44,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`download` with a full URL finds its remote by the remote's whole
   address (#251).** A server behind a path prefix now works. In such a URL
   `?` starts a query and `%XX` is decoded, so write a `?` in a file name as
-  `%3F`. A repository no remote names, on a server with several remotes,
+  `%3F`; a typed `%20` now means a space. A repository no remote names, on a server with several remotes,
   gets that server's stored sign-in (`TAKEWHALE_TOKEN` or the keychain).
 - **`remote rename` moves everything that names the remote (#251).** Tracking
   branches, their reflogs, branches not downloaded yet and every branch's

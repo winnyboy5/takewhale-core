@@ -329,7 +329,7 @@ impl DownloadCmd {
             };
             let (base_url, file_path, sign_in) = match match_remote(&config, &self.remote_path) {
                 Some((name, base_url, rest)) => {
-                    (base_url, url_file_path(rest), Some(SignIn::Remote(name)))
+                    (base_url, url_file_path(rest)?, Some(SignIn::Remote(name)))
                 }
                 None => {
                     let (base_url, file_path) = split_repo_url(&self.remote_path)?;
@@ -510,21 +510,27 @@ fn match_remote<'a>(
 /// The file name in the part of a URL after its repository. The first literal
 /// `?` starts a query, which is no part of the name and can hold a token; the
 /// rest is percent-decoded, so a name with `?` is written `%3F` (and `%` as
-/// `%25`), as the desktop app sends it. `#` can be literal. A bare path, not
-/// in a URL, is never read this way.
-fn url_file_path(rest: &str) -> String {
-    rest.split('?')
+/// `%25`), as the desktop app sends it. `#` can be literal. A segment that
+/// does not decode to UTF-8 stays as typed; one that decodes to a `/` or a NUL
+/// is refused. A bare path, not in a URL, is never read this way.
+fn url_file_path(rest: &str) -> Result<String> {
+    let segments = rest
+        .split('?')
         .next()
         .unwrap_or(rest)
         .split('/')
         .filter(|s| !s.is_empty())
         .map(|s| {
-            percent_encoding::percent_decode_str(s)
+            let name = percent_encoding::percent_decode_str(s)
                 .decode_utf8()
-                .map_or_else(|_| s.to_string(), |d| d.into_owned())
+                .map_or_else(|_| s.to_string(), |d| d.into_owned());
+            if name.contains(['/', '\0']) {
+                anyhow::bail!("Remote file path must not encode '/' or NUL: '{s}'");
+            }
+            Ok(name)
         })
-        .collect::<Vec<_>>()
-        .join("/")
+        .collect::<Result<Vec<_>>>()?;
+    Ok(segments.join("/"))
 }
 
 /// #251 (F3): the sign-in for a repository URL no remote's address starts.
@@ -578,7 +584,7 @@ fn split_repo_url(url_str: &str) -> Result<(String, String)> {
             crate::output::bare_url(url_str)
         )
     })?;
-    let file_path = url_file_path(&segments.collect::<Vec<_>>().join("/"));
+    let file_path = url_file_path(&segments.collect::<Vec<_>>().join("/"))?;
     if file_path.is_empty() {
         anyhow::bail!(
             "URL must include a file path after the repository segment '{}' (got '{}')",
@@ -894,8 +900,13 @@ mod full_url_download_tests {
             download(format!("{a}/s/repo/a.png?token=made-up"), &seen).await,
             got("/s/repo/files/a.png", "Bearer inner")
         );
-        // An encoded traversal is refused before any request.
-        for name in ["%2e%2e/x", "a%5cb", "d%2f..%2f..%2fx"] {
+        // A "%" that starts no escape stays.
+        assert_eq!(
+            download(format!("{a}/s/repo/100%.png"), &seen).await,
+            got("/s/repo/files/100%25.png", "Bearer inner")
+        );
+        // An encoded traversal, separator or NUL is refused before any request.
+        for name in ["%2e%2e/x", "a%5cb", "d%2f..%2f..%2fx", "a%2fb", "a%00b"] {
             assert_eq!(
                 download(format!("{a}/s/repo/{name}"), &seen).await,
                 Default::default(),
