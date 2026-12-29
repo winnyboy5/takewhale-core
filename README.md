@@ -20,12 +20,12 @@ and it does not speak the Git protocol.
 
 ## Version
 
-**0.9.0-rc.1** is a release candidate in preparation. The GA and QA-LIVE test
-runs for 0.9.0-rc.1 are still pending. See the [CHANGELOG](CHANGELOG.md) for
+**0.9.1-rc.1** is a release candidate in preparation. The GA and QA-LIVE test
+runs for 0.9.1-rc.1 are still pending. See the [CHANGELOG](CHANGELOG.md) for
 what changed.
 
-The previous release, **0.8.0-rc.1** (December 1, 2026), passed two SCALE QA
-campaigns (330 gates each: 329 pass, 0 failures, 1 skip) and the live desktop
+The previous release is **0.9.0-rc.1** (December 27, 2026). Before it,
+**0.8.0-rc.1** (December 1, 2026) passed two SCALE QA campaigns (330 gates each: 329 pass, 0 failures, 1 skip) and the live desktop
 campaign `qalive-080rc1-2` (85 cases, all pass).
 
 > **Warning:** Takewhale is under active development. Large breaking changes
@@ -95,26 +95,26 @@ Each archive holds `takewhale` and `takewhale-server`, plus a `.sha256` file.
 
 | System | Archive |
 |--------|---------|
-| Linux x86_64 | `takewhale-0.9.0-rc.1-x86_64-linux.tar.gz` |
-| Linux ARM64 | `takewhale-0.9.0-rc.1-aarch64-linux.tar.gz` |
-| macOS Intel | `takewhale-0.9.0-rc.1-x86_64-macos.tar.gz` |
-| macOS Apple Silicon | `takewhale-0.9.0-rc.1-aarch64-macos.tar.gz` |
-| Windows x86_64 | `takewhale-0.9.0-rc.1-x86_64-windows.zip` |
+| Linux x86_64 | `takewhale-0.9.1-rc.1-x86_64-linux.tar.gz` |
+| Linux ARM64 | `takewhale-0.9.1-rc.1-aarch64-linux.tar.gz` |
+| macOS Intel | `takewhale-0.9.1-rc.1-x86_64-macos.tar.gz` |
+| macOS Apple Silicon | `takewhale-0.9.1-rc.1-aarch64-macos.tar.gz` |
+| Windows x86_64 | `takewhale-0.9.1-rc.1-x86_64-windows.zip` |
 
 On Linux x86_64:
 
 ```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/takewhale-0.9.1-rc.1-x86_64-linux.tar.gz \
   | sudo tar xz -C /usr/local/bin
 ```
 
 On Linux or macOS, the install script installs the `takewhale` program only:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 sh
+curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.1-rc.1 sh
 ```
 
-Keep `VERSION=0.9.0-rc.1` in the command. Without it, the script looks up the
+Keep `VERSION=0.9.1-rc.1` in the command. Without it, the script looks up the
 newest release, which can be a desktop app release.
 
 There is no Windows ARM64 archive. On Windows, see the
@@ -123,8 +123,8 @@ There is no Windows ARM64 archive. On Windows, see the
 ### Docker
 
 ```bash
-docker pull ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
-docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 --version
+docker pull ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1
+docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1 --version
 ```
 
 The image runs `takewhale` by default. [SETUP.md](SETUP.md) shows how to run

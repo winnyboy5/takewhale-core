@@ -5,7 +5,7 @@ You need a server only to share repositories. On your own, `init`, `add`, `commi
 
 To build Takewhale from source, see [DEVELOPMENT_GUIDE.md](DEVELOPMENT_GUIDE.md) instead.
 
-Version: **0.9.0-rc.1**.
+Version: **0.9.1-rc.1**.
 
 ## The steps at a glance
 
@@ -29,23 +29,23 @@ A `.sha256` file sits next to each archive, so you can check the download.
 
 | System | Archive |
 |--------|---------|
-| Linux x86_64 | `takewhale-0.9.0-rc.1-x86_64-linux.tar.gz` |
-| Linux ARM64 | `takewhale-0.9.0-rc.1-aarch64-linux.tar.gz` |
-| macOS Intel | `takewhale-0.9.0-rc.1-x86_64-macos.tar.gz` |
-| macOS Apple Silicon | `takewhale-0.9.0-rc.1-aarch64-macos.tar.gz` |
-| Windows x86_64 | `takewhale-0.9.0-rc.1-x86_64-windows.zip` |
+| Linux x86_64 | `takewhale-0.9.1-rc.1-x86_64-linux.tar.gz` |
+| Linux ARM64 | `takewhale-0.9.1-rc.1-aarch64-linux.tar.gz` |
+| macOS Intel | `takewhale-0.9.1-rc.1-x86_64-macos.tar.gz` |
+| macOS Apple Silicon | `takewhale-0.9.1-rc.1-aarch64-macos.tar.gz` |
+| Windows x86_64 | `takewhale-0.9.1-rc.1-x86_64-windows.zip` |
 
 On Linux x86_64:
 
 ```bash
-curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz \
+curl -fsSL https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/takewhale-0.9.1-rc.1-x86_64-linux.tar.gz \
   | sudo tar xz -C /usr/local/bin
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
+Invoke-WebRequest -Uri "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/takewhale-0.9.1-rc.1-x86_64-windows.zip" -OutFile takewhale.zip
 Expand-Archive takewhale.zip -DestinationPath "$env:LOCALAPPDATA\Takewhale\bin"
 [Environment]::SetEnvironmentVariable("Path", "$env:Path;$env:LOCALAPPDATA\Takewhale\bin", "User")
 ```
@@ -79,8 +79,8 @@ brew install winnyboy5/tap/takewhale
 The image holds both programs. It starts `takewhale` by default.
 
 ```bash
-docker pull ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
-docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 --version
+docker pull ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1
+docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1 --version
 ```
 
 To run the server instead, set the entrypoint to `takewhale-server`.
@@ -91,7 +91,7 @@ mkdir -p data
 docker run --rm -p 3000:3000 -v "$PWD/data:/data" \
   -e TAKEWHALE_ALLOW_INSECURE_BIND=1 \
   --entrypoint takewhale-server \
-  ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 \
+  ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1 \
   --host 0.0.0.0 --data-dir /data/repos
 ```
 

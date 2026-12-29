@@ -3,7 +3,7 @@
 This page shows how teams use Takewhale today, step by step. Read it to see
 whether your workflow fits, and to copy the commands.
 
-Every command here works in version 0.9.0-rc.1. The test suite runs similar
+Every command here works in version 0.9.1-rc.1. The test suite runs similar
 steps for each kind of team in `dev-tests/qa-suite/scripts/03_persona_*.ps1`.
 
 > **Tip:** The examples use a server at `http://127.0.0.1:3000`. Replace it

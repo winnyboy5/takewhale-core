@@ -26,7 +26,7 @@ takewhale --version
 You see:
 
 ```text
-takewhale 0.9.0-rc.1
+takewhale 0.9.1-rc.1
 ```
 
 ## 2. Set your name and email

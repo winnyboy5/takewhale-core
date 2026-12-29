@@ -8,9 +8,9 @@ The full checklist is in [RELEASING.md](https://github.com/winnyboy5/takewhale-c
 
 Takewhale uses [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with an optional pre-release part.
 
-- `0.9.0-rc.1` is a release candidate. So are `-alpha.N` and `-beta.N` versions.
+- `0.9.1-rc.1` is a release candidate. So are `-alpha.N` and `-beta.N` versions.
 - A version with `alpha`, `beta` or `rc` in it is marked as a pre-release on GitHub.
-- The tag is the version with a `v` in front, for example `v0.9.0-rc.1`.
+- The tag is the version with a `v` in front, for example `v0.9.1-rc.1`.
 
 All crates share one version, set in the workspace `Cargo.toml`.
 
@@ -20,7 +20,7 @@ All crates share one version, set in the workspace `Cargo.toml`.
 2. Bump the version everywhere with the script. It updates `Cargo.toml` and the version strings in the docs and example settings:
 
    ```bash
-   ./scripts/bump-version.sh 0.9.0-rc.1
+   ./scripts/bump-version.sh 0.9.1-rc.1
    ```
 
 3. In `CHANGELOG.md`, rename the `[Unreleased]` section to the new version and date.
@@ -34,15 +34,15 @@ All crates share one version, set in the workspace `Cargo.toml`.
 
    ```bash
    git add -A
-   git commit -m "chore: prepare release 0.9.0-rc.1"
+   git commit -m "chore: prepare release 0.9.1-rc.1"
    git push origin main
    ```
 
 6. Create and push the tag:
 
    ```bash
-   git tag -a v0.9.0-rc.1 -m "Release 0.9.0-rc.1"
-   git push origin v0.9.0-rc.1
+   git tag -a v0.9.1-rc.1 -m "Release 0.9.1-rc.1"
+   git push origin v0.9.1-rc.1
    ```
 
 7. Watch the Release workflow under the repository's Actions tab.
@@ -86,8 +86,8 @@ There is no Windows ARM64 build yet, because `cross` cannot build Windows target
 
 | Release kind | Tags |
 |--------------|------|
-| Pre-release, like `0.9.0-rc.1` | Only the exact version, `0.9.0-rc.1` |
-| Final release, like `0.9.0` | The full version, the shorter version tags (such as `0.9`) and `latest` |
+| Pre-release, like `0.9.1-rc.1` | Only the exact version, `0.9.1-rc.1` |
+| Final release, like `0.9.1` | The full version, the shorter version tags (such as `0.9`) and `latest` |
 
 ### Not published
 
@@ -100,8 +100,8 @@ There is no Windows ARM64 build yet, because `cross` cannot build Windows target
 The desktop app has its own tags, which start with `desktop-v`. Pushing one runs `.github/workflows/desktop-release.yml`:
 
 ```bash
-git tag -a desktop-v0.9.0-rc.1 -m "Takewhale Desktop 0.9.0-rc.1"
-git push origin desktop-v0.9.0-rc.1
+git tag -a desktop-v0.9.1-rc.1 -m "Takewhale Desktop 0.9.1-rc.1"
+git push origin desktop-v0.9.1-rc.1
 ```
 
 It builds the `takewhale` and `takewhale-server` programs and puts them inside the app. Then it makes:
@@ -114,7 +114,7 @@ It builds the `takewhale` and `takewhale-server` programs and puts them inside t
 
 The bundles are not code-signed yet. Say so in the release notes, because every system warns on the first run.
 
-The MSI only takes numeric versions. The workflow maps `-rc.N` to a fourth number N, and a final release to 1000. So `0.9.0-rc.1` becomes `0.9.0.1`, and `0.9.0` becomes `0.9.0.1000`. Other pre-release forms fail the Windows build.
+The MSI only takes numeric versions. The workflow maps `-rc.N` to a fourth number N, and a final release to 1000. So `0.9.1-rc.1` becomes `0.9.1.1`, and `0.9.1` becomes `0.9.1.1000`. Other pre-release forms fail the Windows build.
 
 ## Test the workflow without publishing
 
@@ -138,14 +138,14 @@ The desktop workflow works the same way: a manual run builds the bundles as arti
 2. Test the install script:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 sh
+   curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.1-rc.1 sh
    takewhale --version
    ```
 
 3. Test the Docker image:
 
    ```bash
-   docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 --version
+   docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1 --version
    ```
 
 4. If the `homebrew` job ran, test `brew install winnyboy5/tap/takewhale`.
@@ -155,12 +155,12 @@ The desktop workflow works the same way: a manual run builds the bundles as arti
 1. Create a branch from the tag you are fixing. Name it after the version it will produce:
 
    ```bash
-   git checkout -b hotfix/v0.9.0-rc.2 v0.9.0-rc.1
+   git checkout -b hotfix/v0.9.1-rc.2 v0.9.1-rc.1
    ```
 
 2. Make the fix, test it and commit it.
-3. Bump the version with `./scripts/bump-version.sh 0.9.0-rc.2`, then commit.
-4. Tag `v0.9.0-rc.2` and push the tag.
+3. Bump the version with `./scripts/bump-version.sh 0.9.1-rc.2`, then commit.
+4. Tag `v0.9.1-rc.2` and push the tag.
 5. Bring the fix back into `main`.
 
 > **Warning:** Do not reuse a tag that was already released. Make a new version instead.

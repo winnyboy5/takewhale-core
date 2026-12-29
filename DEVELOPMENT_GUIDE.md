@@ -3,7 +3,7 @@
 This page shows you how to build, run and test Takewhale from source.
 Use it when you want to change the code. To install a release instead, see [SETUP.md](SETUP.md).
 
-Version: **0.9.0-rc.1**.
+Version: **0.9.1-rc.1**.
 
 ## What you need
 

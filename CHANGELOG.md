@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.9.1-rc.1] - unreleased (release candidate)
+
 ### Fixed
 - **A sign-in goes only to the server it was saved for (#251).** The server
   a command contacts now picks the sign-in, not the remote's name. A remote's

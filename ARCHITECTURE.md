@@ -3,7 +3,7 @@
 This page explains how Takewhale is built: its parts, how they talk, and where your data goes.
 Read it before you change the code, or when you want to know what happens when you save, push or pull.
 
-Version: **0.9.0-rc.1**. Deeper pages for each part are in [`book/src/architecture/`](book/src/architecture/).
+Version: **0.9.1-rc.1**. Deeper pages for each part are in [`book/src/architecture/`](book/src/architecture/).
 
 ## The big picture
 
@@ -30,7 +30,7 @@ flowchart TD
 
 ## The crates
 
-A crate is one Rust package. The workspace has 13 of them, all at version 0.9.0-rc.1.
+A crate is one Rust package. The workspace has 13 of them, all at version 0.9.1-rc.1.
 
 | Crate | What it does |
 |-------|--------------|
