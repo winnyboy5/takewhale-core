@@ -116,7 +116,7 @@ This is called a delta.
 
 - A file needs a minimum similarity before Takewhale tries a delta. It is 15% for PSD, AI and PDF, 20% for Office files, 85% for code, and 30% for most other types.
 - A chain of deltas is at most 10 steps long, so reading a version stays fast.
-- `takewhale gc --repack` can store older versions as differences from newer ones. It runs only when you ask.
+- `takewhale gc --repack` can store some older versions as differences from newer ones. It runs only when you ask. Today it adds no differences for most files ([why](../cli/gc.md#what---repack-does)).
 
 See [Delta Compression](../guides/delta-compression.md) for more.
 

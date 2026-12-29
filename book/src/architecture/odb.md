@@ -101,7 +101,7 @@ The caches live only while the command runs. There is nothing to clear.
 
 ## Old versions of big files as differences
 
-`takewhale gc --repack` can shrink old versions of big chunked files. Since 0.9.0-rc.1, it stores an old version as one difference from the next newer version.
+`takewhale gc --repack` can shrink old versions of big chunked files. Since 0.9.0-rc.1, it can store an old version as one difference from the next newer version. Today it adds no differences for most files ([why](../cli/gc.md#what---repack-does)).
 
 - The difference goes to `deltas/<oid>`. A `.meta` file next to it names the base and the size.
 - The old manifest is deleted last. A reader always finds either the manifest or a complete difference.

@@ -241,8 +241,8 @@ impl LcaFinder {
     /// proper ancestor of another one is always the *direct* parent of some
     /// common ancestor: the child on the path between them is common too. So
     /// the answer is every common ancestor that is no common ancestor's
-    /// parent. Each commit is read once, where the old pairwise check walked
-    /// history once per pair. A commit that cannot be read counts as having
+    /// parent. Each commit is read a few times at most, so the time stays
+    /// linear; the old pairwise check walked history once per pair. A commit that cannot be read counts as having
     /// no parents, as `is_ancestor` treats it.
     async fn filter_to_lca(&self, common: &[Oid]) -> anyhow::Result<Vec<Oid>> {
         if common.len() <= 1 {

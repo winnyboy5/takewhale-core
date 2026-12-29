@@ -110,7 +110,7 @@ A **chain** is a run of deltas, each built on the one before. Reading a version 
 
 ## Store old versions as differences later
 
-`takewhale gc --repack` can shrink history after the fact. It runs only when you ask.
+`takewhale gc --repack` can shrink history after the fact. It runs only when you ask. Today it adds no differences for most files ([why](../cli/gc.md#what---repack-does)).
 
 - It stores older versions as differences from the next newer version. The newest version stays whole.
 - These chains are at most 10 deep. Each read is checked against its BLAKE3 hash.
@@ -183,7 +183,7 @@ takewhale add --no-parallel large-file.psd
 ## Good habits
 
 1. Let Takewhale decide. Use `--no-delta` only for a file you know was fully rewritten.
-2. Run `takewhale gc` now and then. Use `gc --repack` to store old versions as differences.
+2. Run `takewhale gc` now and then. Use `gc --repack` to pack loose objects.
 3. Run `takewhale fsck --full` after a big import.
 4. Measure with `takewhale stats --compression`.
 

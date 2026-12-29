@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A cut pull or clone no longer leaves a large file that looks complete
   (#256).** A large file's list of pieces is stored only after every piece
   is stored, so a cut leaves it to be fetched again.
+- **Merges find their base much faster on long histories (#237).** The time
+  now grows with the number of versions, not with its square.
+- **An interrupted `remote rename` says how to finish it (#251).** It names
+  the folders to move back.
+- **Delta levels 10 and 11 keep their savings on 8 MiB pieces too (#239).**
 - **`fsck --repair` writes the good copy before it moves anything healthy
   (#257).** A failed write leaves the store as it was.
 - **Adding a new file that shares a damaged piece under a broken difference
@@ -39,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   392 MB). Differences between similar versions are now compressed at zstd
   level 9 instead of 19 (`TAKEWHALE_DELTA_LEVEL`): on real-content tests,
   adds ran about a third faster with about 20 % less peak memory, for about
-  3 % more storage. One 60 MB PSD now peaks near 240 MB instead of 460 MB.
+  3 % more storage. One 60 MB synthetic PSD-like file now peaks near 240 MB instead of 460 MB.
   Pieces over 3 MiB (files over 100 MB use pieces of up to 8 MiB) get a
   window that covers the whole piece, so they keep their savings at level
   9: 20 small edits to an 8 MiB piece store under 1 KB, in about a quarter
@@ -48,8 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`download` with a full URL finds its remote by the remote's whole
   address (#251).** A server behind a path prefix now works. In such a URL
   `?` starts a query and `%XX` is decoded, so write a `?` in a file name as
-  `%3F`; a typed `%20` now means a space. A repository no remote names, on a server with several remotes,
-  gets that server's stored sign-in (`TAKEWHALE_TOKEN` or the keychain).
+  `%3F`; a typed `%20` now means a space. A path with an encoded
+  `/` or NUL, or with a control character, is refused. A repository no
+  remote names, on a server with several remotes, gets that server's stored
+  sign-in (`TAKEWHALE_TOKEN` or the keychain).
 - **`remote rename` moves everything that names the remote (#251).** Tracking
   branches, their reflogs, branches not downloaded yet and every branch's
   upstream now move to the new name, and a rename that fails changes nothing.

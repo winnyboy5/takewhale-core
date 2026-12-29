@@ -129,7 +129,7 @@ When a new chunk delta would go past the limit, Takewhale builds it against the 
 
 - `gc` keeps every base that a used chunk delta needs.
 - `gc` does not rebuild chains of chunk deltas.
-- `gc --repack` stores older versions as ZP differences. See [Object Database](./odb.md) for the rules on big files.
+- `gc --repack` can store older versions as ZP differences. Today it adds no differences for most files ([why](../cli/gc.md#what---repack-does)).
 
 ## Measured results
 
