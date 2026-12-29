@@ -8,6 +8,7 @@ use assert_cmd::Command;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use takewhale_versioning::{ObjectDatabase, ObjectType, Oid};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
@@ -281,4 +282,80 @@ async fn fsck_repair_restores_a_damaged_commit_from_the_remote() {
     assert!(ok, "the server has them: {text}");
     let (ok, text) = fsck(repo, &["--full"]);
     assert!(ok, "{text}");
+}
+
+/// #257: a lost piece is judged by the piece, not by a file's difference of
+/// the same id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fsck_repair_judges_a_lost_piece_by_the_piece() {
+    for remote_has_it in [false, true] {
+        let repos = TempDir::new().unwrap();
+        let (base, _server) = start_test_server(repos.path().to_path_buf()).await;
+        std::fs::create_dir_all(repos.path().join("r")).unwrap();
+        let work = TempDir::new().unwrap();
+        let repo = work.path();
+        pushed_and_damaged(
+            repo,
+            &format!("{base}/r"),
+            "big.bin",
+            6 * 1024 * 1024,
+            a_chunk,
+        );
+        let storage = takewhale_cli::repo::create_storage_backend(repo)
+            .await
+            .unwrap();
+        let odb = ObjectDatabase::with_smart_compression(storage.clone(), 10);
+
+        // Store the damaged piece's bytes as a file difference too. The piece
+        // is the one that no longer reads.
+        let mut id = None;
+        for key in storage.list_objects("chunks/").await.unwrap() {
+            let oid = Oid::from_hex(&key.replace("chunks/", "").replace('/', "")).unwrap();
+            if odb.get_chunk(&oid).await.is_err() {
+                id = Some(oid);
+            }
+        }
+        let id = id.expect("fixture: a damaged piece");
+        // The damaged byte flipped back gives the piece again.
+        let full = format!("chunks/{}", id.to_hex());
+        let damaged = storage.get(&full).await.unwrap();
+        let mut good = damaged.clone();
+        good[damaged.len() / 2] ^= 0xFF;
+        storage.put(&full, &good).await.unwrap();
+        let piece = ObjectDatabase::with_smart_compression(storage.clone(), 10)
+            .get_chunk(&id)
+            .await
+            .unwrap();
+        let base_id = odb
+            .write(ObjectType::Blob, &piece[..piece.len() - 100])
+            .await
+            .unwrap();
+        // The loose full copy of the piece would win over a new difference.
+        storage.delete(&full).await.unwrap();
+        odb.write_delta_against_base(ObjectType::Blob, &piece, "a.txt", base_id)
+            .await
+            .unwrap()
+            .expect("stored as a difference");
+        storage.put(&full, &damaged).await.unwrap();
+        if !remote_has_it {
+            for f in files_under(repos.path()) {
+                if f.components()
+                    .any(|c| c.as_os_str() == "chunks" || c.as_os_str() == "packs")
+                {
+                    std::fs::remove_file(f).unwrap();
+                }
+            }
+        }
+
+        let (ok, text) = fsck(repo, &["--repair"]);
+        assert_eq!(ok, remote_has_it, "{text}");
+        let read = ObjectDatabase::with_smart_compression(storage, 10)
+            .get_chunk(&id)
+            .await;
+        assert_eq!(read.ok(), remote_has_it.then_some(piece), "{text}");
+        if !remote_has_it {
+            assert!(text.contains("big.bin"), "{text}");
+            assert!(!text.contains("Restored"), "{text}");
+        }
+    }
 }

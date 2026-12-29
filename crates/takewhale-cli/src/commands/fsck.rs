@@ -394,13 +394,7 @@ async fn restore_from_remote(
                 break;
             }
         }
-        let mut healthy = Vec::new();
-        for oid in done.lost_oids() {
-            if repair.is_healthy(&oid).await {
-                healthy.push(oid);
-            }
-        }
-        done.mark_restored(&healthy);
+        repair.mark_healed(done).await;
         restore_removed_refs(&refdb, &odb, done).await;
         if done.lost_oids().is_empty() && done.refs_removed.is_empty() {
             return;
@@ -412,7 +406,7 @@ async fn restore_from_remote(
     for oid in done.kept.clone() {
         let base = repair.missing_base(&oid).await;
         for id in base.into_iter().chain([oid]) {
-            if repair.is_healthy(&oid).await {
+            if repair.reads_back(done, &oid).await {
                 break;
             }
             let wire = match client.download_chunk(&id).await {
@@ -435,13 +429,7 @@ async fn restore_from_remote(
             }
         }
     }
-    let mut healthy = Vec::new();
-    for oid in done.lost_oids() {
-        if repair.is_healthy(&oid).await {
-            healthy.push(oid);
-        }
-    }
-    done.mark_restored(&healthy);
+    repair.mark_healed(done).await;
     let mut without = done.lost_oids();
     without.retain(|o| !unfetched.contains(o));
     if !without.is_empty() && !download_failed {

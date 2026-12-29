@@ -1905,3 +1905,106 @@ async fn test_fsck_repair_moves_a_bad_loose_copy_off_a_good_packed_one() {
     let fresh = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
     assert_eq!(fresh.get_chunk(&id).await.unwrap(), above);
 }
+
+/// #257: a second run finds the piece already in quarantine. With no copy, or
+/// when the write fails, the file difference of the same id still stays.
+#[tokio::test]
+async fn test_fsck_second_repair_leaves_a_file_difference_of_the_same_id_alone() {
+    for write_fails in [false, true] {
+        let repo = Layout::new().await;
+        let odb = chunked_odb(&repo);
+        let (id, text, long) = shared_id(&repo, &odb).await;
+        let key = format!("deltas/{}", id.to_hex());
+        let meta = format!("{key}.meta");
+        let delta = repo.storage.get(&key).await.unwrap();
+        let delta_meta = repo.storage.get(&meta).await.unwrap();
+        let full = format!("chunks/{}", id.to_hex());
+        repo.storage.put(&full, b"damaged").await.unwrap();
+        std::fs::write(repo.root.join("a.txt"), &text).unwrap();
+        let repair_all = async |probe: &Arc<Probe>| {
+            let checker = repo.probe_checker(probe);
+            let report = checker.check(FsckOptions::default()).await.unwrap();
+            let repair = repo.probe_repair(probe, &checker);
+            repair.repair(&report, false).await.unwrap()
+        };
+        let untouched = async || {
+            let now = repo.storage.get(&key).await.unwrap();
+            assert_eq!(now, delta, "{write_fails}");
+            assert_eq!(repo.storage.get(&meta).await.unwrap(), delta_meta);
+        };
+        let probe = Probe::new(repo.storage.clone());
+
+        repair_all(&probe).await;
+        untouched().await;
+        if write_fails {
+            std::fs::write(repo.root.join("b.bin"), &long).unwrap();
+            *probe.fail_put.lock().unwrap() = Some(full.clone());
+        }
+        let done = repair_all(&probe).await;
+        assert!(done.restored.is_empty(), "{:?}", done.restored);
+        untouched().await;
+
+        *probe.fail_put.lock().unwrap() = None;
+        std::fs::write(repo.root.join("b.bin"), &long).unwrap();
+        let done = repair_all(&probe).await;
+        assert_eq!(done.restored, [id], "{:?}", done.errors);
+        untouched().await;
+        assert_eq!(chunked_odb(&repo).get_chunk(&id).await.unwrap(), text);
+    }
+}
+
+/// #257: a fetched piece is stored where it is missing, also when a file's
+/// difference has the same id.
+#[tokio::test]
+async fn test_fsck_accepts_a_piece_missing_beside_a_file_difference() {
+    for packed in [false, true] {
+        let repo = Layout::new().await;
+        let odb = chunked_odb(&repo);
+        let (id, text, _) = shared_id(&repo, &odb).await;
+        let full = format!("chunks/{}", id.to_hex());
+        let wire = repo.storage.get(&full).await.unwrap();
+        repo.storage.delete(&full).await.unwrap();
+        if packed {
+            let mut pack = takewhale_versioning::PackWriter::new();
+            pack.add_object(id, ObjectType::Blob, &wire);
+            repo.storage
+                .put("packs/test.pack", &pack.finalize())
+                .await
+                .unwrap();
+        }
+
+        let repair = repo.repair(&repo.checker());
+        assert!(repair.accept_piece(&id, &wire).await.unwrap(), "{packed}");
+        assert_eq!(chunked_odb(&repo).get_chunk(&id).await.unwrap(), text);
+        let delta = format!("deltas/{}", id.to_hex());
+        assert!(repo.storage.exists(&delta).await.unwrap(), "{packed}");
+    }
+}
+
+/// #257: a file difference whose base file does not read stays, though a piece
+/// with the base's id reads.
+#[tokio::test]
+async fn test_fsck_repair_judges_a_file_base_as_a_file_not_as_a_piece() {
+    let repo = Layout::new().await;
+    let odb = chunked_odb(&repo);
+    let (id, mut text, _) = shared_id(&repo, &odb).await;
+    text.truncate(text.len() - 50);
+    let above = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10)
+        .write_delta_against_base(ObjectType::Blob, &text, "c.txt", id)
+        .await
+        .unwrap()
+        .expect("stored as a difference");
+    let key = format!("deltas/{}", above.to_hex());
+    let delta = repo.storage.get(&key).await.unwrap();
+    let under = format!("deltas/{}", id.to_hex());
+    let mut bytes = repo.storage.get(&under).await.unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xFF;
+    repo.storage.put(&under, &bytes).await.unwrap();
+
+    repo.repair(&repo.checker())
+        .repair(&damaged_report(&[above]), false)
+        .await
+        .unwrap();
+    assert_eq!(repo.storage.get(&key).await.unwrap(), delta);
+}
