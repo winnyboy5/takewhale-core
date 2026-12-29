@@ -287,44 +287,65 @@ impl CloneCmd {
         // C5: an interrupted clone leaves a directory behind. Adopt it and
         // resume — but ONLY if this clone is what created it, which the
         // in-progress marker is the proof of. Anything else still bails.
+        let same_source = |marker: &CloneMarker| {
+            if marker.url != self.url || marker.branch != branch {
+                anyhow::bail!(
+                    "Destination path '{}' holds an interrupted clone of a DIFFERENT \
+                     source ({} @ {}).\n  Remove it, or re-run with the same URL and \
+                     branch to resume it.",
+                    target_dir.display(),
+                    output::bare_url(&marker.url),
+                    marker.branch
+                );
+            }
+            Ok(())
+        };
         let (resuming, keep_dir) = match read_clone_marker(&target_dir) {
             Some(marker) => {
-                if marker.url != self.url || marker.branch != branch {
-                    anyhow::bail!(
-                        "Destination path '{}' holds an interrupted clone of a DIFFERENT \
-                         source ({} @ {}).\n  Remove it, or re-run with the same URL and \
-                         branch to resume it.",
-                        target_dir.display(),
-                        output::bare_url(&marker.url),
-                        marker.branch
-                    );
-                }
-                // One resume at a time: held until the process ends.
-                crate::chunks_lock::command(&target_dir).await?;
-                if !self.quiet() {
-                    println!(
-                        "{} Resuming interrupted clone in '{}' (already-downloaded objects \
-                         are skipped)",
-                        style("↻").cyan().bold(),
-                        target_dir.display()
-                    );
-                }
-                // #154: settings from the interrupted attempt are written
-                // again below only if this run asks for them.
-                takewhale_versioning::partial::remove(&target_dir)?;
-                takewhale_versioning::SparseFilter::remove(&target_dir)?;
+                same_source(&marker)?;
                 (true, true)
             }
             None => (false, is_empty_existing_dir(&target_dir)?),
         };
 
+        std::fs::create_dir_all(&target_dir).context("Failed to create target directory")?;
+        // Only the holder of this lock writes into the folder, until the
+        // clone is finished. A refusal here must clean up nothing.
+        crate::chunks_lock::command(&target_dir).await?;
+        // What was seen before the lock may have changed while waiting for it.
+        if resuming {
+            let Some(marker) = read_clone_marker(&target_dir) else {
+                anyhow::bail!(
+                    "the clone in '{}' has just been finished by another run",
+                    target_dir.display()
+                );
+            };
+            same_source(&marker)?;
+            if !self.quiet() {
+                println!(
+                    "{} Resuming interrupted clone in '{}' (already-downloaded objects \
+                     are skipped)",
+                    style("↻").cyan().bold(),
+                    target_dir.display()
+                );
+            }
+            // #154: settings from the interrupted attempt are written
+            // again below only if this run asks for them.
+            takewhale_versioning::partial::remove(&target_dir)?;
+            takewhale_versioning::SparseFilter::remove(&target_dir)?;
+        } else if target_dir.join(".takewhale/config.toml").exists() {
+            anyhow::bail!(
+                "Destination path '{}' was just filled by another run",
+                target_dir.display()
+            );
+        }
+
         // Create progress tracker and stats (matching pull.rs pattern)
         let mut stats = OperationStats::for_operation("clone");
         let progress = ProgressTracker::new(self.quiet());
 
-        // Step 1: Create directory
+        // Step 1: Create directory (done above, under the lock)
         let init_spinner = progress.spinner("Creating directory...");
-        std::fs::create_dir_all(&target_dir).context("Failed to create target directory")?;
 
         // C5: has anything worth keeping landed yet? A resume starts with the
         // earlier download, which no failure may remove.
@@ -913,6 +934,8 @@ url = "{}"
 
             // Best-effort auto-gc: clones can leave stale partial objects from
             // failed transfers; this trims them silently when significant.
+            // It lets the command lock go, so the marker goes first.
+            clear_clone_marker(&target_dir);
             let _ = crate::auto_gc::maybe_run(&target_dir, crate::auto_gc::TriggerMode::PostClone)
                 .await;
 
@@ -945,6 +968,8 @@ url = "{}"
                 // Setup failure — bad URL, auth, no such repo. Nothing was
                 // downloaded, so leaving a stub the next attempt refuses would
                 // be strictly worse than cleaning up. Unchanged behaviour.
+                // Windows may not delete a folder with the open lock file.
+                crate::chunks_lock::release_command();
                 remove_clone_dir(&target_dir, keep_dir);
                 if !output::machine_mode() {
                     println!("cleaned up partial clone at {}", target_dir.display());

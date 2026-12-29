@@ -68,6 +68,10 @@ struct Proxy {
     old_server: Arc<AtomicBool>,
     /// While set, every connection is closed at once.
     down: Arc<AtomicBool>,
+    /// While set, the next connection that asks for the pack gets no answer
+    /// until this is cleared; `holding` says one is waiting.
+    hold: Arc<AtomicBool>,
+    holding: Arc<AtomicBool>,
 }
 
 async fn start_proxy(server: &str) -> Proxy {
@@ -80,6 +84,9 @@ async fn start_proxy(server: &str) -> Proxy {
     let old_server = Arc::new(AtomicBool::new(false));
     let down = Arc::new(AtomicBool::new(false));
     let is_down = down.clone();
+    let hold = Arc::new(AtomicBool::new(false));
+    let holding = Arc::new(AtomicBool::new(false));
+    let (held, waiting) = (hold.clone(), holding.clone());
     let (rx, cut, done, old) = (
         received.clone(),
         cut_after.clone(),
@@ -95,6 +102,7 @@ async fn start_proxy(server: &str) -> Proxy {
                 continue;
             };
             let (rx, cut, done, old) = (rx.clone(), cut.clone(), done.clone(), old.clone());
+            let (held, waiting) = (held.clone(), waiting.clone());
             tokio::spawn(async move {
                 let (mut cr, mut cw) = client.into_split();
                 let (mut sr, mut sw) = server.into_split();
@@ -124,6 +132,14 @@ async fn start_proxy(server: &str) -> Proxy {
                         Ok(n) => n,
                     };
                     rx.fetch_add(n as u64, Ordering::SeqCst);
+                    if asked.load(Ordering::SeqCst)
+                        && held.load(Ordering::SeqCst)
+                        && !waiting.swap(true, Ordering::SeqCst)
+                    {
+                        while held.load(Ordering::SeqCst) {
+                            tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+                        }
+                    }
                     if old.load(Ordering::SeqCst) {
                         // Same length, so Content-Length still holds.
                         let cap = takewhale_protocol::CAPABILITY_STRUCTURE.as_bytes();
@@ -159,6 +175,8 @@ async fn start_proxy(server: &str) -> Proxy {
         cut_done,
         old_server,
         down,
+        hold,
+        holding,
     }
 }
 
@@ -923,4 +941,81 @@ async fn a_second_resume_is_refused_while_one_holds_the_clone() {
 
     drop(held);
     takewhale(parent.path()).args(args).assert().success();
+}
+
+/// #236: a resume that waited out another run does not write into the clone
+/// that run has finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resume_stops_when_the_clone_was_finished_while_it_waited() {
+    let (server, _repos) = pushed_repo(false).await;
+    let proxy = start_proxy(&server).await;
+    let url = format!("{}/media", proxy.url);
+    let parent = TempDir::new().unwrap();
+    let cut = parent.path().join("cut");
+    let args = ["clone", &url, cut.to_str().unwrap()];
+    proxy.cut_after.store(100_000, Ordering::SeqCst);
+    takewhale(parent.path()).args(args).assert().failure();
+    assert!(proxy.cut_done.load(Ordering::SeqCst), "fixture: not cut");
+
+    // The first run: it holds the lock while the second one reads the marker.
+    let held = fs::File::create(cut.join(".takewhale/command.lock")).unwrap();
+    held.lock().unwrap();
+    let mut second = takewhale(parent.path());
+    second.args(args);
+    let second = std::thread::spawn(move || second.output().unwrap());
+    tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+    // It finishes, the user edits a file, and it lets go.
+    let edited = cut.join("shots/s0/f0.bin");
+    fs::create_dir_all(edited.parent().unwrap()).unwrap();
+    fs::write(&edited, "edited since").unwrap();
+    fs::remove_file(cut.join(".takewhale/CLONE_IN_PROGRESS")).unwrap();
+    drop(held);
+
+    let out = second.join().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("finished by another run"), "{err}");
+    assert_eq!(fs::read(&edited).unwrap(), b"edited since");
+    assert!(cut.join(".takewhale/config.toml").exists());
+}
+
+/// #236: a second run is refused while the first, fresh clone still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_run_is_refused_while_a_fresh_clone_runs() {
+    let (server, _repos) = pushed_repo(false).await;
+    let proxy = start_proxy(&server).await;
+    let url = format!("{}/media", proxy.url);
+    let parent = TempDir::new().unwrap();
+    let dir = parent.path().join("c");
+    let args = ["clone", &url, dir.to_str().unwrap()];
+    proxy.hold.store(true, Ordering::SeqCst);
+    let mut first = takewhale(parent.path());
+    first.args(args);
+    let first = std::thread::spawn(move || first.output().unwrap());
+    while !proxy.holding.load(Ordering::SeqCst) {
+        assert!(!first.is_finished(), "fixture: not held");
+        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+    }
+
+    let second = takewhale(parent.path()).args(args).output().unwrap();
+    proxy.hold.store(false, Ordering::SeqCst);
+    let first = first.join().unwrap();
+    let err = String::from_utf8_lossy(&second.stderr).to_string();
+    assert!(!second.status.success(), "{err}");
+    assert!(err.contains("Another takewhale command"), "{err}");
+    let err = String::from_utf8_lossy(&first.stderr).to_string();
+    assert!(first.status.success(), "{err}");
+    run(&dir, &["fsck"]);
+}
+
+/// A fresh clone that fails before any data still removes its folder.
+#[test]
+fn a_fresh_clone_that_fails_early_leaves_no_folder() {
+    let parent = TempDir::new().unwrap();
+    let dir = parent.path().join("c");
+    takewhale(parent.path())
+        .args(["clone", "http://127.0.0.1:1/media", dir.to_str().unwrap()])
+        .assert()
+        .failure();
+    assert!(!dir.exists());
 }
