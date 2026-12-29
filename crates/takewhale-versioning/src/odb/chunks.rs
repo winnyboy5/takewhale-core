@@ -6682,4 +6682,69 @@ mod read_failure_tests {
             assert_kept(&anyhow::anyhow!(text));
         }
     }
+
+    /// A keyed repository opened without its key, for a piece stored as a
+    /// difference, whole and packed. The key error of a difference arrives
+    /// inside "Failed to decompress chunk delta", which alone means damage.
+    #[tokio::test]
+    async fn a_sealed_piece_read_without_the_key_is_never_damage() {
+        let base = b"the base of a difference, long enough to copy ".repeat(64);
+        let target = [base.as_slice(), b"and more"].concat();
+        let (b, id) = (Oid::hash(&base).to_hex(), Oid::hash(&target));
+        let t = id.to_hex();
+        let key = takewhale_compression::EncryptionKey::from_bytes(vec![7; 32]).unwrap();
+        // The zero byte says "stored as is".
+        let stored = |bytes: &[u8]| [&[0u8][..], bytes].concat();
+        let sealed = |bytes: &[u8]| {
+            SmartCompressor::new()
+                .with_key(key.clone())
+                .seal_bytes(stored(bytes))
+                .unwrap()
+        };
+        let delta = DeltaEncoder::encode(&base, &target).to_bytes();
+        // The base is not sealed, so that the difference is what needs the key.
+        let difference = vec![
+            (format!("chunks/{b}"), stored(&base)),
+            (
+                format!("chunk-deltas/{t}.meta"),
+                format!("base:{b}").into_bytes(),
+            ),
+            (format!("chunk-deltas/{t}"), sealed(&delta)),
+        ];
+        let whole = vec![(format!("chunks/{t}"), sealed(&target))];
+        let mut writer = crate::PackWriter::new();
+        writer.add_object(id, ObjectType::Blob, &sealed(&target));
+        let pack = writer.finalize();
+        let name = format!("packs/pack-{}.pack", Oid::hash(&pack).to_hex());
+        let packed = vec![(name, pack)];
+
+        for (entries, message) in [
+            (difference, "Failed to decompress chunk delta"),
+            (whole, "Failed to decompress base chunk"),
+            (packed, "not found loose or in packs"),
+        ] {
+            let storage = Arc::new(MockBackend::new());
+            for (name, bytes) in &entries {
+                storage.put(name, bytes).await.unwrap();
+            }
+            // With the key the piece reads, so it really is stored this way.
+            let keyed = ObjectDatabase::with_smart_compression(storage.clone(), 10)
+                .with_at_rest_key(Some(key.clone()));
+            assert_eq!(keyed.get_chunk(&id).await.unwrap(), target, "{message}");
+
+            let keyless = ObjectDatabase::with_smart_compression(storage.clone(), 10);
+            let e = keyless.get_chunk(&id).await.unwrap_err();
+            let text = format!("{e:#}");
+            assert!(text.contains(message), "{message}: {text}");
+            assert!(text.contains("no encryption key is configured"), "{text}");
+            assert_kept(&e);
+            // Nor may the call that removes damaged copies touch it.
+            if message == "Failed to decompress chunk delta" {
+                assert!(keyless.chunk_intact_or_drop(&id).await.is_err());
+            }
+            for (name, bytes) in &entries {
+                assert_eq!(&storage.get(name).await.unwrap()[..], &bytes[..], "{name}");
+            }
+        }
+    }
 }

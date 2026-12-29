@@ -45,9 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An interrupted partial clone resumes too (#236, #257).** It fetches only
   what is missing, keeps the left-out large files out, and fetches a damaged
   piece again.
-- **`fsck --repair` heals a damaged difference (#257).** A chunk list or a kind of
-  difference written by a newer version of Takewhale is not treated as damaged.
-  A difference that only rests on damaged data stays where it is.
+- **`fsck --repair` heals a damaged difference of a piece (#257).** A damaged
+  difference of a whole file under 5 MB is reported, but not always repaired
+  yet. Then it stays where it is. If that version was pushed, a fresh clone from
+  the remote gets a good copy. A chunk list or a kind of difference written by a
+  newer version of Takewhale is not treated as damaged. A difference that only
+  rests on damaged data stays where it is.
 - **`add` uses much less memory (#239, #252).** Adding many small files no
   longer holds a task for every file at once (100,000 files: 811 MB down to
   392 MB). Differences between similar versions are now compressed at zstd
