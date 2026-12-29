@@ -126,7 +126,8 @@ async fn connect(repo_root: &Path, remote: &str) -> anyhow::Result<Conn> {
     let url = config.resolve_remote_url(remote).map_err(|e| {
         anyhow::anyhow!("this partial clone needs remote '{remote}' to download large files: {e}")
     })?;
-    let (credentials, source) = crate::repo::resolve_credentials_tiered(repo_root, &config, remote);
+    let (credentials, source) =
+        crate::repo::resolve_credentials_tiered(repo_root, &config, remote, &url);
     tracing::debug!(remote, "connecting to the remote for promised objects");
     let client = build_client(&url, credentials, &config);
     Ok(Conn {
@@ -168,11 +169,11 @@ async fn run_job(
     let c = conn.as_mut().expect("connected above");
     let mut joined = c.client.fetch_missing_objects(odb, oids).await;
     if let Err(e) = &joined {
-        if crate::repo::invalidate_on_unauthorized(&c.config, remote, c.source, e) {
+        if crate::repo::invalidate_on_unauthorized(&c.url, c.source, e) {
             // As clone and fetch do: a stored credential may have expired, so
             // forget it and try once more with the next tier, and keep that.
             let (credentials, source) =
-                crate::repo::resolve_credentials_tiered(repo_root, &c.config, remote);
+                crate::repo::resolve_credentials_tiered(repo_root, &c.config, remote, &c.url);
             c.client = build_client(&c.url, credentials, &c.config);
             c.source = source;
         } else {

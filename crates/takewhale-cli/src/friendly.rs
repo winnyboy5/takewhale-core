@@ -93,8 +93,8 @@ pub fn http_friendly(h: &HttpError) -> (&'static str, String) {
             "not_signed_in",
             match reason {
                 // e.g. "Invalid credentials" from a login attempt.
-                Some(r) => format!("{}. Sign in and try again (takewhale auth login <server>).", r.trim_end_matches('.')),
-                None => "You are not signed in, or your sign-in expired. Sign in and try again (takewhale auth login <server>).".into(),
+                Some(r) => format!("{}. Sign in and try again (takewhale auth login --server <server>).", r.trim_end_matches('.')),
+                None => "You are not signed in, or your sign-in expired. Sign in and try again (takewhale auth login --server <server>).".into(),
             },
         ),
         HttpErrorKind::Forbidden => (
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(f.code, "not_signed_in");
         assert_eq!(
             f.message,
-            "Invalid credentials. Sign in and try again (takewhale auth login <server>)."
+            "Invalid credentials. Sign in and try again (takewhale auth login --server <server>)."
         );
     }
 

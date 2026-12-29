@@ -171,7 +171,7 @@ impl PullCmd {
         let fetches_partial =
             takewhale_versioning::partial::load(&repo_root).is_some_and(|p| p.remote == remote);
         let (mut credentials, cred_source) =
-            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote);
+            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote, &remote_url);
         let build_client = |creds: takewhale_protocol::Credentials| {
             let mut c =
                 takewhale_protocol::ProtocolClient::new(remote_url.clone()).with_credentials(creds);
@@ -239,15 +239,16 @@ impl PullCmd {
         // once with the next tier (I11).
         let mut all_remote_refs = match client.get_refs().await {
             Ok(r) => r,
-            Err(e) if crate::repo::invalidate_on_unauthorized(&config, remote, cred_source, &e) => {
-                credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
+            Err(e) if crate::repo::invalidate_on_unauthorized(&remote_url, cred_source, &e) => {
+                credentials =
+                    crate::repo::resolve_credentials(&repo_root, &config, remote, &remote_url);
                 client = build_client(credentials.clone());
                 client.get_refs().await?
             }
             Err(e) => return Err(e),
         };
         if !self.dry_run {
-            crate::repo::remember_credentials(&config, remote, &credentials);
+            crate::repo::remember_credentials(&remote_url, &credentials);
         }
         super::fetch::drop_bad_ref_names(&mut all_remote_refs.refs);
         let remote_branches: Vec<_> = all_remote_refs

@@ -387,24 +387,40 @@ async fn fsck_repair_judges_a_lost_piece_by_the_piece() {
     }
 }
 
-/// #251: the branch's remote is tried, also when none is called origin.
+/// #251: the branch's remote is tried, also when none is called origin, and a
+/// partial clone's own remote comes before it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fsck_repair_follows_a_renamed_remote() {
     let repos = TempDir::new().unwrap();
     let (base, _server) = start_test_server(repos.path().to_path_buf()).await;
-    std::fs::create_dir_all(repos.path().join("r")).unwrap();
-    let work = TempDir::new().unwrap();
-    let repo = work.path();
-    pushed_and_damaged(
-        repo,
-        &format!("{base}/r"),
-        "big.bin",
-        6 * 1024 * 1024,
-        a_chunk,
-    );
-    run(repo, &["remote", "rename", "origin", "studio"]);
-    run(repo, &["remote", "add", "other", "http://127.0.0.1:1/r"]);
+    for (name, partial) in [("partial", true), ("branch", false)] {
+        std::fs::create_dir_all(repos.path().join(name)).unwrap();
+        let work = TempDir::new().unwrap();
+        let repo = work.path();
+        pushed_and_damaged(
+            repo,
+            &format!("{base}/{name}"),
+            "big.bin",
+            6 * 1024 * 1024,
+            a_chunk,
+        );
+        run(repo, &["remote", "rename", "origin", "studio"]);
+        run(repo, &["remote", "add", "other", "http://127.0.0.1:1/r"]);
+        let mut config = takewhale_config::Config::load(repo).await.unwrap();
+        // With a partial marker, the branch's remote is the dead one.
+        let tracked = if partial { "other" } else { "studio" };
+        config.set_branch_upstream("main", tracked, "refs/heads/main");
+        config.save(repo).unwrap();
+        if partial {
+            let marker = takewhale_versioning::partial::Partial {
+                remote: "studio".into(),
+                filter: "large".into(),
+                url: None,
+            };
+            takewhale_versioning::partial::save(repo, &marker).unwrap();
+        }
 
-    let (ok, text) = fsck(repo, &["--repair"]);
-    assert!(ok, "studio has a good copy: {text}");
+        let (ok, text) = fsck(repo, &["--repair"]);
+        assert!(ok, "{name}: studio has a good copy: {text}");
+    }
 }

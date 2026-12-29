@@ -4,4 +4,9 @@ import type { RemoteReport } from "./RemoteReport";
 /**
  * `--machine` data for `remote list|add|remove|rename|set-url`: the resulting remote set.
  */
-export type RemotesReport = { remotes: Array<RemoteReport>, };
+export type RemotesReport = { remotes: Array<RemoteReport>, 
+/**
+ * `set-url` to another server: the origin whose config token or API key
+ * was removed from the remote.
+ */
+sign_in_removed?: string, };

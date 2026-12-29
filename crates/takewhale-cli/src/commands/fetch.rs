@@ -166,7 +166,7 @@ impl FetchCmd {
         let fetches_partial =
             takewhale_versioning::partial::load(&repo_root).is_some_and(|p| p.remote == remote);
         let (mut credentials, cred_source) =
-            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote);
+            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote, &remote_url);
         let build_client = |creds: takewhale_protocol::Credentials| {
             let mut c =
                 takewhale_protocol::ProtocolClient::new(remote_url.clone()).with_credentials(creds);
@@ -207,14 +207,15 @@ impl FetchCmd {
         // once with the next tier (I11).
         let mut remote_refs = match client.get_refs().await {
             Ok(r) => r,
-            Err(e) if crate::repo::invalidate_on_unauthorized(&config, remote, cred_source, &e) => {
-                credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
+            Err(e) if crate::repo::invalidate_on_unauthorized(&remote_url, cred_source, &e) => {
+                credentials =
+                    crate::repo::resolve_credentials(&repo_root, &config, remote, &remote_url);
                 client = Arc::new(build_client(credentials.clone()));
                 client.get_refs().await?
             }
             Err(e) => return Err(e),
         };
-        crate::repo::remember_credentials(&config, remote, &credentials);
+        crate::repo::remember_credentials(&remote_url, &credentials);
         // --prune goes by these: a refused name is not a deleted one.
         let advertised: Vec<String> = remote_refs.refs.iter().map(|r| r.name.clone()).collect();
         drop_bad_ref_names(&mut remote_refs.refs);

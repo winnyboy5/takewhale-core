@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **A sign-in goes only to the server it was saved for (#251).** The server
+  a command contacts now picks the sign-in, not the remote's name. A remote's
+  config token or API key is not sent to a push or fetch address on another
+  server. `auth` follows no redirects. `remote set-url` and `config set` of a
+  URL on another server remove the config token or API key and say so.
+  A push address on another server needs its own sign-in:
+  `takewhale auth login --server <push address>`. The same is true for a config
+  token of a remote with a `fetch` address on another server.
 - **A cut pull or clone no longer leaves a large file that looks complete
   (#256).** A large file's list of pieces is stored only after every piece
   is stored, so a cut leaves it to be fetched again.

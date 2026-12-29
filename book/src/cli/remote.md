@@ -106,6 +106,8 @@ url = "http://localhost:3000/my-project"
 - Prefer `--token-stdin`, so the token stays out of your shell history.
 - `TAKEWHALE_TOKEN` and `TAKEWHALE_API_KEY` win over a saved token. They are never copied into the keychain.
 - `remove` keeps the saved sign-in, because other projects and `auth login` share it. Use `takewhale auth logout` to remove it.
+- `set-url` to another server removes a config token or API key from the remote.
+- A push address on another server needs its own sign-in: `takewhale auth login --server <push address>`.
 
 ## Checking a server with ping
 

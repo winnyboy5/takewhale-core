@@ -17,6 +17,11 @@ use crate::output;
 #[cfg_attr(test, ts(export, export_to = "../../../ui/src/api/generated/"))]
 pub struct RemotesReport {
     pub remotes: Vec<RemoteReport>,
+    /// `set-url` to another server: the origin whose config token or API key
+    /// was removed from the remote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub sign_in_removed: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -261,6 +266,10 @@ async fn ping(url: &str) -> Result<()> {
 }
 
 fn emit_remotes(config: &Config) -> Result<()> {
+    emit_remotes_signed_out(config, None)
+}
+
+fn emit_remotes_signed_out(config: &Config, sign_in_removed: Option<String>) -> Result<()> {
     let mut remotes: Vec<RemoteReport> = config
         .remotes
         .iter()
@@ -272,7 +281,10 @@ fn emit_remotes(config: &Config) -> Result<()> {
         })
         .collect();
     remotes.sort_by(|a, b| a.name.cmp(&b.name));
-    output::emit_ok(&RemotesReport { remotes })
+    output::emit_ok(&RemotesReport {
+        remotes,
+        sign_in_removed,
+    })
 }
 
 /// Manage remote repositories
@@ -478,7 +490,7 @@ async fn repos_client(
         let url = crate::output::bare_url(&url);
         anyhow::anyhow!("remote '{name}' URL '{url}' is not a valid URL")
     })?;
-    let (creds, _) = crate::repo::resolve_credentials_tiered(&repo_root, &config, &name);
+    let (creds, _) = crate::repo::resolve_credentials_tiered(&repo_root, &config, &name, &url);
     let client = takewhale_protocol::ProtocolClient::new(origin.clone()).with_credentials(creds);
     Ok((origin, client))
 }
@@ -642,7 +654,7 @@ impl RemoteCmd {
         // The token goes to the OS keychain, keyed by the remote's origin;
         // config.toml keeps no secret. Fails before anything is saved.
         if let Some(token) = token.filter(|t| !t.trim().is_empty()) {
-            crate::repo::store_remote_token(&config, name, &token)?;
+            crate::repo::store_remote_token(url, &token)?;
         }
 
         // Save config
@@ -944,7 +956,7 @@ impl RemoteCmd {
             .ok_or_else(|| anyhow::anyhow!("No such remote: '{}'", name))?;
 
         if output::machine_mode() {
-            let remote_url = remote.url.clone();
+            let remote_url = remote.fetch_url().to_string();
             let mut report = RemoteShowReport {
                 name: name.to_string(),
                 fetch_url: remote.fetch.clone().unwrap_or_else(|| remote.url.clone()),
@@ -992,7 +1004,7 @@ impl RemoteCmd {
         println!("  Push URL:  {}", style(output::bare_url(push_url)).cyan());
 
         // Try to fetch remote refs to show HEAD and branches
-        let remote_url = remote.url.clone();
+        let remote_url = remote.fetch_url().to_string();
         match self
             .fetch_remote_info(&repo_root, &config, name, &remote_url)
             .await
@@ -1060,7 +1072,7 @@ impl RemoteCmd {
         // Same credential handling as fetch: tiered resolve, retry once on a
         // 401 that came from a stale keychain entry, remember what worked.
         let (mut credentials, cred_source) =
-            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote);
+            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote, &remote_url);
         let list = |creds: takewhale_protocol::Credentials| {
             let remote_url = remote_url.clone();
             async move {
@@ -1076,13 +1088,14 @@ impl RemoteCmd {
         };
         let (ref_name, listing) = match list(credentials.clone()).await {
             Ok(r) => r,
-            Err(e) if crate::repo::invalidate_on_unauthorized(&config, remote, cred_source, &e) => {
-                credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
+            Err(e) if crate::repo::invalidate_on_unauthorized(&remote_url, cred_source, &e) => {
+                credentials =
+                    crate::repo::resolve_credentials(&repo_root, &config, remote, &remote_url);
                 list(credentials.clone()).await?
             }
             Err(e) => return Err(e),
         };
-        crate::repo::remember_credentials(&config, remote, &credentials);
+        crate::repo::remember_credentials(&remote_url, &credentials);
 
         let entries: Vec<LsTreeEntryReport> = listing
             .entries
@@ -1136,7 +1149,7 @@ impl RemoteCmd {
         name: &str,
         remote_url: &str,
     ) -> Result<(Option<String>, Vec<String>)> {
-        let credentials = crate::repo::resolve_credentials(repo_root, config, name);
+        let credentials = crate::repo::resolve_credentials(repo_root, config, name, remote_url);
         let client = takewhale_protocol::ProtocolClient::new(remote_url.to_string())
             .with_credentials(credentials);
         let refs = client.get_refs().await?;
@@ -1186,6 +1199,14 @@ impl RemoteCmd {
 
         // Update URL
         let human = !output::machine_mode();
+        // A config secret does not move to another server with the remote.
+        // The push address has none of its own.
+        let left = crate::repo::left_origin(&remote.url, url)
+            .filter(|_| !push && (remote.token.is_some() || remote.api_key.is_some()));
+        if left.is_some() {
+            remote.token = None;
+            remote.api_key = None;
+        }
         if push {
             remote.push = Some(url.to_string());
             if human {
@@ -1218,7 +1239,10 @@ impl RemoteCmd {
         config.save(&repo_root)?;
 
         if output::machine_mode() {
-            return emit_remotes(&config);
+            return emit_remotes_signed_out(&config, left);
+        }
+        if let Some(origin) = left {
+            println!("{}", crate::repo::sign_in_removed(&origin, name, url));
         }
 
         Ok(())
@@ -1347,6 +1371,178 @@ fn move_back(moved: &[(PathBuf, PathBuf)]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #251: every command that can contact another address than the one a
+    /// secret was saved for, with every place a secret is kept.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[allow(clippy::await_holding_lock)] // the env lock is held for the whole test
+    #[tokio::test]
+    async fn a_sign_in_goes_only_to_the_server_it_was_saved_for() {
+        use crate::commands::auth::{AuthCmd, AuthSubcommand, LoginOpts, ServerOpts};
+        use crate::commands::download::full_url_download_tests::{Restore, Seen, repo, server};
+        use crate::commands::push::PushCmd;
+        use clap::Parser as _;
+
+        takewhale_protocol::ensure_crypto_provider();
+        let _guard = crate::commands::utils::test_support::REPO_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _keyring = Restore::of("TAKEWHALE_NO_KEYRING");
+        let _token = Restore::of("TAKEWHALE_TOKEN");
+        let _repo_var = Restore::of("TAKEWHALE_REPO");
+        takewhale_test_utils::remove_var("TAKEWHALE_NO_KEYRING");
+        // Start the OS store first, so that it cannot replace the mock.
+        keyring::Entry::store_status().as_ref().unwrap();
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Command {
+            Push,
+            Show,
+            Whoami,
+        }
+        #[derive(Clone, Copy, Debug)]
+        enum Secret {
+            Keychain,
+            Token,
+            ApiKey,
+        }
+        let entry = |url: &str| keyring::Entry::new("takewhale", url).unwrap();
+        let carries =
+            |seen: &Seen, v: &str| seen.lock().unwrap().iter().any(|(_, h)| h.contains(v));
+        // Every failing case is reported, not only the first.
+        let mut failed = Vec::new();
+        let mut check = |ok: bool, what: String| {
+            if !ok {
+                failed.push(what);
+            }
+        };
+        for command in [Command::Push, Command::Show, Command::Whoami] {
+            for secret in [Secret::Keychain, Secret::Token, Secret::ApiKey] {
+                // `elsewhere`: the command contacts B, the secret is A's.
+                for elsewhere in [false, true] {
+                    let case = format!("{command:?} {secret:?} elsewhere={elsewhere}");
+                    keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+                    let (a, a_seen) = server("").await;
+                    // B refuses all, so that a sign-out on 401 would show.
+                    let (b, b_seen) = server("*").await;
+                    let tmp = repo(&[("origin", format!("{a}/proj"), None)]).await;
+                    // B has its own sign-in.
+                    entry(&b).set_password("bearer:bbb").unwrap();
+                    let head = tmp.path().join(".takewhale/HEAD");
+                    std::fs::write(head, "ref: refs/heads/main\n").unwrap();
+                    let mut config = Config::load(tmp.path()).await.unwrap();
+                    let remote = config.remotes.get_mut("origin").unwrap();
+                    match secret {
+                        Secret::Keychain => entry(&a).set_password("bearer:aaa").unwrap(),
+                        Secret::Token => remote.token = Some("aaa".into()),
+                        Secret::ApiKey => remote.api_key = Some("aaa".into()),
+                    }
+                    if elsewhere && command == Command::Push {
+                        remote.push = Some(format!("{b}/proj"));
+                    } else if elsewhere {
+                        remote.fetch = Some(format!("{b}/proj"));
+                    }
+                    config.save(tmp.path()).unwrap();
+
+                    // The fake server holds no repository, so each command
+                    // fails after its first request. Only that request counts.
+                    let _ = match command {
+                        Command::Push => {
+                            PushCmd::try_parse_from(["push", "origin", "gone", "--delete", "-q"])
+                                .unwrap()
+                                .execute()
+                                .await
+                        }
+                        Command::Show => {
+                            RemoteCmd {
+                                command: RemoteSubcommand::Show {
+                                    name: "origin".into(),
+                                },
+                                quiet: true,
+                            }
+                            .execute()
+                            .await
+                        }
+                        Command::Whoami => {
+                            AuthCmd {
+                                subcommand: AuthSubcommand::Whoami(ServerOpts { server: None }),
+                            }
+                            .execute()
+                            .await
+                        }
+                    };
+
+                    let (contacted, seen) = if elsewhere {
+                        ("B", &b_seen)
+                    } else {
+                        ("A", &a_seen)
+                    };
+                    check(
+                        !seen.lock().unwrap().is_empty(),
+                        format!("{case}: {contacted} was not contacted"),
+                    );
+                    check(
+                        carries(&a_seen, "aaa") != elsewhere,
+                        format!("{case}: A's secret at A"),
+                    );
+                    check(
+                        !carries(&b_seen, "aaa"),
+                        format!("{case}: B got A's secret"),
+                    );
+                    check(
+                        !carries(&a_seen, "bbb"),
+                        format!("{case}: A got B's secret"),
+                    );
+                    check(
+                        carries(&b_seen, "bbb") == elsewhere,
+                        format!("{case}: B's secret at B"),
+                    );
+                    if matches!(secret, Secret::Keychain) {
+                        let kept = entry(&a).get_password().ok();
+                        check(
+                            kept.as_deref() == Some("bearer:aaa"),
+                            format!("{case}: A's entry is {kept:?}"),
+                        );
+                    }
+                    // Only push forgets a refused sign-in, and only B's.
+                    let gone = elsewhere && command == Command::Push;
+                    let kept = entry(&b).get_password().ok();
+                    check(
+                        kept.is_none() == gone,
+                        format!("{case}: B's entry is {kept:?}"),
+                    );
+                }
+            }
+        }
+
+        // `auth --server` saves under the server it names, not under the fetch
+        // address of the remote that matches it.
+        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+        let (a, _) = server("").await;
+        let (b, b_seen) = server("").await;
+        let tmp = repo(&[("origin", format!("{a}/proj"), None)]).await;
+        let mut config = Config::load(tmp.path()).await.unwrap();
+        config.remotes.get_mut("origin").unwrap().fetch = Some(format!("{b}/proj"));
+        config.save(tmp.path()).unwrap();
+        AuthCmd {
+            subcommand: AuthSubcommand::Login(LoginOpts {
+                server: Some(a.clone()),
+                username: None,
+                token: Some("aaa".into()),
+                api_key: None,
+            }),
+        }
+        .execute()
+        .await
+        .unwrap();
+        let kept = (entry(&a).get_password().ok(), entry(&b).get_password().ok());
+        check(
+            kept.0.as_deref() == Some("bearer:aaa") && kept.1.is_none(),
+            format!("auth --server: saved under A and B: {kept:?}"),
+        );
+        check(!carries(&b_seen, "aaa"), "auth --server: B got it".into());
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
 
     /// #251: a remote name must be one plain folder name everywhere.
     #[test]

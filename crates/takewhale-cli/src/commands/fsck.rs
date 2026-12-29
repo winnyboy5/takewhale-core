@@ -343,8 +343,9 @@ async fn restore_from_remote(
             return;
         }
     };
-    let client = takewhale_protocol::ProtocolClient::new(url)
-        .with_credentials(crate::repo::resolve_credentials(repo_path, &config, &name));
+    let client = takewhale_protocol::ProtocolClient::new(url.clone()).with_credentials(
+        crate::repo::resolve_credentials(repo_path, &config, &name, &url),
+    );
     let refs = match client.get_refs().await {
         Ok(r) => r.refs,
         Err(e) => {

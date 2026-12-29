@@ -269,6 +269,9 @@ pub enum CredentialSource {
 /// Resolve client credentials for talking to `remote_name` (M2 client auth,
 /// OS-keychain tier added for I10, reordered + origin-keyed for I11).
 ///
+/// A secret goes only to the origin (scheme, host, port) it was saved for, so
+/// `url` is the address this command contacts, never a remote's name alone.
+///
 /// Precedence: env `TAKEWHALE_TOKEN` / `TAKEWHALE_API_KEY` → explicit
 /// per-remote config (`remotes.<name>.token` / `.api_key` in config.toml) →
 /// OS keychain (skipped entirely if `TAKEWHALE_NO_KEYRING` is set) → `None`.
@@ -294,8 +297,9 @@ pub fn resolve_credentials(
     repo_root: &Path,
     config: &takewhale_config::Config,
     remote_name: &str,
+    url: &str,
 ) -> takewhale_protocol::Credentials {
-    resolve_credentials_tiered(repo_root, config, remote_name).0
+    resolve_credentials_tiered(repo_root, config, remote_name, url).0
 }
 
 /// The env tier: `TAKEWHALE_TOKEN`, then `TAKEWHALE_API_KEY` (blank = unset).
@@ -317,11 +321,16 @@ pub fn resolve_credentials_tiered(
     repo_root: &Path,
     config: &takewhale_config::Config,
     remote_name: &str,
+    url: &str,
 ) -> (takewhale_protocol::Credentials, CredentialSource) {
     if let Some(creds) = env_credentials() {
         return (creds, CredentialSource::Env);
     }
-    if let Some(remote) = config.remotes.get(remote_name) {
+    // A config secret belongs to the server of the remote's `url`. A push or
+    // fetch address on another server does not get it.
+    if let Some(remote) = config.remotes.get(remote_name)
+        && host_matches_remote(url, &remote.url)
+    {
         if let Some(token) = remote.token.as_deref().filter(|t| !t.trim().is_empty()) {
             warn_if_config_world_readable(repo_root);
             return (
@@ -338,7 +347,7 @@ pub fn resolve_credentials_tiered(
         }
     }
     if !keyring_disabled()
-        && let Some(creds) = keyring_read_with_migration(config, remote_name)
+        && let Some(creds) = keyring_read_with_migration(url)
     {
         return (creds, CredentialSource::Keychain);
     }
@@ -372,26 +381,12 @@ pub(crate) fn remote_origin(url_str: &str) -> Option<String> {
     Some(format!("{}://{}:{}", url.scheme(), host, port))
 }
 
-/// Keychain account key for a remote (I11): the *origin* (scheme+host+port)
-/// of the resolved remote URL when one is configured and parses as a URL,
-/// else the bare remote name. Re-keying by origin rather than the full
-/// remote URL means one `auth login` covers every repo on the same server —
-/// and lets `clone` find a credential before any repo-local config exists,
-/// since the config tier has no token to fall back to at that point.
-fn keyring_account(config: &takewhale_config::Config, remote_name: &str) -> String {
-    let url = config
-        .resolve_remote_url(remote_name)
-        .unwrap_or_else(|_| remote_name.to_string());
-    remote_origin(&url).unwrap_or(url)
-}
-
-/// Pre-I11 keychain entries were keyed by the full resolved remote URL
-/// rather than its origin. Used only as a read-side migration fallback so
-/// upgrading doesn't silently log out every existing user.
-fn legacy_keyring_account(config: &takewhale_config::Config, remote_name: &str) -> String {
-    config
-        .resolve_remote_url(remote_name)
-        .unwrap_or_else(|_| remote_name.to_string())
+/// Keychain account key (I11): the *origin* (scheme+host+port) of the
+/// contacted URL, else the text itself. Keying by origin rather than the full
+/// URL means one `auth login` covers every repo on the same server — and lets
+/// `clone` find a credential before any repo-local config exists.
+fn keyring_account(url: &str) -> String {
+    remote_origin(url).unwrap_or_else(|| url.to_string())
 }
 
 /// Read a previously-stored credential from the OS keychain. Any failure —
@@ -415,25 +410,22 @@ fn keyring_read(account: &str) -> Option<takewhale_protocol::Credentials> {
 /// entry removed, so migration happens exactly once per remote — every
 /// failure along the way (parse, keyring I/O) degrades silently, same as
 /// [`keyring_read`] itself.
-fn keyring_read_with_migration(
-    config: &takewhale_config::Config,
-    remote_name: &str,
-) -> Option<takewhale_protocol::Credentials> {
-    let origin_account = keyring_account(config, remote_name);
+fn keyring_read_with_migration(url: &str) -> Option<takewhale_protocol::Credentials> {
+    let origin_account = keyring_account(url);
     if let Some(creds) = keyring_read(&origin_account) {
         return Some(creds);
     }
-    let legacy_account = legacy_keyring_account(config, remote_name);
-    if legacy_account == origin_account {
+    // Pre-I11 entries were keyed by the full URL.
+    if url == origin_account {
         return None;
     }
-    let creds = keyring_read(&legacy_account)?;
+    let creds = keyring_read(url)?;
     if let Some(payload) = credential_payload(&creds)
         && let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &origin_account)
     {
         let _ = entry.set_password(&payload);
     }
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &legacy_account) {
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, url) {
         let _ = entry.delete_credential();
     }
     Some(creds)
@@ -508,18 +500,14 @@ fn delete_from_keychain(account: &str) -> Forgotten {
 /// ponytail: re-writing a value that was itself just read from the keychain
 /// is a harmless idempotent no-op, so every call site can call this
 /// unconditionally after success without checking [`CredentialSource`] first.
-pub fn remember_credentials(
-    config: &takewhale_config::Config,
-    remote_name: &str,
-    creds: &takewhale_protocol::Credentials,
-) -> Remembered {
+pub fn remember_credentials(url: &str, creds: &takewhale_protocol::Credentials) -> Remembered {
     // Env credentials are per-process (a CI job, a script). Env outranks every
     // other tier, so if one is set it is what `creds` came from: caching it
     // would overwrite the user's own sign-in for this server.
     if keyring_disabled() || env_credentials().is_some() {
         return Remembered::Off;
     }
-    save_in_keychain(&keyring_account(config, remote_name), creds)
+    save_in_keychain(&keyring_account(url), creds)
 }
 
 /// Store credentials directly under an explicit server origin, bypassing
@@ -542,11 +530,7 @@ pub fn remember_credentials_for_origin(
 /// config.toml). Unlike [`remember_credentials`] this is not best-effort: a
 /// missing keychain (`TAKEWHALE_NO_KEYRING`, headless box without a secret
 /// service) is an error, so the token is never silently written in plaintext.
-pub fn store_remote_token(
-    config: &takewhale_config::Config,
-    remote_name: &str,
-    token: &str,
-) -> anyhow::Result<()> {
+pub fn store_remote_token(url: &str, token: &str) -> anyhow::Result<()> {
     let unavailable = |why: String| {
         crate::output::CodedError::new(
             "keychain_unavailable",
@@ -559,7 +543,7 @@ pub fn store_remote_token(
     if keyring_disabled() {
         return Err(unavailable("the keychain is disabled (TAKEWHALE_NO_KEYRING)".into()).into());
     }
-    keyring::Entry::new(KEYRING_SERVICE, &keyring_account(config, remote_name))
+    keyring::Entry::new(KEYRING_SERVICE, &keyring_account(url))
         .and_then(|e| e.set_password(&format!("bearer:{token}")))
         .map_err(|e| unavailable(e.to_string()))?;
     Ok(())
@@ -601,19 +585,18 @@ pub fn forget_credentials_for_origin(origin: &str) -> Forgotten {
 }
 
 /// Delete both the origin-keyed and (if different) legacy full-URL-keyed
-/// keychain entries for `remote_name` (`takewhale auth logout` run inside a
+/// keychain entries for `url` (`takewhale auth logout` run inside a
 /// repo). Both are tried; a failure of either is the answer.
-pub fn forget_credentials(config: &takewhale_config::Config, remote_name: &str) -> Forgotten {
+pub fn forget_credentials(url: &str) -> Forgotten {
     if keyring_disabled() {
         return Forgotten::Off;
     }
-    let origin_account = keyring_account(config, remote_name);
+    let origin_account = keyring_account(url);
     let origin = delete_from_keychain(&origin_account);
-    let legacy_account = legacy_keyring_account(config, remote_name);
-    if legacy_account == origin_account {
+    if url == origin_account {
         return origin;
     }
-    match (origin, delete_from_keychain(&legacy_account)) {
+    match (origin, delete_from_keychain(url)) {
         (Forgotten::Failed(why), _) | (_, Forgotten::Failed(why)) => Forgotten::Failed(why),
         (Forgotten::Removed, _) | (_, Forgotten::Removed) => Forgotten::Removed,
         _ => Forgotten::Nothing,
@@ -647,18 +630,35 @@ fn should_invalidate_keychain(source: CredentialSource, err: &anyhow::Error) -> 
 /// invalidated anything — callers should then re-resolve and retry the call
 /// once. No-op (`false`) for every other tier or non-401 error.
 pub fn invalidate_on_unauthorized(
-    config: &takewhale_config::Config,
-    remote_name: &str,
+    url: &str,
     source: CredentialSource,
     err: &anyhow::Error,
 ) -> bool {
     if !should_invalidate_keychain(source, err) {
         return false;
     }
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_account(config, remote_name)) {
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_account(url)) {
         let _ = entry.delete_credential();
     }
     true
+}
+
+/// The old origin, if a remote that moves from `old` to `new` leaves the
+/// server its config secret belongs to. A URL with no origin counts as moved.
+pub fn left_origin(old: &str, new: &str) -> Option<String> {
+    if old == new || host_matches_remote(old, new) {
+        return None;
+    }
+    Some(remote_origin(old).unwrap_or_else(|| crate::output::bare_url(old)))
+}
+
+/// The one line that says a config secret was removed by a move.
+pub fn sign_in_removed(origin: &str, remote_name: &str, new_url: &str) -> String {
+    let new = remote_origin(new_url).unwrap_or_else(|| crate::output::bare_url(new_url));
+    format!(
+        "The sign-in for {origin} was removed from '{remote_name}'. Sign in again: \
+         takewhale auth login --server {new}"
+    )
 }
 
 /// True if both URLs have the same origin (see [`remote_origin`]); either one

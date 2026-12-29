@@ -209,8 +209,8 @@ pub enum AuthSubcommand {
 /// Options shared by every subcommand that needs only a server target.
 #[derive(Parser, Debug)]
 pub struct ServerOpts {
-    /// Server URL (scheme://host[:port]). Defaults to the current repo's
-    /// `origin` remote when omitted.
+    /// Server URL (scheme://host[:port]). Defaults to the remote of the
+    /// current branch, else `origin`.
     #[arg(long, value_name = "URL")]
     pub server: Option<String>,
 }
@@ -522,6 +522,8 @@ enum ServerTarget {
         config: Box<takewhale_config::Config>,
         remote: String,
         origin: String,
+        /// The remote's address on that origin.
+        url: String,
     },
 }
 
@@ -546,8 +548,9 @@ impl ServerTarget {
                 repo_root,
                 config,
                 remote,
+                url,
                 ..
-            } => crate::repo::resolve_credentials_tiered(repo_root, config, remote),
+            } => crate::repo::resolve_credentials_tiered(repo_root, config, remote, url),
         }
     }
 
@@ -556,18 +559,14 @@ impl ServerTarget {
             ServerTarget::Explicit { origin } => {
                 crate::repo::remember_credentials_for_origin(origin, creds)
             }
-            ServerTarget::FromRepo { config, remote, .. } => {
-                crate::repo::remember_credentials(config, remote, creds)
-            }
+            ServerTarget::FromRepo { url, .. } => crate::repo::remember_credentials(url, creds),
         }
     }
 
     fn forget(&self) -> Forgotten {
         match self {
             ServerTarget::Explicit { origin } => crate::repo::forget_credentials_for_origin(origin),
-            ServerTarget::FromRepo { config, remote, .. } => {
-                crate::repo::forget_credentials(config, remote)
-            }
+            ServerTarget::FromRepo { url, .. } => crate::repo::forget_credentials(url),
         }
     }
 }
@@ -601,15 +600,17 @@ async fn resolve_server_target(server: &Option<String>) -> Result<ServerTarget> 
                 .filter_map(|(name, r)| {
                     crate::repo::remote_origin(&r.url)
                         .filter(|o| *o == origin)
-                        .map(|_| name.clone())
+                        .map(|_| (name.clone(), r.url.clone()))
                 })
                 .min()
         {
+            let (remote, url) = remote;
             return Ok(ServerTarget::FromRepo {
                 repo_root,
                 config: Box::new(config),
                 remote,
                 origin,
+                url,
             });
         }
 
@@ -636,6 +637,7 @@ async fn resolve_server_target(server: &Option<String>) -> Result<ServerTarget> 
         config: Box::new(config),
         remote,
         origin,
+        url: remote_url,
     })
 }
 
@@ -656,6 +658,19 @@ fn attach_credentials(
 
 /// A non-2xx answer as a typed error (see `friendly`).
 async fn http_fail(resp: reqwest::Response) -> anyhow::Error {
+    if resp.status().is_redirection() {
+        let to = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(output::bare_url)
+            .unwrap_or_default();
+        return anyhow::anyhow!(
+            "the server answered {} and names another address: '{to}'. auth follows no \
+             redirects; if you trust that address, use it with --server or `remote set-url`",
+            resp.status().as_u16()
+        );
+    }
     let path = resp.url().path().to_owned();
     takewhale_protocol::http_error::fail("request", &path, resp).await
 }
@@ -878,7 +893,10 @@ fn auth_http_client() -> reqwest::Client {
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(60);
-    let mut builder = reqwest::Client::builder();
+    // A redirect is an answer, not something to chase: a 307 or 308 would send
+    // the login body, and any redirect the API key, to another server.
+    let no_redirect = reqwest::redirect::Policy::none;
+    let mut builder = reqwest::Client::builder().redirect(no_redirect());
     if secs > 0 {
         builder = builder
             .connect_timeout(std::time::Duration::from_secs(secs.min(15)))
@@ -886,7 +904,12 @@ fn auth_http_client() -> reqwest::Client {
     }
     // Fall back to the old behaviour rather than failing an auth command
     // outright if the builder ever rejects this configuration.
-    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+    builder.build().unwrap_or_else(|_| {
+        reqwest::Client::builder()
+            .redirect(no_redirect())
+            .build()
+            .expect("a client with no options builds")
+    })
 }
 
 async fn login(opts: &LoginOpts) -> Result<()> {
@@ -1218,9 +1241,12 @@ async fn logout(opts: &LogoutOpts) -> Result<()> {
         if let Ok(repo_root) = find_repo_root()
             && let Ok(config) = takewhale_config::Config::load(&repo_root).await
         {
-            for name in config.list_remotes() {
-                results.push(crate::repo::forget_credentials(&config, &name));
-            }
+            let urls: std::collections::BTreeSet<&str> = config
+                .remotes
+                .values()
+                .flat_map(|r| [r.url.as_str(), r.fetch_url(), r.push_url()])
+                .collect();
+            results.extend(urls.into_iter().map(crate::repo::forget_credentials));
         }
     }
 
@@ -2033,6 +2059,52 @@ mod tests {
         assert_eq!(creds, Credentials::Bearer("tok".to_string()));
     }
 
+    /// #251: a redirect is not followed, so neither the login body nor the
+    /// API key reaches the address it names.
+    #[allow(clippy::await_holding_lock)] // the env lock is held for the whole test
+    #[tokio::test]
+    async fn auth_follows_no_redirect() {
+        use crate::commands::download::full_url_download_tests::{Restore, server};
+        takewhale_protocol::ensure_crypto_provider();
+        let _guard = crate::commands::utils::test_support::REPO_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _keyring = Restore::of("TAKEWHALE_NO_KEYRING");
+        takewhale_test_utils::set_var("TAKEWHALE_NO_KEYRING", "1");
+        let (b, b_seen) = server("").await;
+        for status in [
+            axum::http::StatusCode::TEMPORARY_REDIRECT,
+            axum::http::StatusCode::PERMANENT_REDIRECT,
+        ] {
+            let to = format!("{b}/auth/login");
+            let location = to.clone();
+            let app = axum::Router::new().fallback(move || async move {
+                (status, [(axum::http::header::LOCATION, location)])
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let a = format!("http://{}/auth/login", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let creds = Credentials::ApiKey("aaa".into());
+            let resp = attach_credentials(auth_http_client().post(&a), &creds)
+                .body("password")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), status.as_u16());
+            let error = format!("{:#}", http_fail(resp).await);
+            assert!(error.contains(&to), "{error}");
+            // `login` asks who it is with the new key.
+            let opts = LoginOpts {
+                server: Some(a.clone()),
+                username: None,
+                token: None,
+                api_key: Some("aaa".into()),
+            };
+            login(&opts).await.unwrap();
+        }
+        assert!(b_seen.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn direct_credentials_none_when_neither_given() {
         assert!(direct_credentials(None, None).is_none());
@@ -2126,7 +2198,8 @@ mod tests {
         config.save(tmp.path()).unwrap();
         login_with("renamed").await;
         // What `push` signs in with.
-        let creds = crate::repo::resolve_credentials(tmp.path(), &config, "other");
+        let creds =
+            crate::repo::resolve_credentials(tmp.path(), &config, "other", &format!("{b}/proj"));
         assert_eq!(creds, Credentials::Bearer("renamed".into()));
     }
 }

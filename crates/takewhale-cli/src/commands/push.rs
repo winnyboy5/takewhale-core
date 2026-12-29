@@ -278,7 +278,7 @@ impl PushCmd {
         // from the repo config so users can tune parallel chunk fan-out
         // without setting TAKEWHALE_UPLOAD_CONCURRENCY in the env.
         let (mut credentials, cred_source) =
-            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote);
+            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote, &remote_url);
         // #154: everything the remote's tracking refs reach is already there,
         // large files this clone never downloaded included.
         let partial_haves = if partial.is_some() {
@@ -397,15 +397,9 @@ impl PushCmd {
             // broken on the server. Deleting it is how it is mended.
             let remote_refs = match client.get_refs().await {
                 Ok(r) => Some(r),
-                Err(e)
-                    if crate::repo::invalidate_on_unauthorized(
-                        &config,
-                        remote,
-                        cred_source,
-                        &e,
-                    ) =>
-                {
-                    credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
+                Err(e) if crate::repo::invalidate_on_unauthorized(&remote_url, cred_source, &e) => {
+                    credentials =
+                        crate::repo::resolve_credentials(&repo_root, &config, remote, &remote_url);
                     client = build_client(credentials.clone());
                     Some(client.get_refs().await?)
                 }
@@ -422,7 +416,7 @@ impl PushCmd {
                 Err(e) => return Err(e),
             };
             if !self.dry_run {
-                crate::repo::remember_credentials(&config, remote, &credentials);
+                crate::repo::remember_credentials(&remote_url, &credentials);
             }
 
             let mut updates = Vec::new();
@@ -508,7 +502,7 @@ impl PushCmd {
             };
 
             let response = client.update_refs(request).await?;
-            crate::repo::remember_credentials(&config, remote, &credentials);
+            crate::repo::remember_credentials(&remote_url, &credentials);
 
             // Report results
             for result in &response.results {
@@ -656,8 +650,9 @@ impl PushCmd {
         // it and retry once with the next tier (I11).
         let remote_refs = match client.get_refs_or_empty().await {
             Ok(r) => r,
-            Err(e) if crate::repo::invalidate_on_unauthorized(&config, remote, cred_source, &e) => {
-                credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
+            Err(e) if crate::repo::invalidate_on_unauthorized(&remote_url, cred_source, &e) => {
+                credentials =
+                    crate::repo::resolve_credentials(&repo_root, &config, remote, &remote_url);
                 client = build_client(credentials.clone());
                 client.get_refs_or_empty().await?
             }
@@ -676,7 +671,7 @@ impl PushCmd {
             Err(e) => return Err(e),
         };
         if !self.dry_run {
-            crate::repo::remember_credentials(&config, remote, &credentials);
+            crate::repo::remember_credentials(&remote_url, &credentials);
         }
 
         // Append tag refs when --tags or --follow-tags is specified

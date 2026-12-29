@@ -486,8 +486,12 @@ url = "{}"
                 phase = "resolving-credentials",
                 "clone: resolving credentials"
             );
-            let (mut credentials, cred_source) =
-                crate::repo::resolve_credentials_tiered(&target_dir, &clone_config, "origin");
+            let (mut credentials, cred_source) = crate::repo::resolve_credentials_tiered(
+                &target_dir,
+                &clone_config,
+                "origin",
+                &self.url,
+            );
             let mut client = takewhale_protocol::ProtocolClient::new(self.url.clone())
                 .with_credentials(credentials.clone());
 
@@ -499,23 +503,20 @@ url = "{}"
             tracing::debug!(phase = "get-refs", "clone: requesting info/refs");
             let mut remote_refs = match client.get_refs().await {
                 Ok(r) => r,
-                Err(e)
-                    if crate::repo::invalidate_on_unauthorized(
+                Err(e) if crate::repo::invalidate_on_unauthorized(&self.url, cred_source, &e) => {
+                    credentials = crate::repo::resolve_credentials(
+                        &target_dir,
                         &clone_config,
                         "origin",
-                        cred_source,
-                        &e,
-                    ) =>
-                {
-                    credentials =
-                        crate::repo::resolve_credentials(&target_dir, &clone_config, "origin");
+                        &self.url,
+                    );
                     client = takewhale_protocol::ProtocolClient::new(self.url.clone())
                         .with_credentials(credentials.clone());
                     client.get_refs().await?
                 }
                 Err(e) => return Err(e),
             };
-            crate::repo::remember_credentials(&clone_config, "origin", &credentials);
+            crate::repo::remember_credentials(&self.url, &credentials);
             super::fetch::drop_bad_ref_names(&mut remote_refs.refs);
             let mut client = client.with_partial(self.partial);
             if self.partial {

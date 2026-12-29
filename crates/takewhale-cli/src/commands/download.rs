@@ -135,7 +135,7 @@ impl DownloadCmd {
         self.refuse_existing(&out_path)?;
 
         let (mut credentials, cred_source) = if let Some(s) = &sign_in {
-            s.resolve(&repo_root, &config)
+            s.resolve(&repo_root, &config, &base_url)
         } else {
             // F4: full-URL mode with no repo, or with a repo whose configured
             // remotes don't match the typed host — never fall through to
@@ -175,12 +175,11 @@ impl DownloadCmd {
         let (bytes, mut file) = match attempt(credentials.clone()).await {
             Ok(done) => done,
             Err(e)
-                if sign_in.as_ref().is_some_and(|s| {
-                    crate::repo::invalidate_on_unauthorized(&config, s.remote(), cred_source, &e)
-                }) =>
+                if sign_in.is_some()
+                    && crate::repo::invalidate_on_unauthorized(&base_url, cred_source, &e) =>
             {
                 if let Some(s) = &sign_in {
-                    credentials = s.resolve(&repo_root, &config).0;
+                    credentials = s.resolve(&repo_root, &config, &base_url).0;
                 }
                 attempt(credentials.clone()).await?
             }
@@ -199,8 +198,8 @@ impl DownloadCmd {
                 .with_context(|| format!("Failed to write output file '{}'", out_path.display()));
         }
         bar.finish_and_clear();
-        if let Some(s) = &sign_in {
-            crate::repo::remember_credentials(&config, s.remote(), &credentials);
+        if sign_in.is_some() {
+            crate::repo::remember_credentials(&base_url, &credentials);
         }
 
         if !self.quiet {
@@ -424,29 +423,24 @@ pub(super) async fn default_remote_ref(
 enum SignIn {
     /// A configured remote's: every tier of the usual chain.
     Remote(String),
-    /// The one stored for a server, for a repository no remote names. `remote`
-    /// is any remote on that server: its keychain account is the server's.
-    Server { origin: String, remote: String },
+    /// The one stored for a server, for a repository no remote names.
+    Server { origin: String },
 }
 
 impl SignIn {
-    /// The remote that names the keychain account to forget or save.
-    fn remote(&self) -> &str {
-        match self {
-            Self::Remote(remote) | Self::Server { remote, .. } => remote,
-        }
-    }
-
     fn resolve(
         &self,
         repo_root: &Path,
         config: &takewhale_config::Config,
+        url: &str,
     ) -> (
         takewhale_protocol::Credentials,
         crate::repo::CredentialSource,
     ) {
         match self {
-            Self::Remote(name) => crate::repo::resolve_credentials_tiered(repo_root, config, name),
+            Self::Remote(name) => {
+                crate::repo::resolve_credentials_tiered(repo_root, config, name, url)
+            }
             Self::Server { origin, .. } => crate::repo::resolve_credentials_for_origin(origin),
         }
     }
@@ -534,10 +528,7 @@ fn remote_for_url(config: &takewhale_config::Config, typed: &str) -> Option<Sign
     match on_host.as_slice() {
         [] => None,
         [name] => Some(SignIn::Remote((*name).clone())),
-        [name, ..] => Some(SignIn::Server {
-            origin,
-            remote: (*name).clone(),
-        }),
+        [_, ..] => Some(SignIn::Server { origin }),
     }
 }
 
@@ -777,7 +768,7 @@ pub(crate) mod full_url_download_tests {
     use crate::commands::utils::test_support::REPO_ENV_LOCK;
     use std::sync::{Arc, Mutex};
 
-    /// (request path, `Authorization` header or "")
+    /// (request path, `Authorization` header, else "key <x-api-key>", else "")
     pub(crate) type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
     /// Answers 401 to the `Authorization` value `reject` ("*": to all).
@@ -785,8 +776,12 @@ pub(crate) mod full_url_download_tests {
         let seen = Seen::default();
         let log = seen.clone();
         let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
-            let auth = req.headers().get("authorization");
-            let auth = auth.map_or("", |v| v.to_str().unwrap()).to_string();
+            let text = |name| req.headers().get(name).map(|v| v.to_str().unwrap());
+            let auth = match (text("authorization"), text("x-api-key")) {
+                (Some(v), _) => v.to_string(),
+                (None, Some(key)) => format!("key {key}"),
+                (None, None) => String::new(),
+            };
             let status = if reject == "*" || (!reject.is_empty() && auth == reject) {
                 axum::http::StatusCode::UNAUTHORIZED
             } else {
