@@ -628,13 +628,13 @@ async fn resolve_server_target(server: &Option<String>) -> Result<ServerTarget> 
         .with_context(|| format!("no '{remote}' remote configured; pass --server <URL>"))?;
     let origin = crate::repo::remote_origin(&remote_url).with_context(|| {
         let url = crate::output::bare_url(&remote_url);
-        format!("remote 'origin' URL '{url}' is not a valid URL")
+        format!("remote '{remote}' URL '{url}' is not a valid URL")
     })?;
 
     Ok(ServerTarget::FromRepo {
         repo_root,
         config: Box::new(config),
-        remote: "origin".to_string(),
+        remote,
         origin,
     })
 }
@@ -2036,5 +2036,97 @@ mod tests {
     #[test]
     fn direct_credentials_none_when_neither_given() {
         assert!(direct_credentials(None, None).is_none());
+    }
+
+    /// #251: `auth` signs in to, saves for and forgets the server it talks to:
+    /// the one the branch tracks, also when `origin` is another or is gone.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[allow(clippy::await_holding_lock)] // the env lock is held for the whole test
+    #[tokio::test]
+    async fn auth_uses_the_sign_in_of_the_server_it_talks_to() {
+        use crate::commands::download::full_url_download_tests::{Restore, Seen, repo, server};
+        takewhale_protocol::ensure_crypto_provider();
+        let _guard = crate::commands::utils::test_support::REPO_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _keyring = Restore::of("TAKEWHALE_NO_KEYRING");
+        let _token = Restore::of("TAKEWHALE_TOKEN");
+        let _repo_var = Restore::of("TAKEWHALE_REPO");
+        takewhale_test_utils::remove_var("TAKEWHALE_NO_KEYRING");
+        // Start the OS store first, so that it cannot replace the mock.
+        keyring::Entry::store_status().as_ref().unwrap();
+        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+        let saved = |url: &str| {
+            let entry = keyring::Entry::new("takewhale", url).unwrap();
+            entry.get_password().ok()
+        };
+        let save = |url: &str, v: &str| {
+            let entry = keyring::Entry::new("takewhale", url).unwrap();
+            entry.set_password(v).unwrap();
+        };
+        let (a, a_seen) = server("").await;
+        let (b, b_seen) = server("").await;
+        let tracking = |dir: &std::path::Path| {
+            let head = dir.join(".takewhale/HEAD");
+            std::fs::write(head, "ref: refs/heads/main\n").unwrap();
+        };
+        let sent = |seen: &Seen| {
+            let seen = seen.lock().unwrap();
+            seen.iter().map(|(_, h)| h.clone()).collect::<Vec<_>>()
+        };
+        let here = ServerOpts { server: None };
+
+        let tmp = repo(&[
+            ("origin", format!("{a}/proj"), None),
+            ("studio", format!("{b}/proj"), None),
+        ])
+        .await;
+        tracking(tmp.path());
+        let mut config = takewhale_config::Config::load(tmp.path()).await.unwrap();
+        config.set_branch_upstream("main", "studio", "refs/heads/main");
+        config.save(tmp.path()).unwrap();
+        save(&a, "bearer:aaa");
+
+        let _ = whoami(&here).await;
+        let _ = status(&here).await;
+        assert!(!sent(&b_seen).is_empty());
+        assert!(sent(&b_seen).iter().all(|h| h.is_empty()), "A's token at B");
+        save(&b, "bearer:bbb");
+        b_seen.lock().unwrap().clear();
+        let _ = whoami(&here).await;
+        assert!(sent(&b_seen).contains(&"Bearer bbb".to_string()));
+        assert!(sent(&a_seen).is_empty());
+
+        let login_with = async |token: &str| {
+            let opts = LoginOpts {
+                server: None,
+                username: None,
+                token: Some(token.into()),
+                api_key: None,
+            };
+            login(&opts).await.unwrap();
+        };
+        login_with("new-b").await;
+        assert_eq!(saved(&b).as_deref(), Some("bearer:new-b"));
+        assert_eq!(saved(&a).as_deref(), Some("bearer:aaa"));
+        logout(&LogoutOpts {
+            server: None,
+            all: false,
+        })
+        .await
+        .unwrap();
+        assert_eq!(saved(&b), None);
+        assert_eq!(saved(&a).as_deref(), Some("bearer:aaa"));
+
+        // `remote rename origin other`: no remote is called origin.
+        let tmp = repo(&[("other", format!("{b}/proj"), None)]).await;
+        tracking(tmp.path());
+        let mut config = takewhale_config::Config::load(tmp.path()).await.unwrap();
+        config.set_branch_upstream("main", "other", "refs/heads/main");
+        config.save(tmp.path()).unwrap();
+        login_with("renamed").await;
+        // What `push` signs in with.
+        let creds = crate::repo::resolve_credentials(tmp.path(), &config, "other");
+        assert_eq!(creds, Credentials::Bearer("renamed".into()));
     }
 }

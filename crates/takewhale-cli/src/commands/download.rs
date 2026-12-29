@@ -772,16 +772,16 @@ mod remote_for_url_tests {
 
 /// #251 (F3): whole downloads against a fake server that records each request.
 #[cfg(test)]
-mod full_url_download_tests {
+pub(crate) mod full_url_download_tests {
     use super::DownloadCmd;
     use crate::commands::utils::test_support::REPO_ENV_LOCK;
     use std::sync::{Arc, Mutex};
 
     /// (request path, `Authorization` header or "")
-    type Seen = Arc<Mutex<Vec<(String, String)>>>;
+    pub(crate) type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
     /// Answers 401 to the `Authorization` value `reject` ("*": to all).
-    async fn server(reject: &'static str) -> (String, Seen) {
+    pub(crate) async fn server(reject: &'static str) -> (String, Seen) {
         let seen = Seen::default();
         let log = seen.clone();
         let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
@@ -808,7 +808,7 @@ mod full_url_download_tests {
     }
 
     /// A repository with these `(name, url, token)` remotes.
-    async fn repo(remotes: &[(&str, String, Option<&str>)]) -> tempfile::TempDir {
+    pub(crate) async fn repo(remotes: &[(&str, String, Option<&str>)]) -> tempfile::TempDir {
         let tmp = tempfile::TempDir::new().unwrap();
         std::fs::create_dir(tmp.path().join(".takewhale")).unwrap();
         let mut config = takewhale_config::Config::default();
@@ -825,10 +825,10 @@ mod full_url_download_tests {
     }
 
     /// Puts an environment variable back as it was.
-    struct Restore(&'static str, Option<std::ffi::OsString>);
+    pub(crate) struct Restore(&'static str, Option<std::ffi::OsString>);
 
     impl Restore {
-        fn of(key: &'static str) -> Self {
+        pub(crate) fn of(key: &'static str) -> Self {
             Self(key, std::env::var_os(key))
         }
     }
