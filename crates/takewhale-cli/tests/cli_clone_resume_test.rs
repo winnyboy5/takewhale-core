@@ -895,6 +895,6 @@ async fn a_plain_clone_is_not_resumed_under_a_new_key() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{text}");
-    assert!(text.contains("not encrypted"), "{text}");
+    assert!(text.contains("but no encryption key"), "{text}");
     assert!(state(&cut) == before, "{text}");
 }

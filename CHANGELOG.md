@@ -13,8 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is stored, so a cut leaves it to be fetched again.
 - **`fsck --repair` writes the good copy before it moves anything healthy
   (#257).** A failed write leaves the store as it was.
-- **`add` replaces a damaged piece that lies under a broken difference
-  (#257).** It used to keep the damaged copy and report success.
+- **Adding a new file that shares a damaged piece under a broken difference
+  now replaces that piece (#257).** For a file already added, run
+  `takewhale fsck --repair`.
 - **A resumed clone fetches again a damaged piece it already holds (#257).**
   Pieces on disk are read back, and one that fails its check is dropped and
   downloaded again; a read error deletes nothing. A plain pull still only
@@ -25,7 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A resumed clone deletes only damaged objects (#236).** A storage error or
   a missing encryption key now stops the resume and deletes nothing.
 - **An encrypted clone can be resumed (#236).** A key that is not the
-  remote's, or does not open, stops the resume and changes nothing.
+  remote's, or does not open, stops the resume and keeps the download and the
+  key.
 - **An interrupted partial clone resumes too (#236, #257).** It fetches only
   what is missing, keeps the left-out large files out, and fetches a damaged
   piece again.

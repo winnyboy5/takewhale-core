@@ -546,8 +546,9 @@ url = "{}"
             {
                 if resuming && crate::encryption::repo_has_objects(&target_dir).await? {
                     anyhow::bail!(
-                        "the earlier download is not encrypted, but the remote now is. \
-                         Delete '{}' and clone again.",
+                        "this folder holds downloaded data but no encryption key, and the \
+                         remote is encrypted. Delete '{}' and clone again, or first put back \
+                         its .takewhale/encryption-key if you removed it.",
                         target_dir.display()
                     );
                 }
