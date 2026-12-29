@@ -85,7 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asking a busy server for up to 30 minutes since its last successful batch
   before a pack falls back to single-chunk downloads. A client from before this change
   still asks for 24 packs at once and may see some of them fall back to
-  single-chunk downloads.
+  single-chunk downloads, and on a busy server without presigned downloads it
+  may load slower: update the client, or raise
+  `TAKEWHALE_BATCH_GET_WAIT_SECS`.
 
 ## [v0.9.0-rc.1] - unreleased (release candidate)
 
