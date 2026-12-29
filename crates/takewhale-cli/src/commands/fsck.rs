@@ -318,8 +318,15 @@ async fn restore_from_remote(
             return;
         }
     };
-    let name = if config.remotes.contains_key("origin") {
-        "origin".to_string()
+    // A partial clone's own remote, then the branch's (else `origin`).
+    let recorded = takewhale_versioning::partial::load(repo_path).map(|p| p.remote);
+    let branch = crate::repo::default_remote(repo_path).await;
+    let named = recorded
+        .into_iter()
+        .chain([branch])
+        .find(|n| config.remotes.contains_key(n));
+    let name = if let Some(name) = named {
+        name
     } else if config.remotes.len() == 1 {
         config.remotes.keys().next().cloned().unwrap_or_default()
     } else if config.remotes.is_empty() {
