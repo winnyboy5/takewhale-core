@@ -870,6 +870,30 @@ mod pack_body_limit_tests {
             .status()
     }
 
+    /// #234: the route, not only its handler, tells the client how many
+    /// `batch-get` requests are served at once.
+    #[tokio::test]
+    async fn presign_download_urls_answers_with_the_pack_slots() {
+        let _turn = super::ROUTER_TURN.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("r")).unwrap();
+        let state = AppState::new(tmp.path().to_path_buf());
+        let answer = build_router(std::sync::Arc::new(state), None)
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/r/packs/presign-download-urls")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"pack_ids":[]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        let slots = &answer.headers()[takewhale_protocol::HEADER_BATCH_GET_SLOTS];
+        assert!(slots.to_str().unwrap().parse::<usize>().unwrap() > 0);
+    }
+
     /// A pack over the memory budget still gets in (a small host must accept
     /// every legitimate pack), and one larger than any pack a client can build
     /// does not.
