@@ -100,7 +100,7 @@ impl DownloadCmd {
         let is_url =
             self.remote_path.starts_with("http://") || self.remote_path.starts_with("https://");
         if !is_url {
-            validate_no_path_traversal(&self.remote_path)?;
+            validate_no_dotdot(&self.remote_path)?;
             if let Ok(repo_root) = crate::repo::find_repo_root() {
                 let out_path = self.output_path(&self.remote_path);
                 self.refuse_existing(&out_path)?;
@@ -577,6 +577,17 @@ fn split_repo_url(url_str: &str) -> Result<(String, String)> {
 /// whatever the server validates. Backslashes are rejected too since a
 /// server on a Windows host could otherwise reinterpret them as separators.
 pub(super) fn validate_no_path_traversal(file_path: &str) -> Result<()> {
+    validate_no_dotdot(file_path)?;
+    // The request drops tab, CR and LF, so `.<tab>.` would act as `..`.
+    if file_path.chars().any(char::is_control) {
+        anyhow::bail!("Remote file path must not contain control characters: {file_path:?}");
+    }
+    Ok(())
+}
+
+/// [`validate_no_path_traversal`] without the rule for requests: a local read
+/// takes any name a tree can hold.
+fn validate_no_dotdot(file_path: &str) -> Result<()> {
     if file_path.is_empty() {
         anyhow::bail!("Empty remote file path");
     }
@@ -627,6 +638,14 @@ mod tests {
     #[test]
     fn validate_no_path_traversal_rejects_backslash() {
         assert!(validate_no_path_traversal("assets\\logo.png").is_err());
+    }
+
+    /// The request drops a tab, so `.<tab>.` would act as `..` and `a<tab>b`
+    /// would fetch `ab`.
+    #[test]
+    fn validate_no_path_traversal_rejects_control_characters() {
+        assert!(validate_no_path_traversal("a\tb").is_err());
+        assert!(validate_no_path_traversal(".\n./x").is_err());
     }
 
     #[test]
@@ -879,13 +898,25 @@ mod full_url_download_tests {
             download(format!("{a}/s/repo/a.png?token=made-up"), &seen).await,
             got("/s/repo/files/a.png", "Bearer inner")
         );
+        // Bytes that are not UTF-8 stay as typed.
+        assert_eq!(
+            download(format!("{a}/s/repo/a%ff.png"), &seen).await,
+            got("/s/repo/files/a%25ff.png", "Bearer inner")
+        );
         // A "%" that starts no escape stays.
         assert_eq!(
             download(format!("{a}/s/repo/100%.png"), &seen).await,
             got("/s/repo/files/100%25.png", "Bearer inner")
         );
         // An encoded traversal, separator or NUL is refused before any request.
-        for name in ["%2e%2e/x", "a%5cb", "d%2f..%2f..%2fx", "a%2fb", "a%00b"] {
+        for name in [
+            "%2e%2e/x",
+            "a%5cb",
+            "d%2f..%2f..%2fx",
+            "a%2fb",
+            "a%00b",
+            ".%09./x",
+        ] {
             assert_eq!(
                 download(format!("{a}/s/repo/{name}"), &seen).await,
                 Default::default(),
