@@ -313,6 +313,7 @@ async fn test_lca_matches_pairwise_reference_on_random_histories() {
         (seed % n as u64) as usize
     };
     let mut compared = 0;
+    let mut unrelated = 0;
     for graph in 0..20 {
         let odb = Arc::new(ObjectDatabase::new(Arc::new(MockBackend::new()), 1000));
         let finder = LcaFinder::new(odb.clone());
@@ -336,6 +337,7 @@ async fn test_lca_matches_pairwise_reference_on_random_histories() {
             let a = commits[next(commits.len())];
             let b = commits[next(commits.len())];
             let expected = reference_merge_bases(&odb, &a, &b).await;
+            unrelated += usize::from(expected.is_empty());
             match finder.find_merge_base(&a, &b).await {
                 Ok(mut got) => {
                     // A fast-forward answers with the ancestor itself, which
@@ -349,6 +351,7 @@ async fn test_lca_matches_pairwise_reference_on_random_histories() {
         }
     }
     assert_eq!(compared, 300);
+    assert!(unrelated > 0);
 }
 
 /// #237: time grows with the number of versions, not its square. Two
@@ -376,6 +379,6 @@ async fn test_lca_long_shared_history_is_linear() {
     assert_eq!(bases, expected);
     println!("merge base over 4,000 shared versions: {took:?}");
     // Generous for slow CI machines and debug builds. Measured on this
-    // in-memory store: 2.7 s with the old pairwise filter, 10 ms with #237.
+    // in-memory store: 39 s with the old pairwise filter, 37 ms with #237.
     assert!(took.as_secs() < 5, "took {took:?}");
 }

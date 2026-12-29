@@ -88,7 +88,8 @@ fn zstd_dict_level() -> i32 {
 /// up to 7 MiB; at 8 MiB it lost up to 396 KB to 20 edits and 525 KB to a
 /// 1,000 byte insert (random data, varies with the data), so pieces over 6 MiB
 /// get 2^23: 93 MB of compressor context at 8 MiB, against 51 MB with 2^22
-/// (level 19: 177 MB).
+/// (level 19: 177 MB). Levels 10 and 11 get 2^23 for every large piece: with
+/// 2^22, level 11 lost up to 525 KB at 6 MiB.
 /// The line is 3 MiB, under level 9's window, because inserted bytes push the
 /// end of a near-4 MiB piece out of it (3.75 MiB: 126 KB for that insert,
 /// 1.4 KB with the raised window). Pieces over 8 MiB still lose most of their
@@ -383,7 +384,8 @@ impl DeltaEncoder {
             encoder.set_parameter(CParameter::WindowLog(window_log))?;
             // From level 12 the level's own tables keep the savings.
             if level < 12 {
-                let huge = base.len().max(target.len()) > HUGE_PIECE;
+                // Levels 10 and 11 need it just under `HUGE_PIECE` too.
+                let huge = base.len().max(target.len()) > HUGE_PIECE || level >= 10;
                 let hash_log = LARGE_PIECE_HASH_LOG + u32::from(huge);
                 encoder.set_parameter(CParameter::HashLog(hash_log))?;
             }
@@ -1082,8 +1084,10 @@ mod tests {
     /// small edits to an 8 MiB piece stored 1.5 MB and 2.4 MB.
     #[test]
     fn levels_above_the_default_keep_large_piece_savings() {
-        let n = 8 << 20;
-        for seed in [1, 2, 3].map(|seed| seed * 0x9E37_79B9) {
+        let cases = [6 << 20, 8 << 20]
+            .into_iter()
+            .flat_map(|n| [1, 2, 3].map(|seed| (n, seed * 0x9E37_79B9)));
+        for (n, seed) in cases {
             let base = noise(n, seed);
             let mut edited = base.clone();
             for i in 0..20 {
@@ -1094,7 +1098,7 @@ mod tests {
                 let bytes = DeltaEncoder::compress_with_dict(&base, &edited, level).unwrap();
                 assert!(
                     bytes.len() < n / 100,
-                    "level {level}, seed {seed}: {} byte delta",
+                    "level {level}, {n} byte piece, seed {seed}: {} byte delta",
                     bytes.len()
                 );
             }
