@@ -320,6 +320,8 @@ async fn test_lca_matches_pairwise_reference_on_random_histories() {
         for i in 0..40 {
             let parents = match (commits.len(), next(4)) {
                 (0, _) => vec![],
+                // A second root: some pairs share no history.
+                _ if i == 20 => vec![],
                 // A merge of two earlier commits.
                 (n, 0) if n >= 2 => {
                     let p1 = commits[next(n)];
@@ -350,14 +352,14 @@ async fn test_lca_matches_pairwise_reference_on_random_histories() {
 }
 
 /// #237: time grows with the number of versions, not its square. Two
-/// branches on top of 1,000 shared versions (crossed once near the top, so
+/// branches on top of 4,000 shared versions (crossed once near the top, so
 /// the filter has two merge bases to find).
 #[tokio::test]
 async fn test_lca_long_shared_history_is_linear() {
     let odb = Arc::new(ObjectDatabase::new(Arc::new(MockBackend::new()), 10_000));
     let finder = LcaFinder::new(odb.clone());
     let mut tip = create_test_commit(&odb, "root", vec![]).await;
-    for i in 0..1000 {
+    for i in 0..4000 {
         tip = create_test_commit(&odb, &format!("shared {i}"), vec![tip]).await;
     }
     let x = create_test_commit(&odb, "x", vec![tip]).await;
@@ -372,7 +374,7 @@ async fn test_lca_long_shared_history_is_linear() {
     let mut expected = vec![x, y];
     expected.sort();
     assert_eq!(bases, expected);
-    println!("merge base over 1,000 shared versions: {took:?}");
+    println!("merge base over 4,000 shared versions: {took:?}");
     // Generous for slow CI machines and debug builds. Measured on this
     // in-memory store: 2.7 s with the old pairwise filter, 10 ms with #237.
     assert!(took.as_secs() < 5, "took {took:?}");
