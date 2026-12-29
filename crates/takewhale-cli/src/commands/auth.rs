@@ -511,7 +511,7 @@ impl AdminCmd {
 // ---------------------------------------------------------------------
 
 /// Either an explicit `--server` origin (no local repo/config context) or
-/// the current repo's `origin` remote (full tiered resolution, config
+/// the current branch's remote, else `origin` (full tiered resolution, config
 /// included). Every subcommand resolves one of these first.
 enum ServerTarget {
     Explicit {

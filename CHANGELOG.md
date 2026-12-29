@@ -51,9 +51,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`add` uses much less memory (#239, #252).** Adding many small files no
   longer holds a task for every file at once (100,000 files: 811 MB down to
   392 MB). Differences between similar versions are now compressed at zstd
-  level 9 instead of 19 (`TAKEWHALE_DELTA_LEVEL`): on real-content tests,
-  adds ran about a third faster with about 20 % less peak memory, for about
-  3 % more storage. One 60 MB synthetic PSD-like file now peaks near 240 MB instead of 460 MB.
+  level 9 instead of 19. Measured against 0.9.0:
+  a 9.7 GB import peaks at 1.9-2.0 GB instead of 3.1-3.5 GB and takes about
+  half the time; a 75 MB PSD peaks at 0.55 GB instead of 1.24 GB, a 357 MB PSD
+  at 1.1 GB instead of 2.5 GB, a 1.3 GB video at 0.65 GB instead of 1.5 GB.
+  **This can store more:** about 1 % in the import, 4 to 9 % for the 357 MB PSD
+  with its version history (75 MB PSD: -3 to +1 %; video: the same). Set
+  `TAKEWHALE_DELTA_LEVEL=19` to get the old size back.
   Pieces over 3 MiB (files over 100 MB use pieces of up to 8 MiB) get a
   window that covers the whole piece, so they keep their savings at level
   9: 20 small edits to an 8 MiB piece store under 1 KB, in about a quarter
