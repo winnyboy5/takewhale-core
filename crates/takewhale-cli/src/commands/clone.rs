@@ -316,7 +316,7 @@ impl CloneCmd {
         if resuming {
             let Some(marker) = read_clone_marker(&target_dir) else {
                 anyhow::bail!(
-                    "the clone in '{}' has just been finished by another run",
+                    "the clone in '{}' has just been finished or removed by another run",
                     target_dir.display()
                 );
             };
@@ -968,6 +968,9 @@ url = "{}"
                 // Setup failure — bad URL, auth, no such repo. Nothing was
                 // downloaded, so leaving a stub the next attempt refuses would
                 // be strictly worse than cleaning up. Unchanged behaviour.
+                // The marker goes first, so that a waiting resume does not
+                // start in a folder that is being deleted.
+                clear_clone_marker(&target_dir);
                 // Windows may not delete a folder with the open lock file.
                 crate::chunks_lock::release_command();
                 remove_clone_dir(&target_dir, keep_dir);

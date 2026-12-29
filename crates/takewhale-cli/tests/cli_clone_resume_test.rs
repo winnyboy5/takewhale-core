@@ -974,7 +974,7 @@ async fn a_resume_stops_when_the_clone_was_finished_while_it_waited() {
     let out = second.join().unwrap();
     let err = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(!out.status.success(), "{err}");
-    assert!(err.contains("finished by another run"), "{err}");
+    assert!(err.contains("finished or removed by another run"), "{err}");
     assert_eq!(fs::read(&edited).unwrap(), b"edited since");
     assert!(cut.join(".takewhale/config.toml").exists());
 }
