@@ -3286,16 +3286,28 @@ impl ObjectDatabase {
     /// an old orphan manifest would keep its old mtime and fall outside gc's
     /// grace period before any ref names it. Write the stored bytes back
     /// unchanged (sealed or not) to refresh the mtime. `false`: the manifest
-    /// is not there, or could not be refreshed, and the caller writes it.
+    /// is not there, names a piece that cannot be read (a failed or killed add
+    /// can leave one), or could not be refreshed, and the caller writes it.
     async fn dedup_to_manifest(&self, hex: &str) -> bool {
         let key = format!("manifests/{hex}");
         if !self.storage.exists(&key).await.unwrap_or(false) {
             return false;
         }
-        match self.storage.get(&key).await {
-            Ok(bytes) => self.storage.put(&key, &bytes).await.is_ok(),
-            Err(_) => false,
+        let Ok(bytes) = self.storage.get(&key).await else {
+            return false;
+        };
+        let manifest = open_manifest(self.smart_compressor.as_deref(), &bytes)
+            .and_then(|data| ChunkManifest::from_bytes(&data));
+        let Ok(manifest) = manifest else {
+            return false;
+        };
+        let mut seen = std::collections::HashSet::new();
+        for chunk in &manifest.chunks {
+            if seen.insert(chunk.id) && !self.chunk_readable(&chunk.id).await.unwrap_or(false) {
+                return false;
+            }
         }
+        self.storage.put(&key, &bytes).await.is_ok()
     }
 
     /// Get the chunk manifest for a chunked object

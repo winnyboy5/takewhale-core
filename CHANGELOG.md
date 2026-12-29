@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [v0.9.1-rc.1] - unreleased (release candidate)
 
 ### Fixed
+- **`add` no longer stages a file it cannot read back.** After a failed or
+  killed `add`, a later `add` could reuse the file's list of pieces although a
+  piece was unreadable. The list is now reused only when every piece is
+  readable; otherwise the file is written again.
 - **A sign-in goes only to the server it was saved for (#251).** The server
   a command contacts now picks the sign-in, not the remote's name. A remote's
   config token or API key is not sent to a push or fetch address on another
