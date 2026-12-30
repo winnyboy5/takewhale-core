@@ -184,6 +184,9 @@ impl EncryptionKeyCmd {
                             line
                         } else {
                             output::ensure_interactive("recovery code")?;
+                            output::require_prompt(
+                                "pass the recovery code with --code, or use --machine --secret-stdin",
+                            )?;
                             Zeroizing::new(
                                 dialoguer::Password::new()
                                     .with_prompt("Recovery code")

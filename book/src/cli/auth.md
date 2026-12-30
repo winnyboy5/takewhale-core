@@ -177,6 +177,7 @@ takewhale auth logout --all
 
 | Message | What to do |
 |---|---|
+| `Not a terminal; pass --username ...` (or `--email`), or `Not a terminal; pipe the password on stdin ...` | No terminal to ask in. Pass the flag it names, or pipe the value on stdin. A password can also go on stdin with `--machine --secret-stdin`. |
 | `credential was rejected (401 Unauthorized)` | Log in again with `auth login`. Check `auth status` for an environment variable that hides your login. |
 | A 403 error from `admin` | Your account does not have the admin role. |
 | Server says logins are off | The server runs without logins. You do not need `auth` there. |
