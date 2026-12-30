@@ -2,10 +2,11 @@
 // Copyright (C) 2025-2026 Aswin Krishnamoorthy
 
 use super::super::repo::find_repo_root;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use console::style;
 use serde::Serialize;
+use std::path::PathBuf;
 use takewhale_config::Config;
 
 use crate::output;
@@ -16,6 +17,11 @@ use crate::output;
 #[cfg_attr(test, ts(export, export_to = "../../../ui/src/api/generated/"))]
 pub struct RemotesReport {
     pub remotes: Vec<RemoteReport>,
+    /// `set-url` to another server: the origin whose config token or API key
+    /// was removed from the remote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub sign_in_removed: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -260,6 +266,10 @@ async fn ping(url: &str) -> Result<()> {
 }
 
 fn emit_remotes(config: &Config) -> Result<()> {
+    emit_remotes_signed_out(config, None)
+}
+
+fn emit_remotes_signed_out(config: &Config, sign_in_removed: Option<String>) -> Result<()> {
     let mut remotes: Vec<RemoteReport> = config
         .remotes
         .iter()
@@ -271,7 +281,10 @@ fn emit_remotes(config: &Config) -> Result<()> {
         })
         .collect();
     remotes.sort_by(|a, b| a.name.cmp(&b.name));
-    output::emit_ok(&RemotesReport { remotes })
+    output::emit_ok(&RemotesReport {
+        remotes,
+        sign_in_removed,
+    })
 }
 
 /// Manage remote repositories
@@ -466,15 +479,18 @@ async fn repos_client(
     }
     let repo_root = find_repo_root()?;
     let config = Config::load(&repo_root).await?;
-    let name = target.remote.as_deref().unwrap_or("origin");
+    let name = match target.remote.as_deref() {
+        Some(name) => name.to_string(),
+        None => super::super::repo::default_remote(&repo_root).await,
+    };
     let url = config
-        .resolve_remote_url(name)
+        .resolve_remote_url(&name)
         .map_err(crate::output::remote_missing)?;
     let origin = crate::repo::remote_origin(&url).ok_or_else(|| {
         let url = crate::output::bare_url(&url);
         anyhow::anyhow!("remote '{name}' URL '{url}' is not a valid URL")
     })?;
-    let (creds, _) = crate::repo::resolve_credentials_tiered(&repo_root, &config, name);
+    let (creds, _) = crate::repo::resolve_credentials_tiered(&repo_root, &config, &name, &url);
     let client = takewhale_protocol::ProtocolClient::new(origin.clone()).with_credentials(creds);
     Ok((origin, client))
 }
@@ -616,9 +632,7 @@ impl RemoteCmd {
         };
 
         // Validate remote name
-        if name.is_empty() {
-            anyhow::bail!("Remote name cannot be empty");
-        }
+        validate_remote_name(name)?;
 
         // Validate URL
         validate_url(url)?;
@@ -640,7 +654,7 @@ impl RemoteCmd {
         // The token goes to the OS keychain, keyed by the remote's origin;
         // config.toml keeps no secret. Fails before anything is saved.
         if let Some(token) = token.filter(|t| !t.trim().is_empty()) {
-            crate::repo::store_remote_token(&config, name, &token)?;
+            crate::repo::store_remote_token(url, &token)?;
         }
 
         // Save config
@@ -784,13 +798,138 @@ impl RemoteCmd {
             anyhow::bail!("Remote '{}' already exists", new_name);
         }
 
-        // Rename by removing and re-adding
+        // #238: a partial clone records the remote its left-out large files
+        // come from (`.takewhale/partial`). Rename it there too, or those files
+        // can no longer be downloaded. The marker allows no whitespace, so
+        // refuse such a name before anything changes.
+        let partial =
+            takewhale_versioning::partial::load(&repo_root).filter(|p| p.remote == old_name);
+        if partial.is_some() && new_name.contains(char::is_whitespace) {
+            anyhow::bail!(
+                "Remote name '{new_name}' cannot contain spaces in a partial clone; nothing was renamed"
+            );
+        }
+        // #251: the tracking branches move with the remote, as a folder
+        // named after it, so both names must be one plain folder name.
+        validate_remote_name(new_name).context("nothing was renamed")?;
+        if validate_remote_name(old_name).is_err() {
+            anyhow::bail!(
+                "remote '{old_name}' has a name that can't be a folder, so its tracking \
+                 branches can't be moved safely. Remove it with `takewhale remote remove` and \
+                 add it again under another name. Nothing was renamed"
+            );
+        }
+        let meta = repo_root.join(".takewhale");
+        let mut moves = Vec::new();
+        // Folders under the new name with none under the old one.
+        let mut stranded = Vec::new();
+        for dir in ["refs/remotes", "logs/refs/remotes"] {
+            let (from, to) = (meta.join(dir).join(old_name), meta.join(dir).join(new_name));
+            if from.symlink_metadata().is_err() && to.is_dir() {
+                stranded.push(format!("'{}' back to '{}'", to.display(), from.display()));
+                continue;
+            }
+            // A name that differs only in case is the same folder on a
+            // case-insensitive disk (macOS, Windows): rename it in place.
+            // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- both names checked above
+            if to.symlink_metadata().is_ok() && !same_entry(&from, &to) {
+                anyhow::bail!(
+                    "tracking branches for '{new_name}' already exist in {} (perhaps left \
+                     from a removed remote); pick another name. Nothing was renamed",
+                    to.display()
+                );
+            }
+            if from.is_dir() {
+                moves.push((from, to));
+            }
+        }
+        if !stranded.is_empty() {
+            anyhow::bail!(
+                "tracking branches for '{new_name}' already exist. If a rename was \
+                 interrupted, move {}, then run the rename again. Else (perhaps left from a \
+                 removed remote) pick another name. Nothing was renamed",
+                stranded.join(" and ")
+            );
+        }
+        let before = config.clone();
+
+        // Rename by removing and re-adding, and point every branch that
+        // tracked the old remote at the new one.
         if let Some(remote_config) = config.remotes.remove(old_name) {
             config.remotes.insert(new_name.to_string(), remote_config);
         }
+        for upstream in config.branches.values_mut() {
+            if upstream.remote == old_name {
+                upstream.remote = new_name.to_string();
+            }
+        }
 
-        // Save config
-        config.save(&repo_root)?;
+        // The tracking-branch folders first (each move is one atomic rename,
+        // so all of a remote's branches move at once), then the config, then
+        // the partial-clone marker. If a step fails, the earlier ones are put
+        // back so every name still says `old_name`.
+        // Every undo step is tried; what fails is named, so the user knows
+        // exactly what is left to put back.
+        let undo = |moved: &[(PathBuf, PathBuf)], lazy: bool, config_saved: bool| -> Result<()> {
+            let mut left = Vec::new();
+            if config_saved && let Err(e) = before.save(&repo_root) {
+                left.push(format!("the config still names '{new_name}' ({e:#})"));
+            }
+            if lazy && let Err(e) = rename_lazy_refs(&repo_root, new_name, old_name) {
+                left.push(format!(
+                    ".takewhale/lazy-refs still lists refs/remotes/{new_name}/ ({e:#})"
+                ));
+            }
+            for (from, to) in moved.iter().rev() {
+                if let Err(e) = std::fs::rename(to, from) {
+                    left.push(format!(
+                        "move {} back to {} ({e})",
+                        to.display(),
+                        from.display()
+                    ));
+                }
+            }
+            if left.is_empty() {
+                Ok(())
+            } else {
+                anyhow::bail!("left to do by hand: {}", left.join("; "))
+            }
+        };
+        let failed = |e: anyhow::Error, what: &str, undone: Result<()>| match undone {
+            Ok(()) => e.context(format!("{what}; remote '{old_name}' was not renamed")),
+            Err(undo) => e.context(format!(
+                "{what}, and putting everything back failed too; {undo:#}"
+            )),
+        };
+        let moved = move_all(moves)
+            .with_context(|| format!("could not move the tracking branches of '{old_name}'"))?;
+        // Branches a clone recorded but did not download (BUG-006) are listed
+        // by their full ref name; they move with the refs, or fsck would call
+        // them broken.
+        if let Err(e) = rename_lazy_refs(&repo_root, old_name, new_name) {
+            return Err(failed(
+                e,
+                "could not update the list of branches not downloaded yet",
+                undo(&moved, false, false),
+            ));
+        }
+        if let Err(e) = config.save(&repo_root) {
+            return Err(failed(
+                e,
+                "could not save the config",
+                undo(&moved, true, false),
+            ));
+        }
+        if let Some(mut partial) = partial {
+            partial.remote = new_name.to_string();
+            if let Err(e) = takewhale_versioning::partial::save(&repo_root, &partial) {
+                return Err(failed(
+                    e,
+                    "could not record the new remote name for this partial clone",
+                    undo(&moved, true, true),
+                ));
+            }
+        }
 
         if output::machine_mode() {
             return emit_remotes(&config);
@@ -817,7 +956,7 @@ impl RemoteCmd {
             .ok_or_else(|| anyhow::anyhow!("No such remote: '{}'", name))?;
 
         if output::machine_mode() {
-            let remote_url = remote.url.clone();
+            let remote_url = remote.fetch_url().to_string();
             let mut report = RemoteShowReport {
                 name: name.to_string(),
                 fetch_url: remote.fetch.clone().unwrap_or_else(|| remote.url.clone()),
@@ -865,7 +1004,7 @@ impl RemoteCmd {
         println!("  Push URL:  {}", style(output::bare_url(push_url)).cyan());
 
         // Try to fetch remote refs to show HEAD and branches
-        let remote_url = remote.url.clone();
+        let remote_url = remote.fetch_url().to_string();
         match self
             .fetch_remote_info(&repo_root, &config, name, &remote_url)
             .await
@@ -933,7 +1072,7 @@ impl RemoteCmd {
         // Same credential handling as fetch: tiered resolve, retry once on a
         // 401 that came from a stale keychain entry, remember what worked.
         let (mut credentials, cred_source) =
-            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote);
+            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote, &remote_url);
         let list = |creds: takewhale_protocol::Credentials| {
             let remote_url = remote_url.clone();
             async move {
@@ -949,13 +1088,14 @@ impl RemoteCmd {
         };
         let (ref_name, listing) = match list(credentials.clone()).await {
             Ok(r) => r,
-            Err(e) if crate::repo::invalidate_on_unauthorized(&config, remote, cred_source, &e) => {
-                credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
+            Err(e) if crate::repo::invalidate_on_unauthorized(&remote_url, cred_source, &e) => {
+                credentials =
+                    crate::repo::resolve_credentials(&repo_root, &config, remote, &remote_url);
                 list(credentials.clone()).await?
             }
             Err(e) => return Err(e),
         };
-        crate::repo::remember_credentials(&config, remote, &credentials);
+        crate::repo::remember_credentials(&remote_url, &credentials);
 
         let entries: Vec<LsTreeEntryReport> = listing
             .entries
@@ -1009,7 +1149,7 @@ impl RemoteCmd {
         name: &str,
         remote_url: &str,
     ) -> Result<(Option<String>, Vec<String>)> {
-        let credentials = crate::repo::resolve_credentials(repo_root, config, name);
+        let credentials = crate::repo::resolve_credentials(repo_root, config, name, remote_url);
         let client = takewhale_protocol::ProtocolClient::new(remote_url.to_string())
             .with_credentials(credentials);
         let refs = client.get_refs().await?;
@@ -1059,6 +1199,14 @@ impl RemoteCmd {
 
         // Update URL
         let human = !output::machine_mode();
+        // A config secret does not move to another server with the remote.
+        // The push address has none of its own.
+        let left = crate::repo::left_origin(&remote.url, url)
+            .filter(|_| !push && (remote.token.is_some() || remote.api_key.is_some()));
+        if left.is_some() {
+            remote.token = None;
+            remote.api_key = None;
+        }
         if push {
             remote.push = Some(url.to_string());
             if human {
@@ -1091,7 +1239,10 @@ impl RemoteCmd {
         config.save(&repo_root)?;
 
         if output::machine_mode() {
-            return emit_remotes(&config);
+            return emit_remotes_signed_out(&config, left);
+        }
+        if let Some(origin) = left {
+            println!("{}", crate::repo::sign_in_removed(&origin, name, url));
         }
 
         Ok(())
@@ -1133,9 +1284,306 @@ pub fn validate_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// A remote name becomes a folder under `refs/remotes`, so it must be one
+/// plain folder name on every platform (#251).
+fn validate_remote_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        anyhow::bail!("Remote name cannot be empty");
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    if name.contains(['/', '<', '>', '"', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+        || reserved
+        || takewhale_versioning::check_ref_name(&format!("refs/remotes/{name}/x")).is_err()
+    {
+        anyhow::bail!(
+            "'{name}' can't name a remote: it becomes a folder name, so use one name \
+             without / \\ : < > \" | ? * or control characters, a trailing '.' or space, \
+             or a name Windows reserves (CON, NUL, COM1...)"
+        );
+    }
+    Ok(())
+}
+
+/// Whether two paths name the same folder (a case-only rename on a
+/// case-insensitive disk).
+fn same_entry(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Move the not-yet-downloaded entries of remote `from` to remote `to`.
+fn rename_lazy_refs(repo_root: &std::path::Path, from: &str, to: &str) -> Result<()> {
+    let (from, to) = (
+        format!("refs/remotes/{from}/"),
+        format!("refs/remotes/{to}/"),
+    );
+    takewhale_versioning::lazy_refs::update(repo_root, |refs| {
+        let names: Vec<String> = refs
+            .keys()
+            .filter(|n| n.starts_with(&from))
+            .cloned()
+            .collect();
+        for name in names {
+            if let Some(oid) = refs.remove(&name) {
+                refs.insert(format!("{to}{}", &name[from.len()..]), oid);
+            }
+        }
+    })
+    .context("updating .takewhale/lazy-refs")
+}
+
+/// #251: move each folder (`from`, `to`) with one rename. If one fails, the
+/// folders already moved are put back, so either all moved or none did.
+fn move_all(moves: Vec<(PathBuf, PathBuf)>) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let mut moved = Vec::with_capacity(moves.len());
+    for (from, to) in moves {
+        if let Err(e) = std::fs::rename(&from, &to) {
+            let e = anyhow::Error::from(e).context(format!("moving {}", from.display()));
+            return Err(match move_back(&moved) {
+                Ok(()) => e.context("nothing was moved"),
+                Err(undo) => e.context(format!(
+                    "and moving the folders already moved back failed too ({undo:#}); \
+                     that move is left to do by hand"
+                )),
+            });
+        }
+        moved.push((from, to));
+    }
+    Ok(moved)
+}
+
+/// Undo [`move_all`], last move first.
+fn move_back(moved: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (from, to) in moved.iter().rev() {
+        std::fs::rename(to, from)
+            .with_context(|| format!("moving {} back to {}", to.display(), from.display()))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #251: every command that can contact another address than the one a
+    /// secret was saved for, with every place a secret is kept.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[allow(clippy::await_holding_lock)] // the env lock is held for the whole test
+    #[tokio::test]
+    async fn a_sign_in_goes_only_to_the_server_it_was_saved_for() {
+        use crate::commands::auth::{AuthCmd, AuthSubcommand, LoginOpts, ServerOpts};
+        use crate::commands::download::full_url_download_tests::{Restore, Seen, repo, server};
+        use crate::commands::push::PushCmd;
+        use clap::Parser as _;
+
+        takewhale_protocol::ensure_crypto_provider();
+        let _guard = crate::commands::utils::test_support::REPO_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _keyring = Restore::of("TAKEWHALE_NO_KEYRING");
+        let _token = Restore::of("TAKEWHALE_TOKEN");
+        let _repo_var = Restore::of("TAKEWHALE_REPO");
+        takewhale_test_utils::remove_var("TAKEWHALE_NO_KEYRING");
+        // Start the OS store first, so that it cannot replace the mock.
+        keyring::Entry::store_status().as_ref().unwrap();
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Command {
+            Push,
+            Show,
+            Whoami,
+        }
+        #[derive(Clone, Copy, Debug)]
+        enum Secret {
+            Keychain,
+            Token,
+            ApiKey,
+        }
+        let entry = |url: &str| keyring::Entry::new("takewhale", url).unwrap();
+        let carries =
+            |seen: &Seen, v: &str| seen.lock().unwrap().iter().any(|(_, h)| h.contains(v));
+        // Every failing case is reported, not only the first.
+        let mut failed = Vec::new();
+        let mut check = |ok: bool, what: String| {
+            if !ok {
+                failed.push(what);
+            }
+        };
+        for command in [Command::Push, Command::Show, Command::Whoami] {
+            for secret in [Secret::Keychain, Secret::Token, Secret::ApiKey] {
+                // `elsewhere`: the command contacts B, the secret is A's.
+                for elsewhere in [false, true] {
+                    let case = format!("{command:?} {secret:?} elsewhere={elsewhere}");
+                    keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+                    let (a, a_seen) = server("").await;
+                    // B refuses all, so that a sign-out on 401 would show.
+                    let (b, b_seen) = server("*").await;
+                    let tmp = repo(&[("origin", format!("{a}/proj"), None)]).await;
+                    // B has its own sign-in.
+                    entry(&b).set_password("bearer:bbb").unwrap();
+                    let head = tmp.path().join(".takewhale/HEAD");
+                    std::fs::write(head, "ref: refs/heads/main\n").unwrap();
+                    let mut config = Config::load(tmp.path()).await.unwrap();
+                    let remote = config.remotes.get_mut("origin").unwrap();
+                    match secret {
+                        Secret::Keychain => entry(&a).set_password("bearer:aaa").unwrap(),
+                        Secret::Token => remote.token = Some("aaa".into()),
+                        Secret::ApiKey => remote.api_key = Some("aaa".into()),
+                    }
+                    if elsewhere && command == Command::Push {
+                        remote.push = Some(format!("{b}/proj"));
+                    } else if elsewhere {
+                        remote.fetch = Some(format!("{b}/proj"));
+                    }
+                    config.save(tmp.path()).unwrap();
+
+                    // The fake server holds no repository, so each command
+                    // fails after its first request. Only that request counts.
+                    let _ = match command {
+                        Command::Push => {
+                            PushCmd::try_parse_from(["push", "origin", "gone", "--delete", "-q"])
+                                .unwrap()
+                                .execute()
+                                .await
+                        }
+                        Command::Show => {
+                            RemoteCmd {
+                                command: RemoteSubcommand::Show {
+                                    name: "origin".into(),
+                                },
+                                quiet: true,
+                            }
+                            .execute()
+                            .await
+                        }
+                        Command::Whoami => {
+                            AuthCmd {
+                                subcommand: AuthSubcommand::Whoami(ServerOpts { server: None }),
+                            }
+                            .execute()
+                            .await
+                        }
+                    };
+
+                    let (contacted, seen) = if elsewhere {
+                        ("B", &b_seen)
+                    } else {
+                        ("A", &a_seen)
+                    };
+                    check(
+                        !seen.lock().unwrap().is_empty(),
+                        format!("{case}: {contacted} was not contacted"),
+                    );
+                    check(
+                        carries(&a_seen, "aaa") != elsewhere,
+                        format!("{case}: A's secret at A"),
+                    );
+                    check(
+                        !carries(&b_seen, "aaa"),
+                        format!("{case}: B got A's secret"),
+                    );
+                    check(
+                        !carries(&a_seen, "bbb"),
+                        format!("{case}: A got B's secret"),
+                    );
+                    check(
+                        carries(&b_seen, "bbb") == elsewhere,
+                        format!("{case}: B's secret at B"),
+                    );
+                    if matches!(secret, Secret::Keychain) {
+                        let kept = entry(&a).get_password().ok();
+                        check(
+                            kept.as_deref() == Some("bearer:aaa"),
+                            format!("{case}: A's entry is {kept:?}"),
+                        );
+                    }
+                    // Only push forgets a refused sign-in, and only B's.
+                    let gone = elsewhere && command == Command::Push;
+                    let kept = entry(&b).get_password().ok();
+                    check(
+                        kept.is_none() == gone,
+                        format!("{case}: B's entry is {kept:?}"),
+                    );
+                }
+            }
+        }
+
+        // `auth --server` saves under the server it names, not under the fetch
+        // address of the remote that matches it.
+        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+        let (a, _) = server("").await;
+        let (b, b_seen) = server("").await;
+        let tmp = repo(&[("origin", format!("{a}/proj"), None)]).await;
+        let mut config = Config::load(tmp.path()).await.unwrap();
+        config.remotes.get_mut("origin").unwrap().fetch = Some(format!("{b}/proj"));
+        config.save(tmp.path()).unwrap();
+        AuthCmd {
+            subcommand: AuthSubcommand::Login(LoginOpts {
+                server: Some(a.clone()),
+                username: None,
+                token: Some("aaa".into()),
+                api_key: None,
+            }),
+        }
+        .execute()
+        .await
+        .unwrap();
+        let kept = (entry(&a).get_password().ok(), entry(&b).get_password().ok());
+        check(
+            kept.0.as_deref() == Some("bearer:aaa") && kept.1.is_none(),
+            format!("auth --server: saved under A and B: {kept:?}"),
+        );
+        check(!carries(&b_seen, "aaa"), "auth --server: B got it".into());
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    /// #251: a remote name must be one plain folder name everywhere.
+    #[test]
+    fn remote_names_that_cannot_be_a_folder_are_refused() {
+        for good in [
+            "origin",
+            "Other",
+            "my-remote",
+            "back.up",
+            "com",
+            "COM10",
+            "studio_2",
+        ] {
+            assert!(validate_remote_name(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "", "a/b", "../heads", "..", "x.", "x ", "a\\b", "c:d", "CON", "nul.txt", "Com1",
+            "LPT9",
+        ] {
+            assert!(validate_remote_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// #251: when one folder can't be moved, the ones already moved go back.
+    #[test]
+    fn move_all_moves_back_on_failure() {
+        let t = tempfile::TempDir::new().unwrap();
+        let (a, a2) = (t.path().join("a"), t.path().join("a2"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::write(a.join("main"), "x").unwrap();
+        let missing = (t.path().join("missing"), t.path().join("m2"));
+        let err = move_all(vec![(a.clone(), a2.clone()), missing]).unwrap_err();
+        assert!(format!("{err:#}").contains("missing"), "{err:#}");
+        assert!(a.join("main").exists(), "moved back");
+        assert!(!a2.exists());
+
+        let moved = move_all(vec![(a.clone(), a2.clone())]).unwrap();
+        assert!(a2.join("main").exists() && !a.exists());
+        move_back(&moved).unwrap();
+        assert!(a.join("main").exists() && !a2.exists());
+    }
 
     #[test]
     fn loopback_origin_covers_all_of_127_8() {

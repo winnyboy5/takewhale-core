@@ -42,10 +42,16 @@ const ZSTD_DICT_MAGIC: [u8; 2] = [0x5A, 0x44]; // "ZD"
 /// `add` wall at one worker. zstd's own default is 3, and 19 is two steps off
 /// the 22 maximum.
 ///
-/// Left at 19 because storage savings are this project's differentiator and
-/// lowering it silently would trade them away. It is now a knob so the
-/// ratio-versus-CPU curve can be measured on real data instead of asserted.
-const DEFAULT_ZSTD_DICT_LEVEL: i32 = 19;
+/// #239 measured the curve on real content: 40 files of 8 MB cut from real
+/// source code and binaries, each saved 5 times with small edits (1.6 GB),
+/// several runs per level. Level 19 stored ~203 MB in ~90 s, peak ~1.0 GB;
+/// level 9 stored ~209 MB (+3 %, about the run-to-run spread) in ~61 s
+/// (-33 %), peak 730-820 MB; level 3 stored ~250 MB (+23 %), so it was
+/// dropped. A level-19 dictionary context took ~17 MB per encode, several at
+/// once. The default is 9; `TAKEWHALE_DELTA_LEVEL=19` restores the old one.
+/// Those files used pieces under 4 MiB; pieces over 3 MiB need the window that
+/// [`LARGE_PIECE`] describes, or they lose their savings at level 9.
+const DEFAULT_ZSTD_DICT_LEVEL: i32 = 9;
 
 /// `TAKEWHALE_DELTA_LEVEL` overrides the delta compression level (1-22).
 ///
@@ -70,6 +76,28 @@ fn zstd_dict_level() -> i32 {
         }
     })
 }
+
+/// #239 (F2): pieces over this size get a window that spans base and target.
+///
+/// zstd uses only the last window's worth of a dictionary. Level 9 picks a
+/// 4 MiB window, so a piece over 4 MiB (files over 100 MB use pieces of up to
+/// 8 MiB) lost its savings: 20 small edits to an 8 MiB piece gave an 8.1 MB
+/// delta at level 9 against 0.8 KB at level 19. With the window raised to
+/// cover base and target and a larger hash table, level 9 stays close to level
+/// 19: under 2 KB at 8 MiB in ~0.16 s, against ~0.7 s. A 2^22 table is enough
+/// up to 7 MiB; at 8 MiB it lost up to 396 KB to 20 edits and 525 KB to a
+/// 1,000 byte insert (random data, varies with the data), so pieces over 6 MiB
+/// get 2^23: 93 MB of compressor context at 8 MiB, against 51 MB with 2^22
+/// (level 19: 177 MB). Levels 10 and 11 get 2^23 for every large piece: with
+/// 2^22, level 11 lost up to 525 KB at 6 MiB.
+/// The line is 3 MiB, under level 9's window, because inserted bytes push the
+/// end of a near-4 MiB piece out of it (3.75 MiB: 126 KB for that insert,
+/// 1.4 KB with the raised window). Pieces over 8 MiB still lose most of their
+/// savings at either level (a 16 MiB piece: ~8 MB), as in 0.9.0.
+const LARGE_PIECE: usize = 3 * 1024 * 1024;
+const LARGE_PIECE_HASH_LOG: u32 = 22;
+/// Over this size, the hash table is twice as large (see `LARGE_PIECE`).
+const HUGE_PIECE: usize = 6 * 1024 * 1024;
 
 /// Magic bytes identifying the XOR-planes delta format
 const XOR_PLANES_MAGIC: [u8; 2] = [0x58, 0x50]; // "XP"
@@ -240,7 +268,7 @@ impl DeltaEncoder {
             };
         }
 
-        let zstd_data = match Self::compress_with_dict(base, target) {
+        let zstd_data = match Self::compress_with_dict(base, target, zstd_dict_level()) {
             Ok(data) => data,
             Err(_) => {
                 // Fallback: store target as-is (uncompressed)
@@ -342,8 +370,26 @@ impl DeltaEncoder {
     }
 
     /// Compress target using base as zstd dictionary
-    fn compress_with_dict(base: &[u8], target: &[u8]) -> anyhow::Result<Vec<u8>> {
-        let mut encoder = zstd::bulk::Compressor::with_dictionary(zstd_dict_level(), base)?;
+    fn compress_with_dict(base: &[u8], target: &[u8], level: i32) -> anyhow::Result<Vec<u8>> {
+        use zstd::zstd_safe::CParameter;
+        let mut encoder = zstd::bulk::Compressor::with_dictionary(level, base)?;
+        if base.len().max(target.len()) > LARGE_PIECE {
+            // #239 (F2): see `LARGE_PIECE`. 2^27 is the most a streaming
+            // decoder accepts by default; chunk pieces are at most 64 MiB, and
+            // whole-object deltas here are under 5 MB.
+            let window_log = (base.len() + target.len())
+                .next_power_of_two()
+                .trailing_zeros()
+                .clamp(23, 27);
+            encoder.set_parameter(CParameter::WindowLog(window_log))?;
+            // From level 12 the level's own tables keep the savings.
+            if level < 12 {
+                // Levels 10 and 11 need it just under `HUGE_PIECE` too.
+                let huge = base.len().max(target.len()) > HUGE_PIECE || level >= 10;
+                let hash_log = LARGE_PIECE_HASH_LOG + u32::from(huge);
+                encoder.set_parameter(CParameter::HashLog(hash_log))?;
+            }
+        }
         let compressed = encoder.compress(target)?;
         Ok(compressed)
     }
@@ -837,15 +883,22 @@ mod tests {
 
     #[test]
     fn test_zd_wire_bytes_golden() {
-        let delta = DeltaEncoder::encode(
-            b"The quick brown fox jumps over the lazy dog",
-            b"The quick brown cat jumps over the lazy dog today",
-        );
+        let base = b"The quick brown fox jumps over the lazy dog";
+        let target = b"The quick brown cat jumps over the lazy dog today";
+        // Written at the default level (9 since #239).
+        let delta = DeltaEncoder::encode(base, target);
         let expected: &[u8] = &[
+            90, 68, 43, 49, 40, 181, 47, 253, 32, 49, 141, 0, 0, 72, 99, 97, 116, 32, 116, 111,
+            100, 97, 121, 2, 0, 0, 28, 135, 40, 32,
+        ];
+        assert_eq!(delta.to_bytes(), expected);
+        // What level 19 wrote before #239 still reads back.
+        let level_19: &[u8] = &[
             90, 68, 43, 49, 40, 181, 47, 253, 32, 49, 149, 0, 0, 80, 84, 99, 97, 116, 32, 116, 111,
             100, 97, 121, 2, 0, 0, 28, 215, 169, 43,
         ];
-        assert_eq!(delta.to_bytes(), expected);
+        let old = Delta::from_bytes(level_19).unwrap();
+        assert_eq!(DeltaDecoder::apply(base, &old).unwrap(), target);
     }
 
     #[test]
@@ -1013,6 +1066,80 @@ mod tests {
         let delta = forge_zp(base.len() as u64, 4, &[1, 2, 3]);
         let err = zp_apply(&base, &delta).unwrap_err();
         assert!(err.to_string().contains("exceeds"), "{err}");
+    }
+
+    fn noise(n: usize, seed: u64) -> Vec<u8> {
+        let mut x = seed | 1;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect()
+    }
+
+    /// #239: levels 10 and 11 need the larger table too. With their own, 20
+    /// small edits to an 8 MiB piece stored 1.5 MB and 2.4 MB.
+    #[test]
+    fn levels_above_the_default_keep_large_piece_savings() {
+        let cases = [6 << 20, 8 << 20]
+            .into_iter()
+            .flat_map(|n| [1, 2, 3].map(|seed| (n, seed * 0x9E37_79B9)));
+        for (n, seed) in cases {
+            let base = noise(n, seed);
+            let mut edited = base.clone();
+            for i in 0..20 {
+                let at = (i * 7919 * 1013) % (n - 16);
+                edited[at..at + 8].copy_from_slice(b"EDITEDxx");
+            }
+            for level in [10, 11] {
+                let bytes = DeltaEncoder::compress_with_dict(&base, &edited, level).unwrap();
+                assert!(
+                    bytes.len() < n / 100,
+                    "level {level}, {n} byte piece, seed {seed}: {} byte delta",
+                    bytes.len()
+                );
+            }
+        }
+    }
+
+    /// #239 (F2): a large piece keeps its delta savings at the default level.
+    /// Level 9's own 4 MiB window gave a 4.2 MB delta for 20 small edits to a
+    /// 6 MiB piece and 8.1 MB for 8 MiB. A piece a little under 4 MiB lost
+    /// part of them when bytes were inserted into it (3.75 MiB: 126 KB).
+    #[test]
+    fn a_large_piece_keeps_its_delta_savings() {
+        const MIB: usize = 1 << 20;
+        let mut pieces = vec![39 * MIB / 10, 4 * MIB, 5 * MIB, 6 * MIB, 8 * MIB]
+            .into_iter()
+            .map(|n| (n, n as u64))
+            .collect::<Vec<_>>();
+        // The loss at 8 MiB varies with the data.
+        pieces.extend([1, 2, 3].map(|seed| (8 * MIB, seed * 0x9E37_79B9)));
+        for (n, seed) in pieces {
+            let base = noise(n, seed);
+            let mut edited = base.clone();
+            for i in 0..20 {
+                let at = (i * 7919 * 1013) % (n - 16);
+                edited[at..at + 8].copy_from_slice(b"EDITEDxx");
+            }
+            // Same length: what the insert pushes past the end is dropped.
+            let mut inserted = base.clone();
+            inserted.splice(100..100, noise(1000, 7));
+            inserted.truncate(n);
+            for (change, target) in [("20 edits", edited), ("an insert", inserted)] {
+                let bytes = DeltaEncoder::encode(&base, &target).to_bytes();
+                assert!(
+                    bytes.len() < n / 100,
+                    "{n} byte piece, seed {seed}, {change}: {} byte delta",
+                    bytes.len()
+                );
+                let delta = Delta::from_bytes(&bytes).unwrap();
+                assert_eq!(DeltaDecoder::apply(&base, &delta).unwrap(), target);
+            }
+        }
     }
 
     #[test]

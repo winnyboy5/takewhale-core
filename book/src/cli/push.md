@@ -14,7 +14,7 @@
 takewhale push [OPTIONS] [REMOTE] [REFSPEC]...
 ```
 
-- `REMOTE` is the remote name or URL. The default is `origin`.
+- `REMOTE` is the remote name or URL. The default is the current branch's upstream remote, or `origin` when it has none.
 - `REFSPEC` is what to send, for example `main` or `main:main`. A bare name is read as a branch first, then as a tag.
 - With no `REFSPEC`, Takewhale sends the branch you are on.
 

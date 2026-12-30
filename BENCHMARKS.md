@@ -15,6 +15,7 @@ removed.
 | `dev-tests/dedup-baseline.json` | Per-format savings from the `dedup_report` example, made on 2026-07-29. |
 | `dev-tests/qa-suite/scripts/04_economics.ps1` | The lowest savings each format may show before the test fails. |
 | `dev-tests/qa-suite/baselines/perf.tsv` | Timing baselines for the performance test phase. |
+| `dev-tests/benchmarks/` | The creative-file benchmark of 2026-12-28: scripts, raw results and `RESULTS.md`. |
 
 The raw logs of each test campaign are written to a local `logs` folder. They
 are not tracked in git, so they are not in a fresh clone.
@@ -130,6 +131,38 @@ newest version can take up to about 1 second longer.
 
 The total clone time change (−4.2%) is inside normal run-to-run noise. Read it
 as no change.
+
+## Creative file benchmark (2026-12-28)
+
+Measured on 0.9.0-rc.1 (main, 5e96ad1), release build, a 4-core Linux machine. The files are generated and seeded
+by `dev-tests/benchmarks/gen_samples.py`, with mostly small local edits per version. The full method, every table
+and the caveats are in [dev-tests/benchmarks/RESULTS.md](dev-tests/benchmarks/RESULTS.md).
+
+| Format | Versions | Plain copies | Git LFS | Takewhale | Plain Git after `git gc` |
+|--------|---------:|-------------:|--------:|----------:|-------------------------:|
+| Layered PSD | 15 | 844 MB | 844 MB | 169 MB | 93 MB |
+| 16-bit TIFF | 10 | 720 MB | 720 MB | 206 MB | 158 MB |
+| JPEG exports | 10 | 24 MB | 24 MB | 21 MB | 16 MB |
+| EXR sequence | 8 | 1,592 MB | 1,105 MB | 800 MB | 582 MB |
+| ProRes 422 HQ | 8 | 1,891 MB | 1,891 MB | 700 MB | 539 MB |
+| H.264 | 8 | 37 MB | 37 MB | 37 MB | 15 MB |
+| WAV | 6 | 301 MB | 301 MB | 76 MB | 82 MB |
+| GLB | 10 | 193 MB | 193 MB | 26 MB | 22 MB |
+| OBJ | 7 | 155 MB | 155 MB | 6 MB | 6 MB |
+| **All** | | 5,757 MB | 5,270 MB | 2,041 MB | 1,514 MB |
+
+- Takewhale stored 65% less than plain copies and 61% less than Git LFS. Every version restored byte for byte.
+- Plain Git after `git gc` stored less on 7 of 9 formats, because `gc --repack` stored no versions as differences
+  ([#254](https://github.com/winnyboy5/takewhale-core/issues/254)). `git gc` peaked at 1.3 GB of memory on the PSD
+  history and 4.1 GB on ProRes; Takewhale's `gc` peaked at 39 MB.
+- 200 saves of one PSD: 12.27 GB as copies, 1.56 GB in Takewhale. A save took about 1.3 s from version 2 to 200.
+- Push of one new PSD version sent 4 MB. A first push of a history and a full clone sent 3 to 5 times what the local
+  repository stores, and the server stored 2 to 4 times it
+  ([#253](https://github.com/winnyboy5/takewhale-core/issues/253)).
+- 8 and 16 people pushing at once lost no data, and locks went to exactly one person. Pushes to different files still
+  waited on each other ([#255](https://github.com/winnyboy5/takewhale-core/issues/255)).
+- A 19.5 GB repository of 3,250 files: first import 228 s at 3.0 GB peak memory
+  ([#239](https://github.com/winnyboy5/takewhale-core/issues/239)); `status`, `log` and `restore` under 0.5 s.
 
 ## Limits
 

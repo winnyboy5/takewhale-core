@@ -65,6 +65,7 @@ husky-rs = "0.3.2"
 ignore = "0.4"  # .gitignore-compatible pattern matching for .takewhaleignore
 getrandom = "0.4"  # OS RNG for per-repo CDC seed generation at `takewhale init`
 url = "2.5"  # scheme/host/port parsing for full-URL download credential gating (F4)
+percent-encoding = "2"  # decodes the file name in a download URL (#251); url already depends on it
 keyring = "4.1.5"  # OS-keychain credential storage (I10); default "v1" feature covers Windows Credential Manager natively
 reqwest.workspace = true  # `takewhale auth *` talks to server-root /auth/* endpoints directly (not repo-scoped, so ProtocolClient doesn't cover them)
 # reqwest uses `rustls-no-provider`, so the binary must install the process-level
@@ -89,6 +90,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 axum.workspace = true
 async-trait.workspace = true
 ssh-key = { version = "0.6.7", features = ["ed25519"] }
+keyring-core = "1"  # its mock store, so sign-in tests never touch the OS keychain
 ts-rs = "12.0.1"
 
 [lints.rust]

@@ -5,8 +5,8 @@ A tag starts the release. GitHub Actions then builds, packages and publishes eve
 
 There are two kinds of release:
 
-- **Programs** (`takewhale` and `takewhale-server`): tags like `v0.9.0-rc.1`. Workflow: `.github/workflows/release.yml`.
-- **Desktop app**: tags like `desktop-v0.9.0-rc.1`. Workflow: `.github/workflows/desktop-release.yml`.
+- **Programs** (`takewhale` and `takewhale-server`): tags like `v0.9.1-rc.1`. Workflow: `.github/workflows/release.yml`.
+- **Desktop app**: tags like `desktop-v0.9.1-rc.1`. Workflow: `.github/workflows/desktop-release.yml`.
 
 ## The release flow
 
@@ -35,7 +35,7 @@ flowchart LR
 ### 1. Bump the version
 
 ```bash
-./scripts/bump-version.sh 0.9.0-rc.1
+./scripts/bump-version.sh 0.9.1-rc.1
 ```
 
 The script changes:
@@ -68,10 +68,10 @@ The Git hooks need a Conventional Commits message. The pre-push hook runs `cargo
 
 ```bash
 git add -A
-git commit -m "chore: prepare release 0.9.0-rc.1"
+git commit -m "chore: prepare release 0.9.1-rc.1"
 git push origin main
-git tag -a v0.9.0-rc.1 -m "Release 0.9.0-rc.1"
-git push origin v0.9.0-rc.1
+git tag -a v0.9.1-rc.1 -m "Release 0.9.1-rc.1"
+git push origin v0.9.1-rc.1
 ```
 
 ### 5. Watch the workflow
@@ -97,7 +97,7 @@ The 5 targets:
 | macOS Apple Silicon | `takewhale-<version>-aarch64-macos.tar.gz` |
 | Windows x86_64 | `takewhale-<version>-x86_64-windows.zip` |
 
-The Docker image gets the version as its tag, for example `ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1`.
+The Docker image gets the version as its tag, for example `ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1`.
 A final release also gets `major.minor`, `major` and `latest` tags.
 
 > **Note:** The release notes text lists Windows ARM64, but no Windows ARM64 archive is built. Edit the notes on the release page.
@@ -121,7 +121,7 @@ A final release also gets `major.minor`, `major` and `latest` tags.
 - [ ] The Docker image runs:
 
   ```bash
-  docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 --version
+  docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1 --version
   ```
 
 - [ ] The tap works: `brew install winnyboy5/tap/takewhale && takewhale --version`.
@@ -131,8 +131,8 @@ A final release also gets `major.minor`, `major` and `latest` tags.
 Push a `desktop-v*` tag:
 
 ```bash
-git tag -a desktop-v0.9.0-rc.1 -m "Takewhale Desktop 0.9.0-rc.1"
-git push origin desktop-v0.9.0-rc.1
+git tag -a desktop-v0.9.1-rc.1 -m "Takewhale Desktop 0.9.1-rc.1"
+git push origin desktop-v0.9.1-rc.1
 ```
 
 The app's version comes from the workspace version in `Cargo.toml`, so bump that first.
@@ -156,13 +156,13 @@ Run it by hand (`workflow_dispatch`) to build the bundles without a release.
 
 ### MSI version numbers
 
-The MSI format only takes numbers, like `0.9.0.1`. The workflow maps the version like this:
+The MSI format only takes numbers, like `0.9.1.1`. The workflow maps the version like this:
 
 | Cargo version | MSI version |
 |---------------|-------------|
-| `0.9.0-rc.1` | `0.9.0.1` |
-| `0.9.0-beta.2` | `0.9.0.2` |
-| `0.9.0` | `0.9.0.1000` |
+| `0.9.1-rc.1` | `0.9.1.1` |
+| `0.9.1-beta.2` | `0.9.1.2` |
+| `0.9.1` | `0.9.1.1000` |
 
 So an MSI for an `rc` upgrades cleanly to the final release.
 Only `-alpha.N`, `-beta.N` and `-rc.N` forms work. Any other form fails the Windows build.
@@ -171,7 +171,7 @@ Only `-alpha.N`, `-beta.N` and `-rc.N` forms work. Any other form fails the Wind
 
 Takewhale follows [Semantic Versioning](https://semver.org/).
 
-- Pre-releases use `-alpha.N`, `-beta.N` or `-rc.N`, for example `0.9.0-rc.1`.
+- Pre-releases use `-alpha.N`, `-beta.N` or `-rc.N`, for example `0.9.1-rc.1`.
 - Before 1.0, a minor version may still break things.
 
 ## Fix a release
@@ -181,11 +181,11 @@ Takewhale follows [Semantic Versioning](https://semver.org/).
 1. Make a branch from the release tag:
 
    ```bash
-   git checkout -b hotfix/0.9.0 v0.9.0-rc.1
+   git checkout -b hotfix/0.9.1 v0.9.1-rc.1
    ```
 
 2. Fix and commit.
-3. Bump to the next version: `./scripts/bump-version.sh 0.9.0-rc.2`.
+3. Bump to the next version: `./scripts/bump-version.sh 0.9.1-rc.2`.
 4. Tag and push as above.
 5. Bring the fix back to `main`.
 
@@ -198,8 +198,8 @@ Takewhale follows [Semantic Versioning](https://semver.org/).
 If you must redo the same tag, delete the GitHub release, then delete the tag:
 
 ```bash
-git tag -d v0.9.0-rc.1
-git push origin :refs/tags/v0.9.0-rc.1
+git tag -d v0.9.1-rc.1
+git push origin :refs/tags/v0.9.1-rc.1
 ```
 
 ## Things the release does not do

@@ -945,3 +945,38 @@ fn add_stages_a_same_size_edit_with_the_old_mtime() {
         .success();
     assert_eq!(fs::read_to_string(&f).unwrap(), "BBBB");
 }
+
+/// #239: `add` starts a file's task only once it may run, so the tasks alive
+/// at once stay within twice the job count however many files there are
+/// (creating every task up front cost ~8 KB per file: ~800 MB for 100,000).
+#[test]
+fn add_keeps_file_tasks_within_the_job_count() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    init_repo(dir);
+    for i in 0..400 {
+        let sub = dir.join(format!("d{}", i % 8));
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join(format!("f{i}.txt")), format!("file {i}\n")).unwrap();
+    }
+    let out = takewhale()
+        .env("RUST_LOG", "takewhale=debug")
+        .args(["add", "-j", "2", "."])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let log =
+        String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{log}");
+    let line = log
+        .lines()
+        .find(|l| l.contains("most file tasks alive at once"))
+        .unwrap_or_else(|| panic!("no task count logged: {log}"));
+    let most: usize = line
+        .split("most_tasks=")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{line}"));
+    assert!((1..=4).contains(&most), "{line}");
+}

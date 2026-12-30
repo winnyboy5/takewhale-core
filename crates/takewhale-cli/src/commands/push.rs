@@ -49,7 +49,7 @@ fn update_report(u: &takewhale_protocol::RefUpdate) -> RefUpdateReport {
 /// By default, pushes only the current branch to the remote.
 #[derive(Parser, Debug)]
 #[command(after_help = "EXAMPLES:
-    # Push current branch to origin (default)
+    # Push the current branch to its upstream remote (default; else origin)
     takewhale push
 
     # Push specific branch to origin
@@ -73,7 +73,7 @@ fn update_report(u: &takewhale_protocol::RefUpdate) -> RefUpdateReport {
 SEE ALSO:
     takewhale-pull(1), takewhale-fetch(1), takewhale-remote(1)")]
 pub struct PushCmd {
-    /// Remote name or URL
+    /// Remote name or URL (defaults to the current branch's upstream remote, else origin)
     #[arg(value_name = "REMOTE")]
     pub remote: Option<String>,
 
@@ -180,10 +180,17 @@ impl PushCmd {
         let start_time = Instant::now();
         let mut stats = OperationStats::for_operation("push");
 
-        let remote = self.remote.as_deref().unwrap_or("origin");
+        let repo_root = find_repo_root()?;
+        let default_remote;
+        let remote = match self.remote.as_deref() {
+            Some(name) => name,
+            None => {
+                default_remote = super::super::repo::default_remote(&repo_root).await;
+                default_remote.as_str()
+            }
+        };
 
         // Validate repository
-        let repo_root = find_repo_root()?;
         // #154: a partial clone lacks large files that only its own remote has,
         // so pushing elsewhere could leave the other remote without them.
         let partial = takewhale_versioning::partial::load(&repo_root);
@@ -271,7 +278,7 @@ impl PushCmd {
         // from the repo config so users can tune parallel chunk fan-out
         // without setting TAKEWHALE_UPLOAD_CONCURRENCY in the env.
         let (mut credentials, cred_source) =
-            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote);
+            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote, &remote_url);
         // #154: everything the remote's tracking refs reach is already there,
         // large files this clone never downloaded included.
         let partial_haves = if partial.is_some() {
@@ -390,15 +397,9 @@ impl PushCmd {
             // broken on the server. Deleting it is how it is mended.
             let remote_refs = match client.get_refs().await {
                 Ok(r) => Some(r),
-                Err(e)
-                    if crate::repo::invalidate_on_unauthorized(
-                        &config,
-                        remote,
-                        cred_source,
-                        &e,
-                    ) =>
-                {
-                    credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
+                Err(e) if crate::repo::invalidate_on_unauthorized(&remote_url, cred_source, &e) => {
+                    credentials =
+                        crate::repo::resolve_credentials(&repo_root, &config, remote, &remote_url);
                     client = build_client(credentials.clone());
                     Some(client.get_refs().await?)
                 }
@@ -415,7 +416,7 @@ impl PushCmd {
                 Err(e) => return Err(e),
             };
             if !self.dry_run {
-                crate::repo::remember_credentials(&config, remote, &credentials);
+                crate::repo::remember_credentials(&remote_url, &credentials);
             }
 
             let mut updates = Vec::new();
@@ -501,7 +502,7 @@ impl PushCmd {
             };
 
             let response = client.update_refs(request).await?;
-            crate::repo::remember_credentials(&config, remote, &credentials);
+            crate::repo::remember_credentials(&remote_url, &credentials);
 
             // Report results
             for result in &response.results {
@@ -649,8 +650,9 @@ impl PushCmd {
         // it and retry once with the next tier (I11).
         let remote_refs = match client.get_refs_or_empty().await {
             Ok(r) => r,
-            Err(e) if crate::repo::invalidate_on_unauthorized(&config, remote, cred_source, &e) => {
-                credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
+            Err(e) if crate::repo::invalidate_on_unauthorized(&remote_url, cred_source, &e) => {
+                credentials =
+                    crate::repo::resolve_credentials(&repo_root, &config, remote, &remote_url);
                 client = build_client(credentials.clone());
                 client.get_refs_or_empty().await?
             }
@@ -669,7 +671,7 @@ impl PushCmd {
             Err(e) => return Err(e),
         };
         if !self.dry_run {
-            crate::repo::remember_credentials(&config, remote, &credentials);
+            crate::repo::remember_credentials(&remote_url, &credentials);
         }
 
         // Append tag refs when --tags or --follow-tags is specified

@@ -198,6 +198,9 @@ async fn chain_delivered_dependent_first_pulls_and_rebuilds() {
     assert!(stored_as_delta_only(&t, &f.d1_id), "d1 kept as a delta");
     let got = odb.get_chunk(&f.d2_id).await.expect("d2 readable");
     assert_eq!(got, f.d2_bytes, "d2 rebuilds to the exact bytes");
+    for obj in [f.d2_obj, f.d1_obj, f.base_obj] {
+        assert!(odb.is_chunked(&obj).await.unwrap(), "every manifest stored");
+    }
 }
 
 /// A delta the server holds that does not rebuild its chunk fails the pull
@@ -234,4 +237,39 @@ async fn bad_delta_from_the_server_fails_the_pull_and_stays_invisible() {
         odb.get_chunk(&f.d1_id).await.is_err(),
         "the bad delta must not be readable"
     );
+    // #256: and no manifest claims the file is here.
+    assert!(
+        !odb.is_chunked(&f.d1_obj).await.unwrap(),
+        "no manifest for a file whose piece was never stored"
+    );
+    assert!(
+        odb.is_chunked(&f.base_obj).await.unwrap(),
+        "a file whose pieces are all stored keeps its manifest"
+    );
+}
+
+/// #256: a pull that stops before a waiting delta is written stores no
+/// manifest for its file, so nothing looks complete that cannot be read.
+#[tokio::test]
+async fn a_pull_missing_a_base_stores_no_manifest_for_that_file() {
+    let f = fixture("order-d").await;
+    let (_t, odb) = fresh_clone_odb().await;
+    let err = f
+        .client
+        .download_chunked_objects(&odb, &[f.d1_obj], |_, _, _| {})
+        .await
+        .expect_err("d1's base was not part of this download");
+    assert!(format!("{err:#}").contains("did not include"), "{err:#}");
+    assert!(odb.get_chunk(&f.d1_id).await.is_err(), "d1 not stored");
+    assert!(
+        !odb.is_chunked(&f.d1_obj).await.unwrap(),
+        "no manifest for d1's file"
+    );
+    // Fetching the base too completes it.
+    f.client
+        .download_chunked_objects(&odb, &[f.d1_obj, f.base_obj], |_, _, _| {})
+        .await
+        .expect("with its base the file pulls");
+    assert!(odb.is_chunked(&f.d1_obj).await.unwrap());
+    assert!(odb.get_chunk(&f.d1_id).await.is_ok());
 }

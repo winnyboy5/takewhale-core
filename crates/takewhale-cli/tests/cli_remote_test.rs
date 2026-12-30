@@ -813,3 +813,161 @@ fn test_push_verbose_hides_url_credentials() {
     let repo = repo_with_secret_remote();
     assert_url_scrubbed(repo.path(), &["push", "-v", "origin"]);
 }
+
+/// A repo with one commit, remote `origin`, its tracking branch
+/// `origin/main` (and a reflog for it), and a branch `feat` tracking it.
+fn repo_tracking_origin(dir: &Path) {
+    init_repo(dir);
+    add_and_commit(dir, "a.txt", "a", "first");
+    takewhale()
+        .args(["remote", "add", "origin", "http://127.0.0.1:9/repo"])
+        .current_dir(dir)
+        .assert()
+        .success();
+    let meta = dir.join(".takewhale");
+    let tip = fs::read_to_string(meta.join("refs/heads/main")).unwrap();
+    fs::create_dir_all(meta.join("refs/remotes/origin")).unwrap();
+    fs::write(meta.join("refs/remotes/origin/main"), &tip).unwrap();
+    fs::create_dir_all(meta.join("logs/refs/remotes/origin")).unwrap();
+    fs::write(meta.join("logs/refs/remotes/origin/main"), "history\n").unwrap();
+    takewhale()
+        .args(["branch", "create", "feat", "--set-upstream", "origin/main"])
+        .current_dir(dir)
+        .assert()
+        .success();
+    assert!(config_text(dir).contains("remote = \"origin\""));
+}
+
+fn config_text(dir: &Path) -> String {
+    fs::read_to_string(dir.join(".takewhale/config.toml")).unwrap()
+}
+
+/// #251: a rename moves the tracking branches, their reflogs and every
+/// branch upstream to the new name.
+#[test]
+fn rename_moves_tracking_branches_and_upstreams() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    repo_tracking_origin(dir);
+    let meta = dir.join(".takewhale");
+    let tip = fs::read_to_string(meta.join("refs/heads/main")).unwrap();
+
+    takewhale()
+        .args(["remote", "rename", "origin", "other"])
+        .current_dir(dir)
+        .assert()
+        .success();
+
+    assert_eq!(
+        fs::read_to_string(meta.join("refs/remotes/other/main")).unwrap(),
+        tip
+    );
+    assert!(!meta.join("refs/remotes/origin").exists());
+    assert_eq!(
+        fs::read_to_string(meta.join("logs/refs/remotes/other/main")).unwrap(),
+        "history\n"
+    );
+    assert!(!meta.join("logs/refs/remotes/origin").exists());
+    let config = config_text(dir);
+    assert!(config.contains("remote = \"other\""), "{config}");
+    assert!(!config.contains("\"origin\""), "{config}");
+    // The moved tracking branch resolves under the new name.
+    takewhale()
+        .args(["log", "-n", "1", "other/main"])
+        .current_dir(dir)
+        .assert()
+        .success();
+}
+
+/// #251: tracking branches already under the new name are not mixed in;
+/// the rename is refused and nothing changes.
+#[test]
+fn rename_onto_existing_tracking_branches_changes_nothing() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    repo_tracking_origin(dir);
+    let meta = dir.join(".takewhale");
+    fs::create_dir_all(meta.join("refs/remotes/other")).unwrap();
+    let config = config_text(dir);
+
+    takewhale()
+        .args(["remote", "rename", "origin", "other"])
+        .current_dir(dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Nothing was renamed"));
+
+    assert_eq!(config_text(dir), config);
+    assert!(meta.join("refs/remotes/origin/main").exists());
+    assert!(meta.join("logs/refs/remotes/origin/main").exists());
+}
+
+/// #251: a rename stopped after it moved a folder, the config still naming the
+/// old remote, says how to finish it. Each mix of the two folders.
+#[test]
+fn an_interrupted_rename_says_how_to_finish() {
+    let both = ["refs/remotes", "logs/refs/remotes"];
+    for moved in [&both[..1], &both[1..], &both[..]] {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path();
+        repo_tracking_origin(dir);
+        let meta = dir.join(".takewhale");
+        for root in moved {
+            fs::rename(
+                meta.join(root).join("origin"),
+                meta.join(root).join("other"),
+            )
+            .unwrap();
+        }
+        let config = config_text(dir);
+        let rename = || {
+            let mut c = takewhale();
+            c.args(["remote", "rename", "origin", "other"])
+                .current_dir(dir);
+            c
+        };
+
+        let out = rename().output().unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).replace('\\', "/");
+        assert!(!out.status.success(), "{moved:?}: {text}");
+        assert!(text.contains("interrupted"), "{moved:?}: {text}");
+        assert!(text.contains("removed remote"), "{moved:?}: {text}");
+        for root in both {
+            let named = text.contains(&format!(".takewhale/{root}/other' back to"));
+            assert_eq!(named, moved.contains(&root), "{moved:?}: {text}");
+        }
+        assert_eq!(config_text(dir), config);
+
+        // Do what it says, then rename again.
+        for root in moved {
+            fs::rename(
+                meta.join(root).join("other"),
+                meta.join(root).join("origin"),
+            )
+            .unwrap();
+        }
+        rename().assert().success();
+        for root in both {
+            assert!(meta.join(root).join("other/main").is_file(), "{moved:?}");
+        }
+    }
+}
+
+/// #251: the new name becomes a folder, so a name with `/` is refused.
+#[test]
+fn rename_to_a_path_like_name_changes_nothing() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    repo_tracking_origin(dir);
+    let config = config_text(dir);
+    for bad in ["a/b", "../heads", "x."] {
+        takewhale()
+            .args(["remote", "rename", "origin", bad])
+            .current_dir(dir)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("nothing was renamed"));
+    }
+    assert_eq!(config_text(dir), config);
+    assert!(dir.join(".takewhale/refs/remotes/origin/main").exists());
+}

@@ -1,0 +1,15 @@
+v01: first save: 3000x2000 RGB, 4 pixel layers
+v02: retouch: brush patch on the Retouch layer (300x300 px)
+v03: heal: spot fix on the Background layer (250x250 px)
+v04: new layer: Shadow pass added
+v05: move: Title graphics layer moved 60 px right, 40 px up
+v06: retouch: second brush patch (400x200 px)
+v07: adjust: brightness +18 baked into the whole Texture overlay layer (global layer change)
+v08: hide: Texture overlay hidden
+v09: recolour: title box fill changed
+v10: heal: larger fix on the Background layer (500x400 px)
+v11: show: Texture overlay visible again
+v12: heal: two small spot fixes on the Background
+v13: delete: Shadow pass layer removed
+v14: retouch: large brush patch (600x600 px)
+v15: final: title graphics moved back and recoloured

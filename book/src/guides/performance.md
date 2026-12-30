@@ -141,7 +141,7 @@ If a clone stops partway, the folder is kept. Run the same `clone` command again
 | Command | What it does |
 |---|---|
 | `takewhale gc` | Removes data no version needs |
-| `takewhale gc --repack` | Packs loose data and stores old versions as differences |
+| `takewhale gc --repack` | Packs loose data; [adds few differences today](../cli/gc.md#what---repack-does) |
 | `takewhale verify` | Quick check of checksums and references |
 | `takewhale fsck` | Full check of the whole history. `--repair` fixes what it can |
 | `takewhale stats` | Shows sizes, compression and file counts |

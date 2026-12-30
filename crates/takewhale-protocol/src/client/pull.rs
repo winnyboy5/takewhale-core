@@ -31,9 +31,134 @@ const CHUNK_GET_MAX_RETRIES: u32 = 3;
 /// wrong; we failed because we stopped asking. The first chunk to exhaust kills
 /// the whole clone (`buffer_unordered` + `result?` is fail-fast).
 ///
-/// 8 with the capped floor below is ~40s per chunk, against the 3600s
-/// `TAKEWHALE_PULL_DEADLINE_SECS` that still bounds the download as a whole.
+/// 8 with the capped floor below is ~40s per chunk, against the 600s without
+/// data of `TAKEWHALE_PULL_DEADLINE_SECS` (#235) that still bounds the download.
 const CHUNK_GET_SEND_MAX_RETRIES: u32 = 8;
+
+/// #236: missing files a resumed clone asks for in one request. Large
+/// enough that 100,000 files take 100 requests, small enough that one
+/// request body (the ids as hex) stays near 70 KB.
+pub const RESUME_GROUP: usize = 1000;
+
+/// Upper bound on structure fetches while a resumed clone keeps finding
+/// damaged versions or folders, one level deeper each time.
+const MAX_STRUCTURE_FETCHES: usize = 64;
+
+/// What an interrupted clone holds of `tip`'s history (#236).
+struct CloneScan {
+    /// Every version and folder is there and reads back intact.
+    structure_complete: bool,
+    /// Small files (and large ones not there at all) to ask for by id.
+    missing: Vec<Oid>,
+    /// Large files with a manifest here; the large-file download completes
+    /// them.
+    large: Vec<Oid>,
+    /// Objects found damaged and deleted.
+    damaged: Vec<Oid>,
+}
+
+/// Walk `tip`'s history as far as this clone holds it (#236). Types come from
+/// where an object is referenced (a version's folder, a folder entry's
+/// mode), never from guessing at its bytes. Reading an object checks its
+/// hash; one whose stored bytes fail that check is deleted, so it can be
+/// written again. Any other failure (storage, a missing key) says nothing
+/// about the bytes: it stops the scan and deletes nothing. With `blobs` false only versions and folders are checked,
+/// so held file data is read once, in the final full pass. Memory: one set of
+/// the ids seen, and the missing ids.
+async fn scan_clone(odb: &ObjectDatabase, tip: &Oid, blobs: bool) -> Result<CloneScan> {
+    #[derive(Clone, Copy)]
+    enum Kind {
+        Commit,
+        Tree,
+        Blob,
+    }
+    let mut scan = CloneScan {
+        structure_complete: true,
+        missing: Vec::new(),
+        large: Vec::new(),
+        damaged: Vec::new(),
+    };
+    // Check what is on disk, not a copy the cache kept from a fetch: a
+    // damaged stored copy survives a fetch (a write keeps an existing copy),
+    // and a cached good copy would hide it.
+    odb.clear_cache().await;
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![(*tip, Kind::Commit)];
+    while let Some((oid, kind)) = stack.pop() {
+        if !seen.insert(oid) {
+            continue;
+        }
+        crate::client::note_progress();
+        let present = odb
+            .exists(&oid)
+            .await
+            .with_context(|| format!("checking for {oid}"))?;
+        match kind {
+            Kind::Commit | Kind::Tree => {
+                if !present {
+                    scan.structure_complete = false;
+                    continue;
+                }
+                let read = match kind {
+                    Kind::Commit => takewhale_versioning::Commit::read(odb, &oid)
+                        .await
+                        .map(|c| {
+                            stack.push((c.tree, Kind::Tree));
+                            stack.extend(c.parents.iter().map(|p| (*p, Kind::Commit)));
+                        }),
+                    _ => takewhale_versioning::Tree::read(odb, &oid).await.map(|t| {
+                        stack.extend(t.iter().filter_map(|e| {
+                            if e.mode == takewhale_versioning::FileMode::Directory {
+                                Some((e.oid, Kind::Tree))
+                            } else {
+                                blobs.then_some((e.oid, Kind::Blob))
+                            }
+                        }))
+                    }),
+                };
+                if let Err(e) = read {
+                    if !takewhale_versioning::is_damaged_data(&e) {
+                        return Err(e.context(format!("resume stopped: cannot read {oid}")));
+                    }
+                    tracing::warn!(%oid, err = %e, "resume: damaged version or folder; fetching it again");
+                    odb.delete_object(&oid).await?;
+                    scan.damaged.push(oid);
+                    scan.structure_complete = false;
+                }
+            }
+            Kind::Blob => {
+                if !present {
+                    scan.missing.push(oid);
+                    continue;
+                }
+                if odb.is_chunked(&oid).await? {
+                    scan.large.push(oid);
+                    continue;
+                }
+                // One pass: kept out of the cache, read once to check it.
+                match ObjectDatabase::one_pass(odb.read_unless_large(&oid)).await {
+                    // Read back intact.
+                    Ok(Some(_)) => {}
+                    // A large file stored as a difference. A clone only
+                    // writes loose objects, so this can't happen here; if it
+                    // ever does, reading it whole to check it would cost its
+                    // full size in memory, so it is left as it is.
+                    Ok(None) => {}
+                    Err(e) => {
+                        if !takewhale_versioning::is_damaged_data(&e) {
+                            return Err(e.context(format!("resume stopped: cannot read {oid}")));
+                        }
+                        tracing::warn!(%oid, err = %e, "resume: damaged file; fetching it again");
+                        odb.delete_object(&oid).await?;
+                        scan.damaged.push(oid);
+                        scan.missing.push(oid);
+                    }
+                }
+            }
+        }
+    }
+    Ok(scan)
+}
 
 /// Most ids [`read_chunked_prefix`] accepts.
 const MAX_CHUNKED_OBJECTS: u32 = 10_000_000;
@@ -294,7 +419,10 @@ async fn read_chunk_body_with_retry(
     let mut response = first;
     let mut attempt = 0u32;
     loop {
-        match response.bytes().await.map_err(crate::http_error::redact) {
+        match crate::client::read_body(response)
+            .await
+            .map_err(crate::http_error::redact)
+        {
             Ok(b) => return Ok(b),
             Err(e) => {
                 if attempt >= max {
@@ -381,6 +509,7 @@ async fn stream_chunk_body_to_file_with_retry(
         while let Some(ch) = byte_stream.next().await {
             match ch {
                 Ok(b) => {
+                    crate::client::note_progress();
                     f.write_all(&b)
                         .await
                         .map_err(|e| anyhow::anyhow!("Write temp chunk: {}", e))?;
@@ -495,7 +624,9 @@ impl ProtocolClient {
         // insert sweeps it, admin delete_repo answers 409 repo_busy (server state.rs mentions_repo has no expiry check).
         let response = self.request_pack(&want_url, &want_req).await?;
 
-        let body = response.bytes().await.context("Failed to read pack data")?;
+        let body = crate::client::read_body(response)
+            .await
+            .context("Failed to read pack data")?;
         let mut pack = &body[..];
         let chunked_oids = read_chunked_prefix(&mut pack).await?;
 
@@ -637,11 +768,116 @@ impl ProtocolClient {
                 .download_pack_streaming_filtered(odb, want, Vec::new(), Some(crate::FILTER_LARGE))
                 .await?;
             if !chunked.is_empty() {
-                self.download_chunked_objects(odb, &chunked, |_, _, _| {})
+                // Held pieces are read back: a fetch cut before may have
+                // left a damaged one.
+                self.download_chunked_objects_with(true, odb, &chunked, |_, _, _| {})
                     .await?;
             }
         }
         Ok(())
+    }
+
+    /// Fetch what an interrupted clone of `tip` still lacks (#236), and
+    /// return the large files still to download (as [`Self::pull_streaming`]
+    /// does), for a server that advertises [`crate::CAPABILITY_STRUCTURE`].
+    ///
+    /// Asking again for the tip would send every object again: the server
+    /// takes a `have` as its whole history, and an interrupted clone holds an
+    /// incomplete one. So the clone looks at what it holds instead. Every
+    /// version and folder it holds is read (which checks its hash); when one
+    /// is missing or damaged, the versions and folders are fetched again
+    /// without file contents ([`crate::FILTER_STRUCTURE`]). Then every small
+    /// file it holds is read, which checks its hash; a damaged copy is
+    /// deleted, since a write keeps an existing copy. The missing files are
+    /// asked for by id, [`RESUME_GROUP`] at a time; each object is stored
+    /// (atomically) as it arrives, so a second interruption resumes again
+    /// from there. A large file is never taken as complete because its
+    /// manifest is there: it goes to the large-file download, which fetches
+    /// only the pieces still missing; the resumed clone downloads them with
+    /// the held pieces read back, so a damaged one is fetched again (#257).
+    ///
+    /// In a partial clone, only large files already held are returned. One that is
+    /// not there stays out, for checkout to fetch if it writes it: asked for by
+    /// id the server only names it, and the name goes to the promised list,
+    /// as after a partial clone that was not cut. A large file the
+    /// server's gc stored as a difference has no name to give and is sent.
+    pub async fn resume_clone_objects(&self, odb: &ObjectDatabase, tip: &Oid) -> Result<Vec<Oid>> {
+        // Versions and folders first: a cut almost always leaves some out,
+        // and fetching them before checking file data means that data is
+        // read only once.
+        let mut scan = scan_clone(odb, tip, false).await?;
+        // Every object deleted as damaged. One found damaged again after it
+        // was deleted and fetched can't be repaired here (it is stored in a
+        // form a delete doesn't remove), so stop at once rather than fetch
+        // over and over.
+        let mut deleted = std::collections::HashSet::new();
+        let mut note_damage = |found: &[Oid]| -> Result<()> {
+            for oid in found {
+                anyhow::ensure!(
+                    deleted.insert(*oid),
+                    "{oid} is still damaged after it was fetched again; run \
+                     `takewhale fsck` here"
+                );
+            }
+            Ok(())
+        };
+        note_damage(&scan.damaged)?;
+        let mut structure_fetches = 0;
+        while !scan.structure_complete {
+            // A pass can't look below a version or folder it had to delete,
+            // so damage nested several levels deep takes one fetch a level.
+            // Fetch again while the last pass still found damage here; with
+            // none, a third fetch would only repeat the second.
+            anyhow::ensure!(
+                structure_fetches < 2
+                    || (!scan.damaged.is_empty() && structure_fetches < MAX_STRUCTURE_FETCHES),
+                "after {structure_fetches} fetches, versions or folders of {tip} are still \
+                 missing or damaged; run `takewhale fsck` here and on the server"
+            );
+            structure_fetches += 1;
+            tracing::info!("resume: fetching versions and folders again (no file contents)");
+            self.download_pack_streaming_filtered(
+                odb,
+                vec![tip.to_hex()],
+                Vec::new(),
+                Some(crate::FILTER_STRUCTURE),
+            )
+            .await?;
+            scan = scan_clone(odb, tip, false).await?;
+            note_damage(&scan.damaged)?;
+        }
+        // One full pass to check every file already here.
+        scan = scan_clone(odb, tip, true).await?;
+        note_damage(&scan.damaged)?;
+        anyhow::ensure!(
+            scan.structure_complete,
+            "a version or folder of {tip} was damaged after it was fetched again"
+        );
+        tracing::info!(
+            missing = scan.missing.len(),
+            damaged = deleted.len(),
+            large = scan.large.len(),
+            "resume: asking only for what is missing"
+        );
+        let mut large = scan.large;
+        for group in scan.missing.chunks(RESUME_GROUP) {
+            let want = group.iter().map(Oid::to_hex).collect();
+            let named = self
+                .download_pack_streaming_filtered(odb, want, Vec::new(), None)
+                .await?;
+            if !self.partial {
+                large.extend(named);
+            } else if let Some(root) = self.promised_root.clone() {
+                let named: Vec<Oid> = named.into_iter().filter(|o| group.contains(o)).collect();
+                // It waits on a file lock, so off the async workers.
+                tokio::task::spawn_blocking(move || {
+                    takewhale_versioning::partial::append_promised(&root, &named)
+                })
+                .await?
+                .context("recording the large files left on the server")?;
+            }
+        }
+        Ok(large)
     }
 
     /// Whether the server can leave large files out of a clone (#154).
@@ -751,7 +987,10 @@ impl ProtocolClient {
         use futures::stream::TryStreamExt;
         use tokio_util::io::StreamReader;
 
-        let stream = response.bytes_stream().map_err(std::io::Error::other);
+        let stream = response
+            .bytes_stream()
+            .inspect_ok(|_| crate::client::note_progress())
+            .map_err(std::io::Error::other);
 
         let mut stream_reader = StreamReader::new(stream);
 
@@ -886,7 +1125,7 @@ impl ProtocolClient {
             );
         }
 
-        let data = response.bytes().await?;
+        let data = crate::client::read_body(response).await?;
         takewhale_versioning::ChunkManifest::from_bytes(&data)
             .context("Failed to deserialize manifest")
     }
@@ -905,7 +1144,8 @@ impl ProtocolClient {
             return Err(chunk_get_error(chunk_id, response.status()));
         }
 
-        Ok(response.bytes().await?.to_vec())
+        // #235: note progress as each piece arrives.
+        Ok(crate::client::read_body(response).await?.to_vec())
     }
     /// Download all chunks for chunked objects with parallel downloads
     ///
@@ -933,7 +1173,30 @@ impl ProtocolClient {
         // media bytes — the long one — able to hang forever.
         super::with_pull_deadline(
             "chunk download",
-            self.download_chunked_objects_inner(odb, chunked_oids, on_progress),
+            self.download_chunked_objects_inner(odb, chunked_oids, on_progress, false),
+        )
+        .await
+    }
+
+    /// [`Self::download_chunked_objects`], and with `check_held` it also reads
+    /// back every chunk it already holds and fetches again any that does not
+    /// rebuild to its id (#257). For a resumed clone, where a cut write may
+    /// have left damage; a plain pull only checks that a chunk is there, since
+    /// reading every held chunk back would cost a full read of each file it
+    /// updates. Memory: at most four chunks being rebuilt at once, process-wide.
+    pub async fn download_chunked_objects_with<F>(
+        &self,
+        check_held: bool,
+        odb: &ObjectDatabase,
+        chunked_oids: &[Oid],
+        on_progress: F,
+    ) -> Result<(usize, u64)>
+    where
+        F: FnMut(u64, u64, &str),
+    {
+        super::with_pull_deadline(
+            "chunk download",
+            self.download_chunked_objects_inner(odb, chunked_oids, on_progress, check_held),
         )
         .await
     }
@@ -943,6 +1206,7 @@ impl ProtocolClient {
         odb: &ObjectDatabase,
         chunked_oids: &[Oid],
         mut on_progress: F,
+        check_held: bool,
     ) -> Result<(usize, u64)>
     where
         F: FnMut(u64, u64, &str),
@@ -983,7 +1247,8 @@ impl ProtocolClient {
         // size, and a five-minute ceiling would kill legitimate large transfers.
         // The read timeout in the shared builder is what bounds a stall here —
         // previously nothing did, leaving one silent GET to hold the clone until
-        // the absolute 3600s TAKEWHALE_PULL_DEADLINE_SECS.
+        // TAKEWHALE_PULL_DEADLINE_SECS (then an absolute 3600s; since #235,
+        // 600s without data).
         let direct_client = super::data_plane_client_builder()
             .build()
             // Fallback must be credential-free: self.client carries auth
@@ -1048,7 +1313,7 @@ impl ProtocolClient {
                             )
                             .await);
                         }
-                        let data = resp.bytes().await?;
+                        let data = crate::client::read_body(resp).await?;
                         let manifest = ChunkManifest::from_bytes(&data)
                             .context("Failed to deserialize manifest")?;
 
@@ -1057,13 +1322,15 @@ impl ProtocolClient {
                         let missing: Vec<Oid> =
                             futures::stream::iter(manifest.chunks.iter().map(|c| c.id))
                                 .map(|id| async move {
-                                    if odb.chunk_readable(&id).await.unwrap_or(false) {
+                                    // #235: local work counts as progress too.
+                                    crate::client::note_progress();
+                                    if held_and_whole(odb, &id, check_held).await {
                                         None
                                     } else {
                                         Some(id)
                                     }
                                 })
-                                .buffer_unordered(64)
+                                .buffer_unordered(if check_held { CHECK_SLOTS } else { 64 })
                                 .filter_map(|x| async move { x })
                                 .collect()
                                 .await;
@@ -1100,13 +1367,15 @@ impl ProtocolClient {
                 // O(n) sequential filesystem stats on Windows (3ms × 4000 = 12s per object).
                 let missing: Vec<Oid> = futures::stream::iter(manifest.chunks.iter().map(|c| c.id))
                     .map(|id| async move {
-                        if odb.chunk_readable(&id).await.unwrap_or(false) {
+                        // #235: local work counts as progress too.
+                        crate::client::note_progress();
+                        if held_and_whole(odb, &id, check_held).await {
                             None
                         } else {
                             Some(id)
                         }
                     })
-                    .buffer_unordered(64)
+                    .buffer_unordered(if check_held { CHECK_SLOTS } else { 64 })
                     .filter_map(|x| async move { x })
                     .collect()
                     .await;
@@ -1166,6 +1435,10 @@ impl ProtocolClient {
         // `write_deferred_deltas` once every object is in.
         let deferred_deltas: std::sync::Arc<std::sync::Mutex<Vec<DeferredDelta>>> =
             std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        // Manifests whose pieces wait on a deferred delta (#256).
+        let mut waiting_manifests: Vec<(Oid, ChunkManifest)> = Vec::new();
+        let mut waiting_ids: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+        let mut waiting_seen = 0usize;
 
         for (
             obj_idx,
@@ -1413,7 +1686,7 @@ impl ProtocolClient {
                                         .await
                                         {
                                             Ok(dr) if dr.status().is_success() => {
-                                                let delta_bytes = dr.bytes().await?.to_vec();
+                                                let delta_bytes = crate::client::read_body(dr).await?.to_vec();
                                                 let net = delta_bytes.len() as u64;
                                                 if odb
                                                     .write_chunk_delta(
@@ -1530,13 +1803,14 @@ impl ProtocolClient {
                                     )
                                     .await);
                                 }
-                                let data = response.bytes().await.map_err(|e| {
-                                    anyhow::anyhow!(
-                                        "Failed to read chunk-delta {}: {}",
-                                        chunk_id,
-                                        e
-                                    )
-                                })?;
+                                let data =
+                                    crate::client::read_body(response).await.map_err(|e| {
+                                        anyhow::anyhow!(
+                                            "Failed to read chunk-delta {}: {}",
+                                            chunk_id,
+                                            e
+                                        )
+                                    })?;
                                 let base = delta_map.get(&chunk_id).copied().ok_or_else(|| {
                                     anyhow::anyhow!(
                                         "Internal: chunk {} missing from delta_map",
@@ -1598,8 +1872,22 @@ impl ProtocolClient {
                 );
             }
 
-            // Store manifest locally
-            odb.put_manifest(&oid, &manifest).await?;
+            // #256: a manifest is stored only once every piece it lists is.
+            // A piece whose delta waits for its base is not there yet, so its
+            // file's manifest waits too, until the deferred deltas are written.
+            // A cut in between then leaves no manifest that looks complete.
+            {
+                // Only the deltas set aside since the last file are added.
+                let deferred = deferred_deltas.lock().unwrap_or_else(|e| e.into_inner());
+                waiting_ids.extend(deferred[waiting_seen..].iter().map(|(id, _, _)| *id));
+                waiting_seen = deferred.len();
+            }
+            let waits = manifest.chunks.iter().any(|c| waiting_ids.contains(&c.id));
+            if waits {
+                waiting_manifests.push((oid, manifest));
+            } else {
+                odb.put_manifest(&oid, &manifest).await?;
+            }
 
             tracing::debug!(oid = %oid, "Chunked object downloaded");
         }
@@ -1607,11 +1895,35 @@ impl ProtocolClient {
         let pending =
             std::mem::take(&mut *deferred_deltas.lock().unwrap_or_else(|e| e.into_inner()));
         write_deferred_deltas(odb, pending).await?;
+        for (oid, manifest) in waiting_manifests {
+            odb.put_manifest(&oid, &manifest).await?;
+        }
 
         if let Some(b) = &_download_bench {
             b.summary();
         }
         Ok((total_chunks_downloaded, total_net_bytes))
+    }
+}
+
+/// How many held chunks a checked download reads back at once, across all
+/// its files (a chunk can be up to 64 MiB, rebuilt from its differences).
+const CHECK_SLOTS: usize = 4;
+static CHECK_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(CHECK_SLOTS);
+
+/// Whether chunk `id` can be skipped: it is here, and with `check` it also
+/// reads back to its id (a damaged one is dropped so it is fetched again; one
+/// that storage could not read is fetched again too, and overwrites).
+async fn held_and_whole(odb: &ObjectDatabase, id: &Oid, check: bool) -> bool {
+    if check {
+        let Ok(_permit) = CHECK_PERMITS.acquire().await else {
+            return false;
+        };
+        ObjectDatabase::one_pass(odb.chunk_intact_or_drop(id))
+            .await
+            .unwrap_or(false)
+    } else {
+        odb.chunk_readable(id).await.unwrap_or(false)
     }
 }
 
@@ -1633,6 +1945,7 @@ async fn write_deferred_deltas(
         let mut still = Vec::new();
         let mut last: Option<(Oid, Oid, anyhow::Error)> = None;
         for (chunk_id, base_id, bytes) in pending {
+            crate::client::note_progress();
             if let Err(e) = odb.write_chunk_delta(&chunk_id, &base_id, &bytes).await {
                 last = Some((chunk_id, base_id, e));
                 still.push((chunk_id, base_id, bytes));
@@ -1687,6 +2000,18 @@ mod tests {
     use reqwest::StatusCode;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    /// #257: the server's delta was refused before it was stored, so nothing
+    /// here is damaged.
+    #[test]
+    fn a_refused_server_delta_is_not_damage_here() {
+        let e = anyhow::anyhow!("chunk x failed integrity check");
+        let id = takewhale_versioning::Oid::hash(b"x");
+        let text = deferred_failure_message(&e, true, &id, &id, 1);
+        assert!(!takewhale_versioning::is_damaged_data(&anyhow::anyhow!(
+            text
+        )));
+    }
 
     #[test]
     fn server_errors_and_throttling_are_transient() {
@@ -2420,5 +2745,133 @@ mod chunked_prefix_tests {
         body.extend_from_slice(&10_000_001u32.to_le_bytes());
         let err = read_chunked_prefix(&mut &body[..]).await.unwrap_err();
         assert!(err.to_string().contains("10000001 large files"), "{err}");
+    }
+}
+
+/// #236 (F4): a resumed clone deletes only what is damaged.
+#[cfg(test)]
+mod resume_scan_tests {
+    use super::scan_clone;
+    use std::sync::{Arc, Mutex};
+    use takewhale_storage::{StorageBackend, mock::MockBackend};
+    use takewhale_versioning::{
+        Commit, FileMode, ObjectDatabase, ObjectType, Oid, Signature, Tree, TreeEntry,
+    };
+
+    /// `get` of one key fails as a disk or network error would.
+    #[derive(Debug, Default)]
+    struct Flaky {
+        inner: MockBackend,
+        fail: Mutex<Option<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl StorageBackend for Flaky {
+        async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+            if self.fail.lock().unwrap().as_deref() == Some(key) {
+                anyhow::bail!("permission denied reading {key}");
+            }
+            self.inner.get(key).await
+        }
+        async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+            self.inner.put(key, data).await
+        }
+        async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+            self.inner.exists(key).await
+        }
+        async fn delete(&self, key: &str) -> anyhow::Result<()> {
+            self.inner.delete(key).await
+        }
+        async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+            self.inner.list_objects(prefix).await
+        }
+        async fn head(&self, key: &str) -> anyhow::Result<Option<u64>> {
+            self.inner.head(key).await
+        }
+    }
+
+    /// One commit of one file: `(storage, commit, tree, file)`.
+    async fn history() -> (Arc<Flaky>, Oid, Oid, Oid) {
+        let storage = Arc::new(Flaky::default());
+        let odb = ObjectDatabase::with_smart_compression(storage.clone(), 10);
+        let blob = odb
+            .write(ObjectType::Blob, &b"file data ".repeat(100))
+            .await
+            .unwrap();
+        let mut tree = Tree::new();
+        tree.add_entry(TreeEntry::new("a.txt".into(), FileMode::Regular, blob));
+        let tree = tree.write(&odb).await.unwrap();
+        let who = Signature::now("t".into(), "t@example.com".into());
+        let commit = Commit::new(tree, who.clone(), who, "c".into())
+            .write(&odb)
+            .await
+            .unwrap();
+        (storage, commit, tree, blob)
+    }
+
+    fn db(storage: &Arc<Flaky>) -> ObjectDatabase {
+        ObjectDatabase::with_smart_compression(storage.clone(), 10)
+    }
+
+    #[tokio::test]
+    async fn a_storage_error_stops_the_scan_and_keeps_the_object() {
+        let (storage, commit, tree, blob) = history().await;
+        for oid in [commit, tree, blob] {
+            let key = oid.to_hex();
+            *storage.fail.lock().unwrap() = Some(key.clone());
+            let err = scan_clone(&db(&storage), &commit, true)
+                .await
+                .err()
+                .expect("the scan must stop");
+            assert!(format!("{err:#}").contains("permission denied"), "{err:#}");
+            *storage.fail.lock().unwrap() = None;
+            assert!(storage.exists(&key).await.unwrap(), "deleted {key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sealed_object_without_its_key_is_kept() {
+        let (storage, commit, tree, blob) = history().await;
+        for oid in [commit, tree, blob] {
+            let key = oid.to_hex();
+            let plain = storage.get(&key).await.unwrap();
+            let sealed = takewhale_compression::SmartCompressor::new()
+                .with_key(takewhale_compression::EncryptionKey::from_bytes(vec![7; 32]).unwrap())
+                .seal_bytes(plain.clone())
+                .unwrap();
+            storage.put(&key, &sealed).await.unwrap();
+            let err = scan_clone(&db(&storage), &commit, true)
+                .await
+                .err()
+                .expect("the scan must stop");
+            assert!(format!("{err:#}").contains("no encryption key"), "{err:#}");
+            assert_eq!(storage.get(&key).await.unwrap(), sealed);
+            storage.put(&key, &plain).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_damaged_cut_or_empty_object_is_deleted() {
+        for damage in ["changed", "cut", "empty"] {
+            let (storage, commit, tree, blob) = history().await;
+            for oid in [blob, tree, commit] {
+                let key = oid.to_hex();
+                let mut bytes = storage.get(&key).await.unwrap();
+                match damage {
+                    "changed" => {
+                        let mid = bytes.len() / 2;
+                        bytes[mid] ^= 0xff;
+                    }
+                    "cut" => bytes.truncate(bytes.len() / 2),
+                    _ => bytes.clear(),
+                }
+                storage.put(&key, &bytes).await.unwrap();
+                let scan = scan_clone(&db(&storage), &commit, true)
+                    .await
+                    .unwrap_or_else(|e| panic!("{damage}: {e:#}"));
+                assert_eq!(scan.damaged, [oid], "{damage}");
+                assert!(!storage.exists(&key).await.unwrap(), "{damage}");
+            }
+        }
     }
 }

@@ -55,7 +55,7 @@ See [Environment Variables](../reference/environment.md) for the full list.
 Release files are on the GitHub releases page. Linux archives hold the `takewhale` program at the top level.
 
 ```bash
-VERSION="0.9.0-rc.1"
+VERSION="0.9.1-rc.1"
 curl -fsSL "https://github.com/winnyboy5/takewhale-core/releases/download/v${VERSION}/takewhale-${VERSION}-x86_64-linux.tar.gz" \
   | sudo tar xz -C /usr/local/bin takewhale
 takewhale --version
@@ -77,7 +77,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAKEWHALE_API_KEY: ${{ secrets.TAKEWHALE_API_KEY }}
-      VERSION: "0.9.0-rc.1"
+      VERSION: "0.9.1-rc.1"
     steps:
       - name: Install Takewhale
         run: |
@@ -102,7 +102,7 @@ jobs:
 check-assets:
   image: ubuntu:24.04
   variables:
-    VERSION: "0.9.0-rc.1"
+    VERSION: "0.9.1-rc.1"
   before_script:
     - apt-get update -qq && apt-get install -y -qq curl ca-certificates
     - curl -fsSL "https://github.com/winnyboy5/takewhale-core/releases/download/v${VERSION}/takewhale-${VERSION}-x86_64-linux.tar.gz" | tar xz -C /usr/local/bin takewhale

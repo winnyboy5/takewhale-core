@@ -3,7 +3,7 @@
 The desktop app is a window around the `takewhale` command line.
 Use it if you prefer buttons to typed commands. It works on the same repositories as the command line.
 
-> **Note:** The desktop app is a preview in the 0.9.0-rc.1 release candidate.
+> **Note:** The desktop app is a preview in the 0.9.1-rc.1 release candidate.
 
 Each button runs one `takewhale` command, so the results match the command line.
 The app sends data only to the remotes and servers you set up yourself.

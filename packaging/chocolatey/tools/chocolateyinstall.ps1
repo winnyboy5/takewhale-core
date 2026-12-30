@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $packageName = 'takewhale'
 $toolsDir = "$(Split-Path -parent $MyInvocation.MyCommand.Definition)"
-$version = '0.9.0-rc.1'
+$version = '0.9.1-rc.1'
 
 # No native ARM64 Windows build is published; Windows 11 on ARM runs the
 # x86_64 build under emulation, so every Windows machine gets that archive.

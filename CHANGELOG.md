@@ -7,7 +7,117 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [v0.9.0-rc.1] - unreleased (release candidate)
+## [v0.9.1-rc.1] - unreleased (release candidate)
+
+### Fixed
+- **`add` no longer stages a file it cannot read back.** After a failed or
+  killed `add`, a later `add` could reuse the file's list of pieces although a
+  piece was unreadable. The list is now reused only when every piece is
+  readable; otherwise the file is written again.
+- **Files with repeated or similar content take less space and time to add.**
+  Jobs that met the same piece at the same moment stored it twice, in full and
+  as a difference. A piece is now stored once. Measured: three PSD files take
+  202 MB instead of about 221 MB, the same on every run; six similar PSD files
+  take 56 MB instead of 77 MB, and 3 s instead of 12 s. Known limit: similar
+  files added together can still store a few pieces twice (at most about 5 MB
+  of 56 MB in that test).
+- **A sign-in goes only to the server it was saved for (#251).** The server
+  a command contacts now picks the sign-in, not the remote's name. A remote's
+  config token or API key is not sent to a push or fetch address on another
+  server. `auth` follows no redirects. `remote set-url` and `config set` of a
+  URL on another server remove the config token or API key and say so.
+  A push address on another server needs its own sign-in:
+  `takewhale auth login --server <push address>`. The same is true for a config
+  token of a remote with a `fetch` address on another server.
+- **A cut pull or clone no longer leaves a large file that looks complete
+  (#256).** A large file's list of pieces is stored only after every piece
+  is stored, so a cut leaves it to be fetched again.
+- **Merges find their base much faster on long histories (#237).** The time
+  now grows with the number of versions, not with its square.
+- **An interrupted `remote rename` says how to finish it (#251).** It names
+  the folders to move back.
+- **Delta levels 10 and 11 keep their savings on 8 MiB pieces too (#239).**
+- **`fsck --repair` writes the good copy before it moves anything healthy
+  (#257).** A failed write leaves the healthy difference in place. A piece's
+  repair no longer moves a file's difference of the same id.
+- **Adding a new file that shares a damaged piece under a broken difference
+  now replaces that piece (#257).** For a file already added, run
+  `takewhale fsck --repair`.
+- **A resumed clone fetches again a damaged piece it already holds (#257).**
+  Pieces on disk are read back, and one that fails its check is dropped and
+  downloaded again; a read error deletes nothing. A plain pull still only
+  checks that a piece is there; `fsck --repair` restores a damaged one.
+- **A damaged difference no longer takes a good full copy with it (#257).**
+  Only the damaged copy of a piece is removed. A damaged file or piece met by
+  `restore`, `checkout` or `pull` now says to run `takewhale fsck --repair`.
+- **A resumed clone deletes only damaged objects (#236).** A storage error or
+  a missing encryption key now stops the resume and deletes nothing.
+- **An encrypted clone can be resumed (#236).** A key that is not the
+  remote's, or does not open, stops the resume and keeps the download and the
+  key.
+- **An interrupted partial clone resumes too (#236, #257).** It fetches only
+  what is missing, keeps the left-out large files out, and fetches a damaged
+  piece again.
+- **`fsck --repair` heals a damaged difference of a piece (#257).** A damaged
+  difference of a whole file under 5 MB is reported, but not always repaired
+  yet. Then it stays where it is. If that version was pushed, a fresh clone from
+  the remote gets a good copy. A chunk list or a kind of difference written by a
+  newer version of Takewhale is not treated as damaged. A difference that only
+  rests on damaged data stays where it is.
+- **`add` uses much less memory (#239, #252).** Adding many small files no
+  longer holds a task for every file at once (100,000 files: 811 MB down to
+  392 MB). Differences between similar versions are now compressed at zstd
+  level 9 instead of 19. Measured against 0.9.0:
+  a 9.7 GB import peaks at 1.9-2.0 GB instead of 3.1-3.5 GB and takes about
+  half the time; a 75 MB PSD peaks at 0.55 GB instead of 1.24 GB, a 357 MB PSD
+  at 1.1 GB instead of 2.5 GB, a 1.3 GB video at 0.65 GB instead of 1.5 GB.
+  **This can store more:** about 1 % in the import, 4 to 9 % for the 357 MB PSD
+  with its version history (75 MB PSD: -3 to +1 %; video: the same). Set
+  `TAKEWHALE_DELTA_LEVEL=19` to get the old size back.
+  Pieces over 3 MiB (files over 100 MB use pieces of up to 8 MiB) get a
+  window that covers the whole piece, so they keep their savings at level
+  9: 20 small edits to an 8 MiB piece store under 1 KB, in about a quarter
+  of the time level 19 takes. Pieces over 6 MiB use a larger table, with
+  about 93 MB of compressor context per encode at 8 MiB (synthetic data).
+- **`download` with a full URL finds its remote by the remote's whole
+  address (#251).** A server behind a path prefix now works. In such a URL
+  `?` starts a query and `%XX` is decoded, so write a `?` in a file name as
+  `%3F`; a typed `%20` now means a space. A path with an encoded
+  `/` or NUL, or with a control character, is refused. A repository no
+  remote names, on a server with several remotes, gets that server's stored
+  sign-in (`TAKEWHALE_TOKEN` or the keychain).
+- **`remote rename` moves everything that names the remote (#251).** Tracking
+  branches, their reflogs, branches not downloaded yet and every branch's
+  upstream now move to the new name, and a rename that fails changes nothing.
+  `push`, `pull`, `fetch`, `lock` and `download` with no remote named use the
+  current branch's upstream remote, else `origin`. A remote name must now be
+  one folder name (no `/`, `\`, `:` and the like, no Windows reserved names).
+- **A clone that was cut off resumes with only what is missing (#236).** Run
+  `takewhale clone` again: with a server that has the new `structure-v1` mode,
+  the clone checks the hash of every object it already holds, fetches again
+  any that are damaged, and downloads only what is missing, so files damaged
+  by the cut no longer stay behind. Older servers still send everything again.
+- **Slow downloads are no longer stopped after an hour (#235).** `pull`, `fetch`
+  and `clone` now stop only when no data has arrived for
+  `TAKEWHALE_PULL_DEADLINE_SECS` (now 600 s), and the message says so and names
+  the setting. A slow download that keeps receiving data runs to the end.
+  `push` works the same way with `TAKEWHALE_PUSH_DEADLINE_SECS` (now 600 s
+  without data sent).
+- **One large clone no longer holds up other projects' clones (#234).** The
+  server tells clients how many batched downloads it serves at once, and a
+  client asks for no more than that. Slots are shared fairly between
+  projects: a project that already has a download in progress is answered
+  503 with `Retry-After` after waiting 30 s for another slot
+  (`TAKEWHALE_BATCH_GET_WAIT_SECS`), which the client waits out with jitter,
+  while a project with none waits its turn (up to 240 s). A client keeps
+  asking a busy server for up to 30 minutes since its last successful batch
+  before a pack falls back to single-chunk downloads. A client from before this change
+  still asks for 24 packs at once and may see some of them fall back to
+  single-chunk downloads, and on a busy server without presigned downloads it
+  may load slower: update the client, or raise
+  `TAKEWHALE_BATCH_GET_WAIT_SECS`.
+
+## [v0.9.0-rc.1] - 2026-12-27
 
 This release renames MediaGit to Takewhale. It adds partial clones, a user-wide
 author name and email, and a desktop app that uses plain words. It also fixes
@@ -3535,7 +3645,9 @@ throughput improvements, pack negotiation fixes, and several cloud-backend bug f
 - Dependency security audits in CI
 - Encryption at rest with Argon2 key derivation
 
-[Unreleased]: https://github.com/winnyboy5/mediagit-core/compare/v0.8.0-rc.1...HEAD
+[Unreleased]: https://github.com/winnyboy5/takewhale-core/compare/v0.9.1-rc.1...HEAD
+[v0.9.1-rc.1]: https://github.com/winnyboy5/takewhale-core/compare/v0.9.0-rc.1...v0.9.1-rc.1
+[v0.9.0-rc.1]: https://github.com/winnyboy5/takewhale-core/compare/v0.8.0-rc.1...v0.9.0-rc.1
 [v0.8.0-rc.1]: https://github.com/winnyboy5/mediagit-core/compare/v0.7.0-rc.1...v0.8.0-rc.1
 [v0.7.0-rc.1]: https://github.com/winnyboy5/mediagit-core/compare/v0.6.0-rc.1...v0.7.0-rc.1
 [v0.6.0-rc.1]: https://github.com/winnyboy5/mediagit-core/compare/v0.5.0-rc.1...v0.6.0-rc.1

@@ -26,7 +26,7 @@ takewhale --version
 To pick the version yourself, run the script with the `-Version` option:
 
 ```powershell
-& ([scriptblock]::Create((iwr -UseBasicParsing https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.ps1).Content)) -Version 0.9.0-rc.1
+& ([scriptblock]::Create((iwr -UseBasicParsing https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.ps1).Content)) -Version 0.9.1-rc.1
 ```
 
 > **Tip:** Use the `-Version` form if the plain script fails to find the right release. The newest release on the page can be a desktop app release.
@@ -36,7 +36,7 @@ To pick the version yourself, run the script with the `-Version` option:
 1. Download the archive:
 
    ```powershell
-   $url = "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-windows.zip"
+   $url = "https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/takewhale-0.9.1-rc.1-x86_64-windows.zip"
    Invoke-WebRequest -Uri $url -OutFile takewhale.zip
    ```
 

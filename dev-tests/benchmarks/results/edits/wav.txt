@@ -1,0 +1,6 @@
+v01: first mix: 3 min stereo, 48 kHz 24-bit
+v02: trim: last 10 s cut
+v03: volume: 10 s section turned down
+v04: insert: 5 s fill added at 1:00
+v05: punch-in: 4 s re-recorded
+v06: master gain -0.9 dB (every sample changes)

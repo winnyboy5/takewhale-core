@@ -1,0 +1,10 @@
+v01: first export: terrain (160k verts), 4 rock meshes, two PNG textures
+v02: sculpt: bump raised on the terrain (60x60 verts)
+v03: layout: rock1 moved (transform only)
+v04: texture paint: 300x300 px patch on the terrain texture
+v05: add: a new rock mesh
+v06: model: part of rock0 reshaped (5,000 verts)
+v07: sculpt: dip carved into the terrain
+v08: texture swap: rock texture replaced
+v09: layout: whole terrain lowered (transform only in GLB; every vertex line changes in OBJ)
+v10: texture paint: second patch

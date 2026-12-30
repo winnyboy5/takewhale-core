@@ -1,0 +1,8 @@
+v01: first comp render: 24 frames, 1920x1080 half-float, ZIP16
+v02: comp fix: an element (220x160 px) changed in every frame
+v03: re-render frames 1009-1014 only (relight)
+v04: extend: 6 frames added at the end
+v05: comp fix: the element recoloured in every frame
+v06: global grade: exposure +5% on every pixel of every frame
+v07: re-render frames 1001-1004 only (relight)
+v08: comp fix: element moved down 40 px in every frame

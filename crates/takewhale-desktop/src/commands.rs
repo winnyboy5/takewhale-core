@@ -2059,6 +2059,17 @@ mod tests {
             ]
         );
         assert!(download_argv("http://s:3000/proj/assets/logo.png", None, out).is_ok());
+        // A name with a space reaches the CLI percent-encoded (`downloadTarget`).
+        let encoded = "http://s:3000/proj/my%20art/caf%C3%A9%3F.png";
+        assert_eq!(
+            download_argv(encoded, None, out).unwrap().last().unwrap(),
+            encoded
+        );
+        assert!(bad(download_argv(
+            "http://s:3000/proj/my art.png",
+            None,
+            out
+        )));
         for p in [
             "--output=x",
             "../x",

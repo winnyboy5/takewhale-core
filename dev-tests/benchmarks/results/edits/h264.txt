@@ -1,0 +1,8 @@
+v01: first cut: 4 shots, 10 s, 1080p24 (H.264 CRF 18 export)
+v02: trim: last shot shortened by 1 s (H.264 CRF 18 export)
+v03: insert: a new 1 s shot in the middle (H.264 CRF 18 export)
+v04: title: lower-third title added over shot 2 (3 s) (H.264 CRF 18 export)
+v05: slip: shot 1 starts 1 s later in its source (H.264 CRF 18 export)
+v06: title: lower-third recoloured (H.264 CRF 18 export)
+v07: colour grade: every frame brightened 6% (H.264 CRF 18 export)
+v08: extend: a 2 s end shot added (H.264 CRF 18 export)

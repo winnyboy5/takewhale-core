@@ -7,7 +7,7 @@ This page shows how to install Takewhale on 64-bit ARM Linux. Examples are a Ras
 ## Quick install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 sh
+curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.1-rc.1 sh
 ```
 
 This installs `takewhale` in `/usr/local/bin`. It does not install `takewhale-server`. Use Homebrew or the archive below if you need the server too.
@@ -25,20 +25,20 @@ This installs `takewhale` and `takewhale-server`.
 1. Download the archive and its checksum:
 
    ```bash
-   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-aarch64-linux.tar.gz
-   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-aarch64-linux.tar.gz.sha256
+   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/takewhale-0.9.1-rc.1-aarch64-linux.tar.gz
+   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/takewhale-0.9.1-rc.1-aarch64-linux.tar.gz.sha256
    ```
 
 2. Check the download. You see `OK` when it matches:
 
    ```bash
-   sha256sum -c takewhale-0.9.0-rc.1-aarch64-linux.tar.gz.sha256
+   sha256sum -c takewhale-0.9.1-rc.1-aarch64-linux.tar.gz.sha256
    ```
 
 3. Unpack it and copy both programs onto your PATH:
 
    ```bash
-   tar xzf takewhale-0.9.0-rc.1-aarch64-linux.tar.gz
+   tar xzf takewhale-0.9.1-rc.1-aarch64-linux.tar.gz
    sudo install -m 755 takewhale takewhale-server /usr/local/bin/
    ```
 

@@ -13,12 +13,15 @@ export function breadcrumbs(rootLabel: string, path: string): Crumb[] {
 }
 
 /**
- * What `download` is told to fetch. It resolves bare paths against `origin`, so any other
- * http(s) remote is addressed by its full URL.
+ * What `download` is told to fetch. A bare path resolves against the current branch's remote,
+ * which may not be the one being browsed, so every http(s) remote, `origin` too, is addressed
+ * by its full URL (#251).
  */
 export function downloadTarget(remote: Pick<RemoteReport, 'name' | 'url'>, path: string): string {
-  if (remote.name === 'origin' || !/^https?:\/\//.test(remote.url)) return path
-  return `${remote.url.replace(/\/+$/, '')}/${path}`
+  if (!/^https?:\/\//.test(remote.url)) return path
+  // The CLI decodes `%XX` in a URL, and a URL holds no spaces.
+  const name = path.split('/').map(encodeURIComponent).join('/')
+  return `${remote.url.replace(/\/+$/, '')}/${name}`
 }
 
 /** Join a chosen folder and a file name with the folder's own separator. */

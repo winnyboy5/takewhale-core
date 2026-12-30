@@ -480,7 +480,7 @@ pub struct InitOutcome {
 ///
 /// Asks the storage itself: where objects live depends on the config and the
 /// repository namespace. Any error stops `key init`.
-async fn repo_has_objects(repo_root: &Path) -> Result<bool> {
+pub(crate) async fn repo_has_objects(repo_root: &Path) -> Result<bool> {
     let storage = crate::repo::create_storage_backend(repo_root).await?;
     let keys = storage
         .list_objects("")

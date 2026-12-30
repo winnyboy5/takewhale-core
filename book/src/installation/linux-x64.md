@@ -5,7 +5,7 @@ This page shows how to install Takewhale on a 64-bit Intel or AMD Linux computer
 ## Quick install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 sh
+curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.1-rc.1 sh
 ```
 
 This installs `takewhale` in `/usr/local/bin`. It does not install `takewhale-server`. Use Homebrew or the archive below if you need the server too.
@@ -25,20 +25,20 @@ Use this when you want both programs, or when you want to check the download fir
 1. Download the archive and its checksum:
 
    ```bash
-   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz
-   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-linux.tar.gz.sha256
+   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/takewhale-0.9.1-rc.1-x86_64-linux.tar.gz
+   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/takewhale-0.9.1-rc.1-x86_64-linux.tar.gz.sha256
    ```
 
 2. Check the download. You see `OK` when it matches:
 
    ```bash
-   sha256sum -c takewhale-0.9.0-rc.1-x86_64-linux.tar.gz.sha256
+   sha256sum -c takewhale-0.9.1-rc.1-x86_64-linux.tar.gz.sha256
    ```
 
 3. Unpack it and copy both programs onto your PATH:
 
    ```bash
-   tar xzf takewhale-0.9.0-rc.1-x86_64-linux.tar.gz
+   tar xzf takewhale-0.9.1-rc.1-x86_64-linux.tar.gz
    sudo install -m 755 takewhale takewhale-server /usr/local/bin/
    ```
 
@@ -101,7 +101,7 @@ If nothing prints, add `export PATH="/usr/local/bin:$PATH"` to `~/.bashrc` and o
 
 ```bash
 mkdir -p ~/.local/bin
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 INSTALL_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.1-rc.1 INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
 For more help, see [Troubleshooting](../guides/troubleshooting.md).

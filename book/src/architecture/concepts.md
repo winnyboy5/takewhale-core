@@ -148,7 +148,7 @@ Some objects stop being used, for example after you delete a branch. `takewhale 
 
 1. **Mark.** Takewhale walks every branch, tag and recent reflog entry and marks what is still used. Reflog entries count for 90 days by default (`TAKEWHALE_GC_REFLOG_HORIZON_DAYS`).
 2. **Sweep.** It deletes what is not marked.
-3. **Repack.** Only with `--repack`. It moves loose objects into packs and stores older versions as differences.
+3. **Repack.** Only with `--repack`. It moves loose objects into packs. Today it adds no differences for most files ([why](../cli/gc.md#what---repack-does)).
 
 Safety rules:
 

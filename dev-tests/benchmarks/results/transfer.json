@@ -1,0 +1,182 @@
+{
+ "glb": {
+  "versions_pushed_first": 9,
+  "history_plain_bytes": 173683164,
+  "local_repo_bytes": 21376584,
+  "push_history": {
+   "s": 0.44,
+   "wire_mb": 96.9,
+   "peak_mb": 143
+  },
+  "server_bytes_after_push": 92065700,
+  "clone_full": {
+   "s": 0.88,
+   "wire_mb": 108.5,
+   "peak_mb": 88
+  },
+  "clone_full_repo_bytes": 22498379,
+  "clone_partial": {
+   "s": 0.21,
+   "wire_mb": 12.3,
+   "peak_mb": 74
+  },
+  "clone_partial_repo_bytes": 12270642,
+  "new_version_plain_bytes": 19589628,
+  "push_one_version": {
+   "s": 0.06,
+   "wire_mb": 6.0,
+   "peak_mb": 26
+  },
+  "server_growth_one_version": 5235847,
+  "pull_one_version": {
+   "s": 0.15,
+   "wire_mb": 5.3,
+   "peak_mb": 59
+  },
+  "pulled_version_exact": true
+ },
+ "psd": {
+  "versions_pushed_first": 14,
+  "history_plain_bytes": 786887764,
+  "local_repo_bytes": 170888243,
+  "push_history": {
+   "s": 2.68,
+   "wire_mb": 528.3,
+   "peak_mb": 435
+  },
+  "server_bytes_after_push": 373175575,
+  "clone_full": {
+   "s": 5.22,
+   "wire_mb": 593.2,
+   "peak_mb": 289
+  },
+  "clone_full_repo_bytes": 205521175,
+  "clone_partial": {
+   "s": 0.71,
+   "wire_mb": 43.5,
+   "peak_mb": 161
+  },
+  "clone_partial_repo_bytes": 43275434,
+  "new_version_plain_bytes": 56716942,
+  "push_one_version": {
+   "s": 0.08,
+   "wire_mb": 4.0,
+   "peak_mb": 33
+  },
+  "server_growth_one_version": 3942443,
+  "pull_one_version": {
+   "s": 0.35,
+   "wire_mb": 4.0,
+   "peak_mb": 106
+  },
+  "pulled_version_exact": true
+ },
+ "prores": {
+  "versions_pushed_first": 7,
+  "history_plain_bytes": 1610366500,
+  "local_repo_bytes": 653708324,
+  "push_history": {
+   "s": 3.36,
+   "wire_mb": 1617.5,
+   "peak_mb": 628
+  },
+  "server_bytes_after_push": 1338648294,
+  "clone_full": {
+   "s": 5.41,
+   "wire_mb": 1616.7,
+   "peak_mb": 538
+  },
+  "clone_full_repo_bytes": 653706123,
+  "clone_partial": {
+   "s": 1.13,
+   "wire_mb": 234.6,
+   "peak_mb": 427
+  },
+  "clone_partial_repo_bytes": 233601298,
+  "new_version_plain_bytes": 280294569,
+  "push_one_version": {
+   "s": 0.24,
+   "wire_mb": 47.6,
+   "peak_mb": 68
+  },
+  "server_growth_one_version": 46736124,
+  "pull_one_version": {
+   "s": 0.87,
+   "wire_mb": 46.9,
+   "peak_mb": 111
+  },
+  "pulled_version_exact": true
+ },
+ "exr": {
+  "versions_pushed_first": 7,
+  "history_plain_bytes": 1376961084,
+  "local_repo_bytes": 675254849,
+  "push_history": {
+   "s": 1.96,
+   "wire_mb": 724.8,
+   "peak_mb": 227
+  },
+  "server_bytes_after_push": 721154538,
+  "clone_full": {
+   "s": 6.08,
+   "wire_mb": 893.1,
+   "peak_mb": 146
+  },
+  "clone_full_repo_bytes": 720969636,
+  "clone_partial": {
+   "s": 1.79,
+   "wire_mb": 216.1,
+   "peak_mb": 157
+  },
+  "clone_partial_repo_bytes": 215116117,
+  "new_version_plain_bytes": 215130682,
+  "push_one_version": {
+   "s": 0.44,
+   "wire_mb": 108.7,
+   "peak_mb": 99
+  },
+  "server_growth_one_version": 105700189,
+  "pull_one_version": {
+   "s": 1.47,
+   "wire_mb": 106.3,
+   "peak_mb": 157
+  },
+  "pulled_version_exact": true
+ },
+ "wav": {
+  "versions_pushed_first": 5,
+  "history_plain_bytes": 250560220,
+  "local_repo_bytes": 42521250,
+  "push_history": {
+   "s": 0.48,
+   "wire_mb": 170.1,
+   "peak_mb": 210
+  },
+  "server_bytes_after_push": 167955803,
+  "clone_full": {
+   "s": 2.01,
+   "wire_mb": 169.6,
+   "peak_mb": 200
+  },
+  "clone_full_repo_bytes": 43545680,
+  "clone_partial": {
+   "s": 0.66,
+   "wire_mb": 34.2,
+   "peak_mb": 105
+  },
+  "clone_partial_repo_bytes": 34072029,
+  "new_version_plain_bytes": 50400044,
+  "push_one_version": {
+   "s": 0.18,
+   "wire_mb": 33.5,
+   "peak_mb": 55
+  },
+  "server_growth_one_version": 33496722,
+  "pull_one_version": {
+   "s": 0.67,
+   "wire_mb": 33.6,
+   "peak_mb": 89
+  },
+  "pulled_version_exact": true
+ }
+}

@@ -9,4 +9,9 @@ export type ConfigReport = {
 /**
  * `get`, `set`, `unset` or `list`.
  */
-action: string, entries: Array<ConfigEntry>, };
+action: string, entries: Array<ConfigEntry>, 
+/**
+ * `set` of a remote URL on another server: the origin whose config token
+ * or API key was removed from the remote.
+ */
+sign_in_removed?: string, };

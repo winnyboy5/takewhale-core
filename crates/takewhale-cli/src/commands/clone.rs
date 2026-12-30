@@ -287,52 +287,76 @@ impl CloneCmd {
         // C5: an interrupted clone leaves a directory behind. Adopt it and
         // resume — but ONLY if this clone is what created it, which the
         // in-progress marker is the proof of. Anything else still bails.
+        let same_source = |marker: &CloneMarker| {
+            if marker.url != self.url || marker.branch != branch {
+                anyhow::bail!(
+                    "Destination path '{}' holds an interrupted clone of a DIFFERENT \
+                     source ({} @ {}).\n  Remove it, or re-run with the same URL and \
+                     branch to resume it.",
+                    target_dir.display(),
+                    output::bare_url(&marker.url),
+                    marker.branch
+                );
+            }
+            Ok(())
+        };
         let (resuming, keep_dir) = match read_clone_marker(&target_dir) {
             Some(marker) => {
-                if marker.url != self.url || marker.branch != branch {
-                    anyhow::bail!(
-                        "Destination path '{}' holds an interrupted clone of a DIFFERENT \
-                         source ({} @ {}).\n  Remove it, or re-run with the same URL and \
-                         branch to resume it.",
-                        target_dir.display(),
-                        output::bare_url(&marker.url),
-                        marker.branch
-                    );
-                }
-                if !self.quiet() {
-                    println!(
-                        "{} Resuming interrupted clone in '{}' (already-downloaded objects \
-                         are skipped)",
-                        style("↻").cyan().bold(),
-                        target_dir.display()
-                    );
-                }
-                // #154: settings from the interrupted attempt are written
-                // again below only if this run asks for them.
-                takewhale_versioning::partial::remove(&target_dir)?;
-                takewhale_versioning::SparseFilter::remove(&target_dir)?;
+                same_source(&marker)?;
                 (true, true)
             }
             None => (false, is_empty_existing_dir(&target_dir)?),
         };
 
+        std::fs::create_dir_all(&target_dir).context("Failed to create target directory")?;
+        // Only the holder of this lock writes into the folder, until the
+        // clone is finished. A refusal here must clean up nothing.
+        crate::chunks_lock::command(&target_dir).await?;
+        // What was seen before the lock may have changed while waiting for it.
+        if resuming {
+            let Some(marker) = read_clone_marker(&target_dir) else {
+                anyhow::bail!(
+                    "the clone in '{}' has just been finished or removed by another run",
+                    target_dir.display()
+                );
+            };
+            same_source(&marker)?;
+            if !self.quiet() {
+                println!(
+                    "{} Resuming interrupted clone in '{}' (already-downloaded objects \
+                     are skipped)",
+                    style("↻").cyan().bold(),
+                    target_dir.display()
+                );
+            }
+            // #154: settings from the interrupted attempt are written
+            // again below only if this run asks for them.
+            takewhale_versioning::partial::remove(&target_dir)?;
+            takewhale_versioning::SparseFilter::remove(&target_dir)?;
+        } else if target_dir.join(".takewhale/config.toml").exists() {
+            anyhow::bail!(
+                "Destination path '{}' was just filled by another run",
+                target_dir.display()
+            );
+        }
+
         // Create progress tracker and stats (matching pull.rs pattern)
         let mut stats = OperationStats::for_operation("clone");
         let progress = ProgressTracker::new(self.quiet());
 
-        // Step 1: Create directory
+        // Step 1: Create directory (done above, under the lock)
         let init_spinner = progress.spinner("Creating directory...");
-        std::fs::create_dir_all(&target_dir).context("Failed to create target directory")?;
 
-        // C5: has anything worth keeping landed yet?
+        // C5: has anything worth keeping landed yet? A resume starts with the
+        // earlier download, which no failure may remove.
         //
-        // Set just before bulk transfer starts — i.e. after the URL, the
+        // Otherwise set just before bulk transfer starts — i.e. after the URL, the
         // credentials and the repo's existence have all been validated by
         // `get_refs`. A failure BEFORE this point is a setup failure with no
         // downloaded data behind it, and wiping is still the right answer
         // (a bad URL should not leave a stub directory the next attempt then
         // refuses). A failure AFTER it may have gigabytes behind it.
-        let data_phase = std::sync::atomic::AtomicBool::new(false);
+        let data_phase = std::sync::atomic::AtomicBool::new(resuming);
 
         // Steps 2-9 can all fail (network, refs, checkout) after target_dir
         // has been created. Wrap them so a failure with nothing behind it
@@ -462,8 +486,12 @@ url = "{}"
                 phase = "resolving-credentials",
                 "clone: resolving credentials"
             );
-            let (mut credentials, cred_source) =
-                crate::repo::resolve_credentials_tiered(&target_dir, &clone_config, "origin");
+            let (mut credentials, cred_source) = crate::repo::resolve_credentials_tiered(
+                &target_dir,
+                &clone_config,
+                "origin",
+                &self.url,
+            );
             let mut client = takewhale_protocol::ProtocolClient::new(self.url.clone())
                 .with_credentials(credentials.clone());
 
@@ -475,23 +503,20 @@ url = "{}"
             tracing::debug!(phase = "get-refs", "clone: requesting info/refs");
             let mut remote_refs = match client.get_refs().await {
                 Ok(r) => r,
-                Err(e)
-                    if crate::repo::invalidate_on_unauthorized(
+                Err(e) if crate::repo::invalidate_on_unauthorized(&self.url, cred_source, &e) => {
+                    credentials = crate::repo::resolve_credentials(
+                        &target_dir,
                         &clone_config,
                         "origin",
-                        cred_source,
-                        &e,
-                    ) =>
-                {
-                    credentials =
-                        crate::repo::resolve_credentials(&target_dir, &clone_config, "origin");
+                        &self.url,
+                    );
                     client = takewhale_protocol::ProtocolClient::new(self.url.clone())
                         .with_credentials(credentials.clone());
                     client.get_refs().await?
                 }
                 Err(e) => return Err(e),
             };
-            crate::repo::remember_credentials(&clone_config, "origin", &credentials);
+            crate::repo::remember_credentials(&self.url, &credentials);
             super::fetch::drop_bad_ref_names(&mut remote_refs.refs);
             let mut client = client.with_partial(self.partial);
             if self.partial {
@@ -532,9 +557,25 @@ url = "{}"
                 phase = "get-encryption-key",
                 "clone: refs received; asking for escrowed key"
             );
-            if let takewhale_protocol::client::escrow::EscrowedKey::Present(key) =
+            if resuming && crate::encryption::has_key(&target_dir) {
+                // #236: the first attempt stored the key. It is used again,
+                // never written again.
+                crate::encryption::verify_remote_key_compatible(&target_dir, &client).await?;
+                if let Some(repo_key) = crate::encryption::load_repo_key(&target_dir)? {
+                    takewhale_compression::set_process_key(&target_dir, repo_key)
+                        .context("installing the cloned repository's at-rest encryption key")?;
+                }
+            } else if let takewhale_protocol::client::escrow::EscrowedKey::Present(key) =
                 client.get_encryption_key().await?
             {
+                if resuming && crate::encryption::repo_has_objects(&target_dir).await? {
+                    anyhow::bail!(
+                        "this folder holds downloaded data but no encryption key, and the \
+                         remote is encrypted. Delete '{}' and clone again, or first put back \
+                         its .takewhale/encryption-key if you removed it.",
+                        target_dir.display()
+                    );
+                }
                 let source = crate::encryption::adopt_repo_key(&target_dir, &key)?;
                 let repo_key =
                     takewhale_security::encryption::EncryptionKey::from_bytes(key.to_vec())
@@ -622,7 +663,18 @@ url = "{}"
             // Shared `chunks.lock` from the first chunk-exists check to the last
             // manifest write; dropped before any auto-gc.
             let chunks_lock = crate::chunks_lock::shared(&target_dir).await?;
-            let chunked_oids = if self.partial {
+            let chunked_oids = if resuming
+                && remote_refs
+                    .capabilities
+                    .iter()
+                    .any(|c| c == takewhale_protocol::CAPABILITY_STRUCTURE)
+            {
+                // #236: ask only for what the interrupted attempt did not
+                // store (or stored damaged), not for everything again.
+                let tip = takewhale_versioning::Oid::from_hex(&remote_ref.oid)
+                    .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
+                client.resume_clone_objects(&odb, &tip).await?
+            } else if self.partial {
                 client
                     .download_pack_streaming_filtered(
                         &odb,
@@ -705,7 +757,10 @@ url = "{}"
                 let chunk_pb = progress.download_bar("Downloading large files", 0);
 
                 let chunk_pb_ref = chunk_pb.clone();
-                let download = client.download_chunked_objects(
+                // #257: a resumed clone reads back the chunks it already
+                // has, so one damaged before the cut is fetched again.
+                let download = client.download_chunked_objects_with(
+                    resuming,
                     &odb,
                     &chunked_oids,
                     move |bytes_done, bytes_total, msg| {
@@ -880,6 +935,8 @@ url = "{}"
 
             // Best-effort auto-gc: clones can leave stale partial objects from
             // failed transfers; this trims them silently when significant.
+            // It lets the command lock go, so the marker goes first.
+            clear_clone_marker(&target_dir);
             let _ = crate::auto_gc::maybe_run(&target_dir, crate::auto_gc::TriggerMode::PostClone)
                 .await;
 
@@ -912,6 +969,11 @@ url = "{}"
                 // Setup failure — bad URL, auth, no such repo. Nothing was
                 // downloaded, so leaving a stub the next attempt refuses would
                 // be strictly worse than cleaning up. Unchanged behaviour.
+                // The marker goes first, so that a waiting resume does not
+                // start in a folder that is being deleted.
+                clear_clone_marker(&target_dir);
+                // Windows may not delete a folder with the open lock file.
+                crate::chunks_lock::release_command();
                 remove_clone_dir(&target_dir, keep_dir);
                 if !output::machine_mode() {
                     println!("cleaned up partial clone at {}", target_dir.display());

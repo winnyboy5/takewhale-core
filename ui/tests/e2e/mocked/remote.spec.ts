@@ -128,7 +128,7 @@ test.describe('Remote Browser: preview and download', () => {
     await entry(page, 'hero.png').click()
     await expect(pane(page).getByRole('img', { name: 'Preview of hero.png' })).toBeVisible()
     await expect(pane(page)).toContainText('hero.png')
-    expect((await ipcCalls(page, 'repo_download_preview'))[0]!.args).toMatchObject({ repo: '/repos/hero-film', remotePath: 'hero.png', gitRef: null })
+    expect((await ipcCalls(page, 'repo_download_preview'))[0]!.args).toMatchObject({ repo: '/repos/hero-film', remotePath: 'https://takewhale.studio.example/hero-film/hero.png', gitRef: null })
     await expectNoAxeViolations(page)
   })
 
@@ -173,7 +173,7 @@ test.describe('Remote Browser: preview and download', () => {
     await entry(page, 'video/shot_010.mp4').click()
     await pane(page).getByRole('button', { name: 'Download to…' }).click()
     await expect.poll(async () => (await ipcCalls(page, 'repo_download')).map((c) => c.args)).toMatchObject([
-      { repo: '/repos/hero-film', remotePath: 'video/shot_010.mp4', gitRef: null, output: `${OUT}/shot_010.mp4` },
+      { repo: '/repos/hero-film', remotePath: 'https://takewhale.studio.example/hero-film/video/shot_010.mp4', gitRef: null, output: `${OUT}/shot_010.mp4` },
     ])
     await expect(page.getByText('Download shot_010.mp4').first()).toBeVisible()
   })

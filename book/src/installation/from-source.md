@@ -77,7 +77,7 @@ takewhale --version
 takewhale-server --version
 ```
 
-Both print `0.9.0-rc.1` for this release.
+Both print `0.9.1-rc.1` for this release.
 
 ## Build for another system
 

@@ -37,8 +37,9 @@ pub struct WantEntry {
     /// Objects the client claims to already have — used to prune the server's
     /// pack walk so fetches only ship the delta.
     pub have_list: Vec<String>,
-    /// Object filter the client asked for (#154): `None`, or
-    /// `takewhale_protocol::FILTER_LARGE`, already validated by
+    /// Object filter the client asked for: `None`,
+    /// `takewhale_protocol::FILTER_LARGE` (#154) or
+    /// `takewhale_protocol::FILTER_STRUCTURE` (#236), already validated by
     /// `request_objects`.
     pub filter: Option<String>,
     pub created_at: Instant,

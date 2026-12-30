@@ -1303,6 +1303,26 @@ pub async fn presign_pack_downloads(
     Ok(Json(entries.into_iter().collect()))
 }
 
+/// The route for [`presign_pack_downloads`]: its answer plus
+/// [`takewhale_protocol::HEADER_BATCH_GET_SLOTS`] (#234), so a client that
+/// falls back to `batch-get` asks for no more packs at once than are served.
+pub async fn presign_pack_downloads_route(
+    path: Path<String>,
+    state: State<Arc<AppState>>,
+    auth_user: Option<Extension<AuthUser>>,
+    req: Json<PresignPackDownloadRequest>,
+) -> Result<Response, StatusCode> {
+    let answer = presign_pack_downloads(path, state, auth_user, req).await?;
+    Ok((
+        [(
+            takewhale_protocol::HEADER_BATCH_GET_SLOTS,
+            crate::handlers::chunks::batch_get_slots().to_string(),
+        )],
+        answer,
+    )
+        .into_response())
+}
+
 #[derive(serde::Deserialize)]
 pub struct VerifyObjectsRequest {
     oids: Vec<String>,
@@ -2994,6 +3014,29 @@ mod presign_pack_downloads_verification_tests {
             reads_per_pass,
             "a push's own verification and a racing presign's verification of the SAME \
              pack must share one in-flight pass ({reads_per_pass} reads), not run it twice"
+        );
+    }
+
+    /// #234: the presign route tells the client how many batch-gets the
+    /// server serves at once.
+    #[tokio::test]
+    async fn presign_route_advertises_the_batch_get_slots() {
+        let repo = "test-repo".to_string();
+        let (_tmp, state, _repo_path) = setup(&repo).await;
+        let resp = presign_pack_downloads_route(
+            Path(repo),
+            State(state),
+            None,
+            Json(PresignPackDownloadRequest {
+                pack_ids: vec!["d".repeat(64)],
+            }),
+        )
+        .await
+        .expect("route");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()[takewhale_protocol::HEADER_BATCH_GET_SLOTS],
+            crate::handlers::chunks::batch_get_slots().to_string()
         );
     }
 

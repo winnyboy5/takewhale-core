@@ -187,7 +187,7 @@ by default, so set the entry point to the server.
 ```yaml
 services:
   takewhale:
-    image: ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
+    image: ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1
     entrypoint: ["takewhale-server"]
     command: ["--config", "/etc/takewhale/takewhale-server.toml",
               "--host", "0.0.0.0", "--data-dir", "/data"]

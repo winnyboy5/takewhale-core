@@ -29,6 +29,13 @@ pub struct RefsResponse {
 /// and send everything.
 pub const CAPABILITY_PARTIAL: &str = "partial-v1";
 
+/// Response header on `POST /packs/presign-download-urls` (#234): how many
+/// `POST /packs/batch-get` requests the server serves at once, for all
+/// repositories together. A client keeps at most this many in flight, so a
+/// clone of another project gets a slot after one pack, not after a queue of
+/// them. Absent from an older server, which served 4.
+pub const HEADER_BATCH_GET_SLOTS: &str = "x-takewhale-batch-get-slots";
+
 /// The one filter `partial-v1` defines: leave out every large blob (stored
 /// in chunks, or as a difference whose size is recorded) that the client did
 /// not name as a want. Commits, trees, tags and small blobs are always sent.
@@ -38,6 +45,16 @@ pub const CAPABILITY_PARTIAL: &str = "partial-v1";
 /// client asks for it by its own id when it needs it. The server does not
 /// read a left-out blob at all.
 pub const FILTER_LARGE: &str = "large";
+
+/// Capability a server advertises when `POST /objects/want` takes
+/// [`FILTER_STRUCTURE`] (#236).
+pub const CAPABILITY_STRUCTURE: &str = "structure-v1";
+
+/// Filter for a resumed clone (#236): send only commits and trees (and tags),
+/// no file contents. The client then works out which files it still lacks and
+/// asks for them by id. The server follows only tree entries that are
+/// folders, so it never reads a file to answer.
+pub const FILTER_STRUCTURE: &str = "structure";
 
 /// Request for POST /objects/want
 #[derive(Serialize, Deserialize, Debug, Clone)]

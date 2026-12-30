@@ -1,0 +1,128 @@
+{
+ "glb": {
+  "versions": 10,
+  "plain_total": 193272792,
+  "lfs": {
+   "repo_bytes": 193309709,
+   "add_commit_s": 3.3
+  },
+  "git": {
+   "repo_bytes": 129601986,
+   "add_commit_s": 6.6,
+   "gc_s": 6.8,
+   "repo_bytes_after_gc": 21904130
+  }
+ },
+ "wav": {
+  "versions": 6,
+  "plain_total": 300960264,
+  "lfs": {
+   "repo_bytes": 300993692,
+   "add_commit_s": 3.1
+  },
+  "git": {
+   "repo_bytes": 228318949,
+   "add_commit_s": 10.3,
+   "gc_s": 14.2,
+   "repo_bytes_after_gc": 81937442
+  }
+ },
+ "psd": {
+  "versions": 15,
+  "plain_total": 843604706,
+  "lfs": {
+   "repo_bytes": 843645981,
+   "add_commit_s": 7.5
+  },
+  "git": {
+   "repo_bytes": 610676660,
+   "add_commit_s": 28.8,
+   "gc_s": 62.7,
+   "repo_bytes_after_gc": 93347160
+  }
+ },
+ "tiff": {
+  "versions": 10,
+  "plain_total": 720016560,
+  "lfs": {
+   "repo_bytes": 720053464,
+   "add_commit_s": 5.8
+  },
+  "git": {
+   "repo_bytes": 705903369,
+   "add_commit_s": 30.7,
+   "gc_s": 33.5,
+   "repo_bytes_after_gc": 158125548
+  }
+ },
+ "jpg": {
+  "versions": 10,
+  "plain_total": 24253516,
+  "lfs": {
+   "repo_bytes": 24290425,
+   "add_commit_s": 2.6
+  },
+  "git": {
+   "repo_bytes": 23983107,
+   "add_commit_s": 2.8,
+   "gc_s": 2.4,
+   "repo_bytes_after_gc": 16214898
+  }
+ },
+ "h264": {
+  "versions": 8,
+  "plain_total": 37091029,
+  "lfs": {
+   "repo_bytes": 37126192,
+   "add_commit_s": 2.3
+  },
+  "git": {
+   "repo_bytes": 37057299,
+   "add_commit_s": 2.6,
+   "gc_s": 1.9,
+   "repo_bytes_after_gc": 14982653
+  }
+ },
+ "obj": {
+  "versions": 7,
+  "plain_total": 155128583,
+  "lfs": {
+   "repo_bytes": 155162894,
+   "add_commit_s": 2.6
+  },
+  "git": {
+   "repo_bytes": 42937428,
+   "add_commit_s": 4.1,
+   "gc_s": 6.6,
+   "repo_bytes_after_gc": 6479338
+  }
+ },
+ "exr": {
+  "versions": 8,
+  "plain_total": 1592091766,
+  "lfs": {
+   "repo_bytes": 1104513416,
+   "add_commit_s": 7.8
+  },
+  "git": {
+   "repo_bytes": 1104781929,
+   "add_commit_s": 38.1,
+   "gc_s": 50.4,
+   "repo_bytes_after_gc": 581881093
+  }
+ },
+ "prores": {
+  "versions": 8,
+  "plain_total": 1890661069,
+  "lfs": {
+   "repo_bytes": 1890696242,
+   "add_commit_s": 7.4
+  },
+  "git": {
+   "repo_bytes": 1883971704,
+   "add_commit_s": 68.0,
+   "gc_s": 104.0,
+   "repo_bytes_after_gc": 538771387
+  }
+ }
+}

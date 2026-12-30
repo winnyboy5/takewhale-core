@@ -7,7 +7,7 @@ This page shows how to install Takewhale on a Mac with an Intel chip. For other 
 ## Quick install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 sh
+curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.1-rc.1 sh
 ```
 
 The script picks the build for your chip. It installs `takewhale` in `/usr/local/bin` and asks for your password when it needs to. It does not install `takewhale-server`.
@@ -25,20 +25,20 @@ This installs `takewhale` and `takewhale-server`. If `brew` cannot find the form
 1. Download the archive and its checksum:
 
    ```bash
-   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-macos.tar.gz
-   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/takewhale-0.9.0-rc.1-x86_64-macos.tar.gz.sha256
+   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/takewhale-0.9.1-rc.1-x86_64-macos.tar.gz
+   curl -fLO https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/takewhale-0.9.1-rc.1-x86_64-macos.tar.gz.sha256
    ```
 
 2. Check the download. You see `OK` when it matches:
 
    ```bash
-   shasum -a 256 -c takewhale-0.9.0-rc.1-x86_64-macos.tar.gz.sha256
+   shasum -a 256 -c takewhale-0.9.1-rc.1-x86_64-macos.tar.gz.sha256
    ```
 
 3. Unpack it and copy both programs onto your PATH:
 
    ```bash
-   tar xzf takewhale-0.9.0-rc.1-x86_64-macos.tar.gz
+   tar xzf takewhale-0.9.1-rc.1-x86_64-macos.tar.gz
    sudo mkdir -p /usr/local/bin
    sudo install -m 755 takewhale takewhale-server /usr/local/bin/
    ```

@@ -318,8 +318,15 @@ async fn restore_from_remote(
             return;
         }
     };
-    let name = if config.remotes.contains_key("origin") {
-        "origin".to_string()
+    // A partial clone's own remote, then the branch's (else `origin`).
+    let recorded = takewhale_versioning::partial::load(repo_path).map(|p| p.remote);
+    let branch = crate::repo::default_remote(repo_path).await;
+    let named = recorded
+        .into_iter()
+        .chain([branch])
+        .find(|n| config.remotes.contains_key(n));
+    let name = if let Some(name) = named {
+        name
     } else if config.remotes.len() == 1 {
         config.remotes.keys().next().cloned().unwrap_or_default()
     } else if config.remotes.is_empty() {
@@ -336,8 +343,9 @@ async fn restore_from_remote(
             return;
         }
     };
-    let client = takewhale_protocol::ProtocolClient::new(url)
-        .with_credentials(crate::repo::resolve_credentials(repo_path, &config, &name));
+    let client = takewhale_protocol::ProtocolClient::new(url.clone()).with_credentials(
+        crate::repo::resolve_credentials(repo_path, &config, &name, &url),
+    );
     let refs = match client.get_refs().await {
         Ok(r) => r.refs,
         Err(e) => {
@@ -373,6 +381,8 @@ async fn restore_from_remote(
             return;
         }
     };
+    // Then a quarantined piece was perhaps never asked for.
+    let mut download_failed = false;
     for branch in branches {
         match client.pull_streaming(&odb, &branch, vec![]).await {
             Ok(chunked) if !chunked.is_empty() => {
@@ -381,31 +391,58 @@ async fn restore_from_remote(
                     .await
                 {
                     note(&describe_remote_error(&name, &e));
+                    download_failed = true;
                     break;
                 }
             }
             Ok(_) => {}
             Err(e) => {
                 note(&describe_remote_error(&name, &e));
+                download_failed = true;
                 break;
             }
         }
-        let mut healthy = Vec::new();
-        for oid in done.lost_oids() {
-            if repair.is_healthy(&oid).await {
-                healthy.push(oid);
-            }
-        }
-        done.mark_restored(&healthy);
+        repair.mark_healed(done).await;
         restore_removed_refs(&refdb, &odb, done).await;
         if done.lost_oids().is_empty() && done.refs_removed.is_empty() {
             return;
         }
     }
-    if !done.lost_oids().is_empty() {
+    // A difference kept in place gets its missing base, or is replaced by the
+    // piece itself, if the server has it.
+    let mut unfetched = Vec::new();
+    for oid in done.kept.clone() {
+        for id in repair.wanted_pieces(done, &oid).await {
+            if repair.reads_back(done, &oid).await {
+                break;
+            }
+            let wire = match client.download_chunk(&id).await {
+                Ok(wire) => wire,
+                Err(e) => {
+                    let absent = e
+                        .downcast_ref::<takewhale_protocol::http_error::HttpError>()
+                        .is_some_and(|h| h.status == 404);
+                    if !absent {
+                        let why = describe_remote_error(&name, &e);
+                        note(&format!("Piece {id} could not be fetched: {why}"));
+                        unfetched.extend([oid, id]);
+                    }
+                    continue;
+                }
+            };
+            if let Err(e) = repair.accept_piece(&id, &wire).await {
+                done.errors
+                    .push(format!("{id}: could not be stored: {e:#}"));
+            }
+        }
+    }
+    repair.mark_healed(done).await;
+    let mut without = done.lost_oids();
+    without.retain(|o| !unfetched.contains(o));
+    if !without.is_empty() && !download_failed {
         note(&format!(
             "The server for '{name}' did not have a good copy of {} object(s).",
-            done.lost_oids().len()
+            without.len()
         ));
     }
 }
@@ -510,6 +547,7 @@ impl FsckCmd {
             if !self.dry_run
                 && (!done.unrestorable_files.is_empty()
                     || !done.quarantined.is_empty()
+                    || !done.kept.is_empty()
                     || !done.refs_removed.is_empty())
             {
                 restore_from_remote(&repo_path, &takewhale_dir, &repair, &mut done).await;
@@ -800,6 +838,13 @@ impl FsckCmd {
         }
         for e in &o.errors {
             println!("{} {e}", style("✖").red().bold());
+        }
+        if !o.kept.is_empty() {
+            println!(
+                "{} Left {} piece(s) in place: they rest on damaged or missing data.",
+                style("•").dim(),
+                o.kept.len()
+            );
         }
         if !o.unrestorable_files.is_empty() {
             println!(

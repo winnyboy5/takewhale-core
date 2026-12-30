@@ -93,6 +93,7 @@ impl ObjectDatabase {
             ))),
             base_chunk_cache: build_base_chunk_cache(),
             delta_written_pairs: Arc::new(Mutex::new(crate::odb::DeltaGraph::default())),
+            piece_locks: crate::odb::new_piece_locks(),
             pack_membership: Arc::new(RwLock::new(None)),
             decode_budget: chunks::InflightBudget::new(DECODE_BUDGET_BYTES),
             fetcher: super::promised::process_fetcher(),
@@ -142,6 +143,7 @@ impl ObjectDatabase {
             ))),
             base_chunk_cache: build_base_chunk_cache(),
             delta_written_pairs: Arc::new(Mutex::new(crate::odb::DeltaGraph::default())),
+            piece_locks: crate::odb::new_piece_locks(),
             pack_membership: Arc::new(RwLock::new(None)),
             decode_budget: chunks::InflightBudget::new(DECODE_BUDGET_BYTES),
             fetcher: super::promised::process_fetcher(),
@@ -177,6 +179,7 @@ impl ObjectDatabase {
             ))),
             base_chunk_cache: build_base_chunk_cache(),
             delta_written_pairs: Arc::new(Mutex::new(crate::odb::DeltaGraph::default())),
+            piece_locks: crate::odb::new_piece_locks(),
             pack_membership: Arc::new(RwLock::new(None)),
             decode_budget: chunks::InflightBudget::new(DECODE_BUDGET_BYTES),
             fetcher: super::promised::process_fetcher(),
@@ -249,6 +252,7 @@ impl ObjectDatabase {
             ))),
             base_chunk_cache: build_base_chunk_cache(),
             delta_written_pairs: Arc::new(Mutex::new(crate::odb::DeltaGraph::default())),
+            piece_locks: crate::odb::new_piece_locks(),
             pack_membership: Arc::new(RwLock::new(None)),
             decode_budget: chunks::InflightBudget::new(DECODE_BUDGET_BYTES),
             fetcher: super::promised::process_fetcher(),
@@ -287,6 +291,7 @@ impl ObjectDatabase {
             ))),
             base_chunk_cache: build_base_chunk_cache(),
             delta_written_pairs: Arc::new(Mutex::new(crate::odb::DeltaGraph::default())),
+            piece_locks: crate::odb::new_piece_locks(),
             pack_membership: Arc::new(RwLock::new(None)),
             decode_budget: chunks::InflightBudget::new(DECODE_BUDGET_BYTES),
             fetcher: super::promised::process_fetcher(),
@@ -841,6 +846,7 @@ impl ObjectDatabase {
     /// when you want to force a fresh read from storage.
     pub async fn invalidate_cache(&self, oid: &Oid) {
         self.cache.invalidate(oid).await;
+        self.base_chunk_cache.invalidate(oid).await;
     }
 
     /// Delete a loose object's storage entry and drop it from the cache.

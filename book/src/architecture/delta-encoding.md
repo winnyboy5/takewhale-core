@@ -78,7 +78,7 @@ Each delta starts with two bytes that name its format.
 
 | Format | First bytes | How it works | Used by |
 |--------|-------------|--------------|---------|
-| ZD | `5A 44` | zstd with the base as a dictionary, level 19 | Chunk and small-file deltas at `add` |
+| ZD | `5A 44` | zstd with the base as a dictionary, level 9 (`TAKEWHALE_DELTA_LEVEL`); pieces over 3 MiB get a window covering the whole piece | Chunk and small-file deltas at `add` |
 | XP | `58 50` | XOR of the float bytes against the base, then zstd level 3 | `.safetensors` with `TAKEWHALE_TENSOR_DELTA=1` |
 | ZP | `5A 50` | zstd with the base as a prefix, level 3, long-distance matching | `gc --repack` |
 
@@ -118,7 +118,7 @@ When a new chunk delta would go past the limit, Takewhale builds it against the 
 |---------|--------------|---------|
 | `takewhale add --no-delta` | Stores every piece whole for this `add` | Deltas on |
 | `TAKEWHALE_DELTA_ENABLED=0` | Same as `--no-delta`, for every `add` | Deltas on |
-| `TAKEWHALE_DELTA_LEVEL` | zstd level for ZD deltas, 1 to 22 | 19 |
+| `TAKEWHALE_DELTA_LEVEL` | zstd level for ZD deltas, 1 to 22 | 9 |
 | `TAKEWHALE_TENSOR_DELTA=1` | XP deltas for `.safetensors` | Off |
 | `TAKEWHALE_PHASH=0` | Stops picture-likeness matching, used to find bases for JPEG, PNG, WebP and TIFF | On |
 | `TAKEWHALE_CHUNK_CACHE_BYTES` | Memory for bases during one `add` | 128 MiB |
@@ -129,7 +129,7 @@ When a new chunk delta would go past the limit, Takewhale builds it against the 
 
 - `gc` keeps every base that a used chunk delta needs.
 - `gc` does not rebuild chains of chunk deltas.
-- `gc --repack` stores older versions as ZP differences. See [Object Database](./odb.md) for the rules on big files.
+- `gc --repack` can store older versions as ZP differences. Today it adds no differences for most files ([why](../cli/gc.md#what---repack-does)).
 
 ## Measured results
 

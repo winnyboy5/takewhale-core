@@ -1021,6 +1021,12 @@ pub struct ObjectDatabase {
     /// on-disk one. All storage IO happens outside the lock.
     delta_written_pairs: Arc<Mutex<DeltaGraph>>,
 
+    /// One lock per piece id, so that two jobs do not both find a piece
+    /// missing and store it. Held from the existence check until the piece is
+    /// stored. A job holds at most one: two ids can share a slot, so nothing
+    /// that runs under it may take one.
+    piece_locks: Arc<[Mutex<()>]>,
+
     /// Lazily-built locator of every OID embedded in pack indexes. `None` until
     /// the first `chunk_exists()` / packed read populates it; `repack()` resets
     /// it to `None` so the next use re-indexes (packs are immutable, so a miss
@@ -1046,6 +1052,17 @@ const DECODE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 /// A delta result above this is charged to the decode budget.
 const LARGE_DECODE_BYTES: usize = 10 * 1024 * 1024;
 
+fn new_piece_locks() -> Arc<[Mutex<()>]> {
+    (0..4096).map(|_| Mutex::new(())).collect()
+}
+
+impl ObjectDatabase {
+    fn piece_lock(&self, id: &Oid) -> &Mutex<()> {
+        let [a, b, ..] = *id.as_bytes();
+        &self.piece_locks[usize::from(u16::from_le_bytes([a, b])) % self.piece_locks.len()]
+    }
+}
+
 impl Clone for ObjectDatabase {
     fn clone(&self) -> Self {
         Self {
@@ -1061,6 +1078,7 @@ impl Clone for ObjectDatabase {
             similarity_detector: self.similarity_detector.clone(),
             base_chunk_cache: self.base_chunk_cache.clone(),
             delta_written_pairs: self.delta_written_pairs.clone(),
+            piece_locks: self.piece_locks.clone(),
             pack_membership: self.pack_membership.clone(),
             decode_budget: self.decode_budget.clone(),
             fetcher: self.fetcher.clone(),

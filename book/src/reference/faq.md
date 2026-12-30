@@ -66,8 +66,8 @@ It tries this only when the file is similar enough to an earlier one:
 
 A chain of differences is at most 10 steps long, so reading stays fast.
 
-`takewhale gc --repack` can also store older versions as differences from newer ones.
-It runs only when you ask for it.
+`takewhale gc --repack` can also store some older versions as differences from newer ones.
+It runs only when you ask for it. Today it adds no differences for most files ([why](../cli/gc.md#what---repack-does)).
 
 See [Delta Compression](../guides/delta-compression.md).
 

@@ -78,7 +78,7 @@ These change how `takewhale add` splits, compresses and stores files.
 | `TAKEWHALE_CDC_SEED` | the repository's `cdc_seed` setting | Seeds where chunk borders fall. `0` uses the old unseeded borders. |
 | `TAKEWHALE_CODEC_DETECT` | `1` (on) | Detects each chunk's file type to pick its compression. `0` treats every chunk as unknown. |
 | `TAKEWHALE_DELTA_ENABLED` | unset (differences on) | `0` or `false` stops `add` storing chunks as differences. Same as `add --no-delta`. `push` reads it too when it re-chunks old versions. |
-| `TAKEWHALE_DELTA_LEVEL` | `19` | Compression level for differences. Valid from 1 to 22. Other values log a warning and use 19. |
+| `TAKEWHALE_DELTA_LEVEL` | `9` | Compression level for differences. Valid from 1 to 22. A number outside that range logs a warning and uses 9. A value that is not a number uses 9 without a warning. It was 19 before 0.9.1: 19 stores less (about 1 % in a 9.7 GB import, 4 to 9 % for a 357 MB PSD with its versions) but takes about half as long again and more memory (#239). Pieces over 3 MiB get a window that covers the whole piece at any level, and below level 12 a 2^22 hash table (2^23 over 6 MiB, and at levels 10 and 11), so they keep their savings (#239). |
 | `TAKEWHALE_SIMILARITY_SEED_MAX_CHUNKS` | `256` | Most chunks scanned when looking for a similar chunk. |
 | `TAKEWHALE_PHASH` | `1` (on) | Computes an image fingerprint to find similar images. `0` turns off image differences. |
 | `TAKEWHALE_PHASH_MAX_MB` | `64` | Images larger than this many MiB get no fingerprint. |
@@ -115,7 +115,7 @@ These change how `takewhale add` splits, compresses and stores files.
 | `TAKEWHALE_MPU_THRESHOLD_BYTES` | `16777216` (16 MiB) | Smallest chunk or pack that uses multipart upload. |
 | `TAKEWHALE_MPU_PART_SIZE` | worked out from the size, between 5 MiB and 5 GiB | Part size for multipart upload. Values outside 5 MiB to 5 GiB are ignored. |
 | `TAKEWHALE_STRONG_VERIFY` | `0` (off) | `1` re-hashes every pushed chunk after upload. `push --repair` always does this. |
-| `TAKEWHALE_PUSH_DEADLINE_SECS` | `3600` | Longest time one push may take, in seconds. |
+| `TAKEWHALE_PUSH_DEADLINE_SECS` | `600` | Longest time a push may go without sending any data, in seconds. A slow push that keeps sending is not stopped. |
 | `TAKEWHALE_PRESIGN_BATCH` | `512` | Chunk IDs per request when asking the server for upload links. |
 
 ## Pull, fetch and clone: get versions from a server
@@ -135,7 +135,7 @@ These change how `takewhale add` splits, compresses and stores files.
 | `TAKEWHALE_RANGE_PARALLEL_THRESHOLD` | `4194304` (4 MiB) | Chunk size above which parallel range requests start. |
 | `TAKEWHALE_DOWNLOAD_DIRECT_DISABLE` | `0` (off) | `1` sends every download through the server instead of straight from storage. |
 | `TAKEWHALE_404_FALLBACK_DELAY_MS` | `500` | Wait, in ms, before using the server after a storage link answers 404. |
-| `TAKEWHALE_PULL_DEADLINE_SECS` | `3600` | Longest time each download phase may take, in seconds. The error names the phase. |
+| `TAKEWHALE_PULL_DEADLINE_SECS` | `600` | Longest time a download may go without receiving any data, in seconds. A slow download that keeps receiving data is not stopped. The error names the phase. |
 | `TAKEWHALE_BITMAP` | `1` (on) | Uses a bitmap index to find which objects to send. `0`, `false` or `off` walks history instead. |
 
 ## Network timeouts and retries
@@ -227,7 +227,8 @@ faster on cloud storage.
 | `TAKEWHALE_STARTUP_PROBE` | `1` (on) | Checks the repositories and storage at start. `0` skips it. |
 | `TAKEWHALE_STARTUP_PROBE_TIMEOUT_SECS` | `90` | Time the storage check at start may take. `0` or junk uses 90. |
 | `TAKEWHALE_ALLOW_MULTI_INSTANCE` | unset (refuse to start) | `1` lets a second server use the same data folder, with a warning. Only for experts. |
-| `TAKEWHALE_BATCH_GET_CONCURRENCY` | `4` | Batched chunk downloads the server handles at once. |
+| `TAKEWHALE_BATCH_GET_CONCURRENCY` | `4` | Batched chunk downloads the server handles at once, for all projects together. Clients are told this number and ask for no more at once. |
+| `TAKEWHALE_BATCH_GET_WAIT_SECS` | `30` (at most `240`) | Longest a batched chunk download from a project that already has one in progress waits for a free slot before the server answers 503 with `Retry-After`; the client waits and asks again. A project with none in progress waits ten times as long (at most 240 s), so it gets the next free slot. A proxy in front of the server needs a read timeout above that wait. |
 | `TAKEWHALE_DISABLE_BATCH_GET` | `0` (off) | `1` turns off batched chunk downloads. Clients then fetch one chunk at a time. |
 | `TAKEWHALE_BFS_PARALLELISM` | `16` | Parallel width when the server walks history. |
 | `TAKEWHALE_PRESIGN_CONCURRENCY` | `64` | Storage links the server makes at once. |

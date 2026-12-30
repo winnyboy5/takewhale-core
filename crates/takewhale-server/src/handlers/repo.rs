@@ -124,6 +124,8 @@ pub async fn get_refs(
         "pack-v1".to_string(),
         "api-v1".to_string(),
         takewhale_protocol::CAPABILITY_PARTIAL.to_string(),
+        // #236: `structure` sends commits and trees only.
+        takewhale_protocol::CAPABILITY_STRUCTURE.to_string(),
     ];
 
     // Advertise the repo's CDC seed (if any) so clones inherit matching chunk
@@ -455,6 +457,8 @@ async fn download_pack_inner(
     // #154: with the `large` filter, large blobs (chunked, or a sized
     // difference) are left out unless the client named them as a want.
     let filter_large = want_entry.filter.as_deref() == Some(takewhale_protocol::FILTER_LARGE);
+    // #236: commits and trees only, for a resumed clone.
+    let structure_only = want_entry.filter.as_deref() == Some(takewhale_protocol::FILTER_STRUCTURE);
 
     let repo_path = state.repos_dir.join(&repo);
     if !repo_path.exists() {
@@ -553,6 +557,7 @@ async fn download_pack_inner(
         want_oids,
         &stop_at,
         filter_large.then_some(&want_roots),
+        structure_only,
     )
     .await
     {
@@ -715,11 +720,12 @@ pub async fn request_objects(
         &repo,
     )?;
 
-    // #154: `large` is the only filter `partial-v1` defines. Anything else is
+    // #154: `large` (and #236: `structure`) are the only filters. Anything else is
     // refused rather than ignored, so a client never takes a full pack for
     // the filtered one it asked for (or the other way round).
     if let Some(filter) = want_req.filter.as_deref()
         && filter != takewhale_protocol::FILTER_LARGE
+        && filter != takewhale_protocol::FILTER_STRUCTURE
     {
         tracing::warn!("Unknown object filter in POST /{}/objects/want", repo);
         return Err(StatusCode::BAD_REQUEST);

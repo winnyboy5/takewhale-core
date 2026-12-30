@@ -724,10 +724,65 @@ impl AddCmd {
 
                 let mut file_tasks = tokio::task::JoinSet::new();
                 let skipped = Arc::new(AtomicU64::new(0));
+                let mut failed = None;
+                // Most file tasks alive at once, for the log (#239).
+                let mut most_tasks = 0usize;
+                // #239: one result at a time into the index, as each file ends.
+                let mut handle =
+                    |result: Result<anyhow::Result<Option<FileResult>>, tokio::task::JoinError>| {
+                        match result {
+                            Ok(Ok(Some(file_result))) => {
+                                staged_bytes += file_result.file_size;
+                                if head_files.contains_key(&file_result.relative_path) {
+                                    modified_count += 1;
+                                }
+                                let entry = IndexEntry::new(
+                                    file_result.relative_path,
+                                    file_result.oid,
+                                    file_result.mode,
+                                    file_result.file_size,
+                                    file_result.mtime,
+                                );
+                                index.add_entry(entry);
+                                added_count += 1;
+                            }
+                            Ok(Ok(None)) => {
+                                // Skipped
+                            }
+                            Ok(Err(e)) => {
+                                if !note_untrackable(&e, &mut untrackable, self.quiet) {
+                                    failed.get_or_insert(e);
+                                    semaphore.close();
+                                }
+                            }
+                            Err(e) => {
+                                failed.get_or_insert(anyhow::anyhow!("Task panicked: {}", e));
+                                semaphore.close();
+                            }
+                        }
+                    };
 
+                // #239: a file's task is created only once it may start (its
+                // place among `max_concurrent` is taken here), and finished
+                // tasks are collected as the loop goes. Creating every task up
+                // front held each one's state (several KiB) for the whole run:
+                // about 800 MB for 100,000 small files.
                 #[allow(clippy::unnecessary_to_owned)]
                 for file_path in files_to_add.iter().cloned() {
-                    let sem = semaphore.clone();
+                    while let Some(result) = file_tasks.try_join_next() {
+                        handle(result);
+                    }
+                    let Ok(permit) = semaphore.clone().acquire_owned().await else {
+                        break; // a file failed: start no more
+                    };
+                    // The permit may come from a file that just failed.
+                    while let Some(result) = file_tasks.try_join_next() {
+                        handle(result);
+                    }
+                    if semaphore.is_closed() {
+                        break;
+                    }
+                    most_tasks = most_tasks.max(file_tasks.len() + 1);
                     let byte_semaphore = byte_semaphore.clone();
                     let odb = odb.clone();
                     let head_files = head_files.clone();
@@ -742,10 +797,7 @@ impl AddCmd {
                     let skipped = skipped.clone();
 
                     file_tasks.spawn(async move {
-                        let _permit = sem
-                            .acquire()
-                            .await
-                            .map_err(|_| anyhow::anyhow!("Semaphore closed"))?;
+                        let _permit = permit;
 
                         let file_size = tokio::fs::metadata(&file_path)
                             .await
@@ -813,45 +865,17 @@ impl AddCmd {
                     });
                 }
 
-                // Collect results and update index. A failure closes the gate:
-                // files already being stored finish (returning at once would
-                // abort them and lose their images' pHashes), waiting ones end
-                // unstarted, their errors ignored behind the first one.
-                let mut failed = None;
+                // Collect what is left. A failure closes the gate: files already
+                // being stored finish (returning at once would abort them and
+                // lose their images' pHashes); no new file starts.
                 while let Some(result) = file_tasks.join_next().await {
-                    match result {
-                        Ok(Ok(Some(file_result))) => {
-                            staged_bytes += file_result.file_size;
-                            if head_files.contains_key(&file_result.relative_path) {
-                                modified_count += 1;
-                            }
-                            let entry = IndexEntry::new(
-                                file_result.relative_path,
-                                file_result.oid,
-                                file_result.mode,
-                                file_result.file_size,
-                                file_result.mtime,
-                            );
-                            index.add_entry(entry);
-                            added_count += 1;
-                        }
-                        Ok(Ok(None)) => {
-                            // Skipped
-                        }
-                        Ok(Err(e)) => {
-                            if note_untrackable(&e, &mut untrackable, self.quiet) {
-                                continue;
-                            }
-                            failed.get_or_insert(e);
-                            semaphore.close();
-                        }
-                        Err(e) => {
-                            failed.get_or_insert(anyhow::anyhow!("Task panicked: {}", e));
-                            semaphore.close();
-                        }
-                    }
+                    handle(result);
                 }
-
+                tracing::debug!(
+                    most_tasks,
+                    max_concurrent,
+                    "add: most file tasks alive at once"
+                );
                 if let Some(e) = failed {
                     // The stored images' pHashes outlive a failed run.
                     crate::phash_index::flush(&repo_root).await;

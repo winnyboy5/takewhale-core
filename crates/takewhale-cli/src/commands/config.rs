@@ -37,6 +37,11 @@ pub struct ConfigReport {
     /// `get`, `set`, `unset` or `list`.
     pub action: String,
     pub entries: Vec<ConfigEntry>,
+    /// `set` of a remote URL on another server: the origin whose config token
+    /// or API key was removed from the remote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub sign_in_removed: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -416,6 +421,7 @@ impl ConfigCmd {
                 if output::machine_mode() {
                     return output::emit_ok(&ConfigReport {
                         action: "list".into(),
+                        sign_in_removed: None,
                         entries,
                     });
                 }
@@ -432,6 +438,7 @@ impl ConfigCmd {
                 if output::machine_mode() {
                     return output::emit_ok(&ConfigReport {
                         action: "get".into(),
+                        sign_in_removed: None,
                         entries: vec![ConfigEntry {
                             key: opts.key.clone(),
                             value,
@@ -455,12 +462,13 @@ impl ConfigCmd {
                 let (spec, segs) = lookup(&opts.key)?;
                 let raw = value_for_set(spec, opts)?;
                 let item = coerce(spec, raw.trim())?;
-                store_value(&cfg, &mut doc, spec, &segs, item, raw.trim())?;
+                let left = store_value(&cfg, &mut doc, spec, &segs, item, raw.trim())?;
                 commit_doc(&path, &doc).with_context(|| format!("Failed to save {}", opts.key))?;
                 let shown = shown_value(spec, Some(raw.trim().to_string()));
                 if output::machine_mode() {
                     return output::emit_ok(&ConfigReport {
                         action: "set".into(),
+                        sign_in_removed: left,
                         entries: vec![ConfigEntry {
                             key: opts.key.clone(),
                             value: shown,
@@ -474,6 +482,12 @@ impl ConfigCmd {
                     opts.key,
                     printed_value(&opts.key, &shown.unwrap_or_default())
                 );
+                if let Some(origin) = left {
+                    println!(
+                        "{}",
+                        crate::repo::sign_in_removed(&origin, &segs[1], raw.trim())
+                    );
+                }
                 Ok(())
             }
 
@@ -485,6 +499,7 @@ impl ConfigCmd {
                 if output::machine_mode() {
                     return output::emit_ok(&ConfigReport {
                         action: "unset".into(),
+                        sign_in_removed: None,
                         entries: vec![ConfigEntry {
                             key: opts.key.clone(),
                             value: None,
@@ -529,6 +544,7 @@ fn global_unset(key: &str) -> Result<()> {
     if output::machine_mode() {
         return output::emit_ok(&ConfigReport {
             action: "unset".into(),
+            sign_in_removed: None,
             entries: vec![ConfigEntry {
                 key: key.to_string(),
                 value: None,
@@ -554,6 +570,7 @@ fn global_list() -> Result<()> {
     if output::machine_mode() {
         return output::emit_ok(&ConfigReport {
             action: "list".into(),
+            sign_in_removed: None,
             entries,
         });
     }
@@ -582,6 +599,7 @@ fn global_command(action: &str, key: &str, set: Option<Option<&str>>) -> Result<
     if output::machine_mode() {
         return output::emit_ok(&ConfigReport {
             action: action.into(),
+            sign_in_removed: None,
             entries: vec![ConfigEntry {
                 key: key.to_string(),
                 value,
@@ -846,6 +864,8 @@ fn remote_token_name(segs: &[String]) -> Option<&str> {
 
 /// The one place a `config set` value is written. `remotes.<name>.token` goes
 /// to the OS keychain (an error if there is none), never into `config.toml`.
+/// A new `remotes.<name>.url` on another server drops the remote's config
+/// secret; the answer is then the old origin.
 fn store_value(
     cfg: &Config,
     doc: &mut DocumentMut,
@@ -853,13 +873,31 @@ fn store_value(
     segs: &[String],
     item: Item,
     raw: &str,
-) -> Result<()> {
+) -> Result<Option<String>> {
     if let Some(name) = remote_token_name(segs) {
-        crate::repo::store_remote_token(cfg, name, raw)?;
+        // The token belongs to the server of the remote's `url`.
+        let url = cfg.remotes.get(name).map_or(name, |r| r.url.as_str());
+        crate::repo::store_remote_token(url, raw)?;
         remove_item(doc, segs); // drop any stale plaintext copy
-        return Ok(());
+        return Ok(None);
     }
-    set_item(doc, segs, item)
+    let mut left = None;
+    if let [remotes, name, url] = segs
+        && remotes == "remotes"
+        && url == "url"
+        && let Some(old) = read_value(doc, segs)
+        && let Some(origin) = crate::repo::left_origin(&old, raw)
+    {
+        for secret in ["token", "api_key"] {
+            let key = [remotes.clone(), name.clone(), secret.to_string()];
+            if read_value(doc, &key).is_some() {
+                remove_item(doc, &key);
+                left = Some(origin.clone());
+            }
+        }
+    }
+    set_item(doc, segs, item)?;
+    Ok(left)
 }
 
 /// The one place a `config unset` is applied; see [`store_value`].
@@ -873,7 +911,8 @@ fn clear_value(
 ) -> Result<()> {
     remove_item(doc, segs);
     if let Some(name) = remote_token_name(segs)
-        && let crate::repo::Forgotten::Failed(why) = crate::repo::forget_credentials(cfg, name)
+        && let crate::repo::Forgotten::Failed(why) =
+            crate::repo::forget_credentials(cfg.remotes.get(name).map_or(name, |r| r.url.as_str()))
     {
         return Err(crate::output::CodedError::new(
             "keychain_unavailable",

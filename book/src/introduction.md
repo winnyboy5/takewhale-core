@@ -2,7 +2,7 @@
 
 Takewhale is version control for media and large files. You use it to save versions of images, video, audio, 3D files and other big files, and to share them with your team.
 
-This book covers version 0.9.0-rc.1, a release candidate.
+This book covers version 0.9.1-rc.1, a release candidate.
 
 ## What Takewhale does
 

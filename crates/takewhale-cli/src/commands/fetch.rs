@@ -54,7 +54,7 @@ pub struct FetchReport {
 /// By default, fetches only the current branch from the remote.
 #[derive(Parser, Debug)]
 #[command(after_help = "EXAMPLES:
-    # Fetch current branch from origin (default)
+    # Fetch the current branch from its upstream remote (default; else origin)
     takewhale fetch
 
     # Fetch from a specific remote
@@ -69,7 +69,7 @@ pub struct FetchReport {
 SEE ALSO:
     takewhale-pull(1), takewhale-push(1), takewhale-clone(1)")]
 pub struct FetchCmd {
-    /// Remote name (defaults to origin)
+    /// Remote name (defaults to the current branch's upstream remote, else origin)
     #[arg(value_name = "REMOTE")]
     pub remote: Option<String>,
 
@@ -127,10 +127,17 @@ impl FetchCmd {
         let mut stats = OperationStats::for_operation("fetch");
         let progress = ProgressTracker::new(self.quiet());
 
-        let remote = self.remote.as_deref().unwrap_or("origin");
+        let repo_root = find_repo_root()?;
+        let default_remote;
+        let remote = match self.remote.as_deref() {
+            Some(name) => name,
+            None => {
+                default_remote = super::super::repo::default_remote(&repo_root).await;
+                default_remote.as_str()
+            }
+        };
 
         // Find repository root
-        let repo_root = find_repo_root()?;
         let storage_path = repo_root.join(".takewhale");
         let storage = create_storage_backend(&repo_root).await?;
         let refdb = RefDatabase::new(&storage_path);
@@ -159,7 +166,7 @@ impl FetchCmd {
         let fetches_partial =
             takewhale_versioning::partial::load(&repo_root).is_some_and(|p| p.remote == remote);
         let (mut credentials, cred_source) =
-            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote);
+            crate::repo::resolve_credentials_tiered(&repo_root, &config, remote, &remote_url);
         let build_client = |creds: takewhale_protocol::Credentials| {
             let mut c =
                 takewhale_protocol::ProtocolClient::new(remote_url.clone()).with_credentials(creds);
@@ -200,14 +207,15 @@ impl FetchCmd {
         // once with the next tier (I11).
         let mut remote_refs = match client.get_refs().await {
             Ok(r) => r,
-            Err(e) if crate::repo::invalidate_on_unauthorized(&config, remote, cred_source, &e) => {
-                credentials = crate::repo::resolve_credentials(&repo_root, &config, remote);
+            Err(e) if crate::repo::invalidate_on_unauthorized(&remote_url, cred_source, &e) => {
+                credentials =
+                    crate::repo::resolve_credentials(&repo_root, &config, remote, &remote_url);
                 client = Arc::new(build_client(credentials.clone()));
                 client.get_refs().await?
             }
             Err(e) => return Err(e),
         };
-        crate::repo::remember_credentials(&config, remote, &credentials);
+        crate::repo::remember_credentials(&remote_url, &credentials);
         // --prune goes by these: a refused name is not a deleted one.
         let advertised: Vec<String> = remote_refs.refs.iter().map(|r| r.name.clone()).collect();
         drop_bad_ref_names(&mut remote_refs.refs);

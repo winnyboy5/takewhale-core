@@ -62,7 +62,12 @@ fn credential_precedence_env_keychain_config_none() {
     // 1. No config, no env -> None.
     let empty_config = Config::default();
     assert_eq!(
-        resolve_credentials(repo_root, &empty_config, "origin"),
+        resolve_credentials(
+            repo_root,
+            &empty_config,
+            "origin",
+            "http://localhost:3000/repo"
+        ),
         Credentials::None
     );
 
@@ -70,7 +75,12 @@ fn credential_precedence_env_keychain_config_none() {
     // FIXME: Audit that the environment access only happens in single-threaded code.
     unsafe { std::env::set_var("TAKEWHALE_TOKEN", "env-token") };
     assert_eq!(
-        resolve_credentials(repo_root, &empty_config, "origin"),
+        resolve_credentials(
+            repo_root,
+            &empty_config,
+            "origin",
+            "http://localhost:3000/repo"
+        ),
         Credentials::Bearer("env-token".to_string())
     );
 
@@ -80,7 +90,12 @@ fn credential_precedence_env_keychain_config_none() {
     // FIXME: Audit that the environment access only happens in single-threaded code.
     unsafe { std::env::set_var("TAKEWHALE_API_KEY", "env-key") };
     assert_eq!(
-        resolve_credentials(repo_root, &empty_config, "origin"),
+        resolve_credentials(
+            repo_root,
+            &empty_config,
+            "origin",
+            "http://localhost:3000/repo"
+        ),
         Credentials::ApiKey("env-key".to_string())
     );
     // FIXME: Audit that the environment access only happens in single-threaded code.
@@ -95,7 +110,12 @@ fn credential_precedence_env_keychain_config_none() {
     // FIXME: Audit that the environment access only happens in single-threaded code.
     unsafe { std::env::set_var("TAKEWHALE_TOKEN", "env-token-wins") };
     assert_eq!(
-        resolve_credentials(repo_root, &config_with_token, "origin"),
+        resolve_credentials(
+            repo_root,
+            &config_with_token,
+            "origin",
+            "http://localhost:3000/repo"
+        ),
         Credentials::Bearer("env-token-wins".to_string())
     );
 
@@ -104,7 +124,12 @@ fn credential_precedence_env_keychain_config_none() {
     // FIXME: Audit that the environment access only happens in single-threaded code.
     unsafe { std::env::remove_var("TAKEWHALE_TOKEN") };
     assert_eq!(
-        resolve_credentials(repo_root, &config_with_token, "origin"),
+        resolve_credentials(
+            repo_root,
+            &config_with_token,
+            "origin",
+            "http://localhost:3000/repo"
+        ),
         Credentials::Bearer("config-token".to_string())
     );
 
@@ -113,7 +138,12 @@ fn credential_precedence_env_keychain_config_none() {
     remote.api_key = Some("config-key".to_string());
     let config_with_key = config_with_remote(remote);
     assert_eq!(
-        resolve_credentials(repo_root, &config_with_key, "origin"),
+        resolve_credentials(
+            repo_root,
+            &config_with_key,
+            "origin",
+            "http://localhost:3000/repo"
+        ),
         Credentials::ApiKey("config-key".to_string())
     );
 
@@ -122,7 +152,12 @@ fn credential_precedence_env_keychain_config_none() {
     // FIXME: Audit that the environment access only happens in single-threaded code.
     unsafe { std::env::set_var("TAKEWHALE_TOKEN", "env-token-wins") };
     assert_eq!(
-        resolve_credentials(repo_root, &config_with_token, "some-other-remote"),
+        resolve_credentials(
+            repo_root,
+            &config_with_token,
+            "some-other-remote",
+            "http://localhost:3000/repo"
+        ),
         Credentials::Bearer("env-token-wins".to_string())
     );
 
@@ -187,8 +222,7 @@ fn keychain_tier_write_through_and_read_back() {
     cleanup();
 
     remember_credentials(
-        &config,
-        "origin",
+        &config.remotes["origin"].url,
         &Credentials::Bearer("keychain-token".to_string()),
     );
 
@@ -200,7 +234,7 @@ fn keychain_tier_write_through_and_read_back() {
         "remember_credentials must write under the origin key, not the full remote URL"
     );
 
-    let result = resolve_credentials(repo_root, &config, "origin");
+    let result = resolve_credentials(repo_root, &config, "origin", &config.remotes["origin"].url);
 
     cleanup();
 
@@ -240,8 +274,7 @@ fn env_credentials_are_never_written_to_the_keychain() {
     // FIXME: Audit that the environment access only happens in single-threaded code.
     unsafe { std::env::set_var("TAKEWHALE_API_KEY", "env-only-key") };
     remember_credentials(
-        &config,
-        "origin",
+        &config.remotes["origin"].url,
         &Credentials::ApiKey("env-only-key".to_string()),
     );
     let after_env = read();
@@ -250,8 +283,7 @@ fn env_credentials_are_never_written_to_the_keychain() {
 
     // Without env credentials the write-through still works.
     remember_credentials(
-        &config,
-        "origin",
+        &config.remotes["origin"].url,
         &Credentials::Bearer("login-token".to_string()),
     );
     let after_login = read();
@@ -310,7 +342,7 @@ fn config_token_beats_stale_keychain_entry() {
         .set_password("bearer:stale-keychain-token")
         .unwrap();
 
-    let result = resolve_credentials(repo_root, &config, "origin");
+    let result = resolve_credentials(repo_root, &config, "origin", &config.remotes["origin"].url);
 
     cleanup();
 
@@ -353,27 +385,37 @@ fn unauthorized_invalidates_keychain_and_falls_through() {
     cleanup();
 
     remember_credentials(
-        &config,
-        "origin",
+        &config.remotes["origin"].url,
         &Credentials::Bearer("expiring-token".to_string()),
     );
 
-    let (creds, source) =
-        takewhale_cli::repo::resolve_credentials_tiered(repo_root, &config, "origin");
+    let (creds, source) = takewhale_cli::repo::resolve_credentials_tiered(
+        repo_root,
+        &config,
+        "origin",
+        &config.remotes["origin"].url,
+    );
     assert_eq!(creds, Credentials::Bearer("expiring-token".to_string()));
     assert_eq!(source, takewhale_cli::repo::CredentialSource::Keychain);
 
     let err: anyhow::Error =
         takewhale_protocol::http_error::http_error("GET", "/info/refs", 401, "").into();
-    let invalidated =
-        takewhale_cli::repo::invalidate_on_unauthorized(&config, "origin", source, &err);
+    let invalidated = takewhale_cli::repo::invalidate_on_unauthorized(
+        &config.remotes["origin"].url,
+        source,
+        &err,
+    );
     assert!(
         invalidated,
         "a 401 on a keychain credential must invalidate it"
     );
 
-    let (creds_after, source_after) =
-        takewhale_cli::repo::resolve_credentials_tiered(repo_root, &config, "origin");
+    let (creds_after, source_after) = takewhale_cli::repo::resolve_credentials_tiered(
+        repo_root,
+        &config,
+        "origin",
+        &config.remotes["origin"].url,
+    );
     assert_eq!(creds_after, Credentials::None);
     assert_eq!(source_after, takewhale_cli::repo::CredentialSource::None);
 
@@ -425,7 +467,7 @@ fn keychain_legacy_full_url_entry_migrates_to_origin_key() {
         .set_password("bearer:legacy-token")
         .unwrap();
 
-    let result = resolve_credentials(repo_root, &config, "origin");
+    let result = resolve_credentials(repo_root, &config, "origin", &config.remotes["origin"].url);
     assert_eq!(result, Credentials::Bearer("legacy-token".to_string()));
 
     // The read must have migrated the entry to the origin key...

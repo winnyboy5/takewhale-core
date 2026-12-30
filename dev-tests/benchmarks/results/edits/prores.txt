@@ -1,0 +1,8 @@
+v01: first cut: 4 shots, 10 s, 1080p24 (ProRes 422 HQ export)
+v02: trim: last shot shortened by 1 s (ProRes 422 HQ export)
+v03: insert: a new 1 s shot in the middle (ProRes 422 HQ export)
+v04: title: lower-third title added over shot 2 (3 s) (ProRes 422 HQ export)
+v05: slip: shot 1 starts 1 s later in its source (ProRes 422 HQ export)
+v06: title: lower-third recoloured (ProRes 422 HQ export)
+v07: colour grade: every frame brightened 6% (ProRes 422 HQ export)
+v08: extend: a 2 s end shot added (ProRes 422 HQ export)

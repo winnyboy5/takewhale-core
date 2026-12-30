@@ -68,6 +68,7 @@ $anchors = @{ wav = 94.0; glb = 95.0; safetensors = 44.0; psd = 62.0; npz = 71.0
 # on the LAST version's savedPct. Calibrated on two complete campaigns rather than
 # one, so the tolerance covers observed spread and not just a single draw:
 #   psd  v3 = 67.2 (20260818-gagate8) / 67.1 (20260819-gagate13) -> 62.0
+#   psd  v3 = 65.4 (2026-12-29, 0.9.1, same in 3 runs); 65.4 - 5 is under 62, so 62.0 stays
 #   npz  v3 = 76.7 / 76.7                                        -> 71.0
 #   ai   v3 = 26.3 / 26.3                                        -> 21.0
 # npz and ai reproduce exactly; psd is the only one that moves at all (0.1pt on

@@ -56,6 +56,8 @@ These facts have a source in this repository.
 | Savings on a local mixed corpus | 55.3% (1,092.5 MB stored as 488.8 MB) | `dev-tests/dedup-baseline.json` |
 | Savings on a mixed cloud corpus | 26.3% to 26.5% | `CHANGELOG.md`, 0.2.8-beta.1 |
 | Video insert edit, new bytes stored | 1.4 MB instead of 53.9 MB | `CHANGELOG.md`, 0.5.0-rc.1 |
+| Creative histories, Takewhale vs Git LFS | 61% less (2,041 MB vs 5,270 MB, 9 formats) | `dev-tests/benchmarks/RESULTS.md` |
+| Creative histories, Takewhale vs plain Git after `git gc` | 35% more (2,041 MB vs 1,514 MB) until #254 is fixed | `dev-tests/benchmarks/RESULTS.md` |
 
 See [BENCHMARKS.md](BENCHMARKS.md) for every measured result and how to run
 the tests yourself.

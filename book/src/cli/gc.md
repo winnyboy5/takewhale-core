@@ -6,7 +6,7 @@
 ## When to use it
 
 - You removed or replaced many large files and want the space back.
-- You want older versions stored as smaller differences (`--repack`).
+- You want loose objects packed (`--repack`).
 - You want to see how much space could be freed, without deleting (`--dry-run`).
 
 Takewhale also runs a light `gc` by itself after some commands. See [Automatic clean-up](#automatic-clean-up).
@@ -25,7 +25,7 @@ takewhale gc [OPTIONS]
 | `--no-prune` | Report unused data, but do not delete it. | prune on |
 | `-y`, `--yes` | Do not ask before deleting. | ask above 100 objects |
 | `--auto` | Run only if there is enough to clean. Never asks. | off |
-| `--repack` | Pack loose objects into pack files, and store older versions as differences. | off |
+| `--repack` | Pack loose objects into pack files, and store some older versions as differences. | off |
 | `--max-pack-size <N>` | Most objects per pack file. `0` means no limit. | `0` |
 | `-q`, `--quiet` | Print less. | off |
 | `-v`, `--verbose` | Print more. | off |
@@ -125,7 +125,9 @@ takewhale gc --repack --max-pack-size 500
 
 ## What --repack does
 
-`gc --repack` is the only command that stores versions as differences. `add`, `commit` and automatic clean-up never do.
+> **Known issue:** Today `gc --repack` adds no differences for most files. In the 2026-12-28 benchmark it stored none on any of 9 media formats, and saved 0 bytes. See [#254](https://github.com/winnyboy5/takewhale-core/issues/254).
+
+`add` already stores many new versions and pieces as differences. `--repack` leaves those where they are. The rules below say when it makes a new one.
 
 ### Small files
 

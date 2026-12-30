@@ -142,7 +142,7 @@ impl LockCmd {
         }
     }
 
-    /// Build a `ProtocolClient` for `remote_opt` (defaults to "origin"),
+    /// Build a `ProtocolClient` for `remote_opt` (defaults to the current branch's upstream remote, else "origin"),
     /// following the same remote-URL + credential resolution as
     /// push/pull/fetch. Also returns the config, resolved remote name, repo
     /// root, and the credentials used (with their [`crate::repo::CredentialSource`])
@@ -160,18 +160,30 @@ impl LockCmd {
         String,
         takewhale_protocol::Credentials,
         crate::repo::CredentialSource,
+        String,
     )> {
         let repo_root = find_repo_root()?;
         let config = takewhale_config::Config::load(&repo_root).await?;
-        let remote = remote_opt.as_deref().unwrap_or("origin").to_string();
+        let remote = match remote_opt.as_deref() {
+            Some(name) => name.to_string(),
+            None => crate::repo::default_remote(&repo_root).await,
+        };
         let remote_url = config
             .resolve_remote_url(&remote)
             // #217: the same coded error and "Add it with" line as push and pull.
             .map_err(crate::output::remote_missing)?;
         let (credentials, cred_source) =
-            crate::repo::resolve_credentials_tiered(&repo_root, &config, &remote);
-        let client = ProtocolClient::new(remote_url).with_credentials(credentials.clone());
-        Ok((client, config, repo_root, remote, credentials, cred_source))
+            crate::repo::resolve_credentials_tiered(&repo_root, &config, &remote, &remote_url);
+        let client = ProtocolClient::new(remote_url.clone()).with_credentials(credentials.clone());
+        Ok((
+            client,
+            config,
+            repo_root,
+            remote,
+            credentials,
+            cred_source,
+            remote_url,
+        ))
     }
 
     /// On a 401 from `err` (whose credential came from `cred_source`),
@@ -186,11 +198,11 @@ impl LockCmd {
         cred_source: crate::repo::CredentialSource,
         err: &anyhow::Error,
     ) -> Option<(ProtocolClient, takewhale_protocol::Credentials)> {
-        if !crate::repo::invalidate_on_unauthorized(config, remote, cred_source, err) {
+        let remote_url = config.resolve_remote_url(remote).ok()?;
+        if !crate::repo::invalidate_on_unauthorized(&remote_url, cred_source, err) {
             return None;
         }
-        let remote_url = config.resolve_remote_url(remote).ok()?;
-        let credentials = crate::repo::resolve_credentials(repo_root, config, remote);
+        let credentials = crate::repo::resolve_credentials(repo_root, config, remote, &remote_url);
         let client = ProtocolClient::new(remote_url).with_credentials(credentials.clone());
         Some((client, credentials))
     }
@@ -212,7 +224,7 @@ impl LockCmd {
     }
 
     async fn create(&self, opts: &CreateOpts) -> Result<()> {
-        let (mut client, config, repo_root, remote, mut credentials, cred_source) =
+        let (mut client, config, repo_root, remote, mut credentials, cred_source, remote_url) =
             self.build_client(&opts.remote).await?;
         let owner = self.resolve_owner(opts.owner.clone()).await?;
 
@@ -236,7 +248,7 @@ impl LockCmd {
                 None => return Err(e),
             },
         };
-        crate::repo::remember_credentials(&config, &remote, &credentials);
+        crate::repo::remember_credentials(&remote_url, &credentials);
         if output::machine_mode() {
             return output::emit_ok(&LockReport::from(&info));
         }
@@ -252,7 +264,7 @@ impl LockCmd {
             anyhow::bail!("takewhale lock unlock requires a PATH or --id <LOCK_ID>");
         }
 
-        let (mut client, config, repo_root, remote, mut credentials, cred_source) =
+        let (mut client, config, repo_root, remote, mut credentials, cred_source, remote_url) =
             self.build_client(&opts.remote).await?;
 
         let lock_id = if let Some(id) = &opts.lock_id {
@@ -277,7 +289,7 @@ impl LockCmd {
                     None => return Err(e),
                 },
             };
-            crate::repo::remember_credentials(&config, &remote, &credentials);
+            crate::repo::remember_credentials(&remote_url, &credentials);
             locks
                 .into_iter()
                 .find(|l| &l.path == path)
@@ -313,7 +325,7 @@ impl LockCmd {
                 None => return Err(e),
             },
         }
-        crate::repo::remember_credentials(&config, &remote, &credentials);
+        crate::repo::remember_credentials(&remote_url, &credentials);
         if output::machine_mode() {
             return output::emit_ok(&UnlockReport { lock_id });
         }
@@ -322,7 +334,7 @@ impl LockCmd {
     }
 
     async fn list(&self, opts: &ListOpts) -> Result<()> {
-        let (mut client, config, repo_root, remote, mut credentials, cred_source) =
+        let (mut client, config, repo_root, remote, mut credentials, cred_source, remote_url) =
             self.build_client(&opts.remote).await?;
         // First authenticated call of this command — see `create` above.
         let locks = match client.list_locks().await {
@@ -342,7 +354,7 @@ impl LockCmd {
                 None => return Err(e),
             },
         };
-        crate::repo::remember_credentials(&config, &remote, &credentials);
+        crate::repo::remember_credentials(&remote_url, &credentials);
 
         if output::machine_mode() {
             return output::emit_ok(&LocksReport {

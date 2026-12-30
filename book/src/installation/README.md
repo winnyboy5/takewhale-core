@@ -37,7 +37,7 @@ flowchart TD
 ## Install script (Linux and macOS)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.0-rc.1 sh
+curl -fsSL https://raw.githubusercontent.com/winnyboy5/takewhale-core/main/install.sh | VERSION=0.9.1-rc.1 sh
 ```
 
 The script finds your system and chip, downloads the matching archive, and puts `takewhale` in `/usr/local/bin`. It asks for `sudo` when it needs to.
@@ -45,7 +45,7 @@ The script finds your system and chip, downloads the matching archive, and puts 
 - Set `INSTALL_DIR` to install somewhere else, for example `INSTALL_DIR=$HOME/.local/bin`.
 - The script installs `takewhale` only. For `takewhale-server`, use Homebrew or [download an archive](#download-an-archive).
 
-> **Tip:** Keep `VERSION=0.9.0-rc.1` in the command. Without it, the script looks up the newest release by itself. That lookup can pick a desktop app release and fail.
+> **Tip:** Keep `VERSION=0.9.1-rc.1` in the command. Without it, the script looks up the newest release by itself. That lookup can pick a desktop app release and fail.
 
 ## Homebrew (Linux and macOS)
 
@@ -73,20 +73,20 @@ To pick the version, use the `-Version` form shown on the [Windows x64](./window
 
 Every release on the [GitHub Releases page](https://github.com/winnyboy5/takewhale-core/releases) has one archive per system. Each archive holds `takewhale` and `takewhale-server`. Each has a matching `.sha256` checksum file.
 
-| System | Archive for 0.9.0-rc.1 |
+| System | Archive for 0.9.1-rc.1 |
 |--------|------------------------|
-| Linux x64 | `takewhale-0.9.0-rc.1-x86_64-linux.tar.gz` |
-| Linux ARM64 | `takewhale-0.9.0-rc.1-aarch64-linux.tar.gz` |
-| macOS Intel | `takewhale-0.9.0-rc.1-x86_64-macos.tar.gz` |
-| macOS Apple Silicon | `takewhale-0.9.0-rc.1-aarch64-macos.tar.gz` |
-| Windows x64 | `takewhale-0.9.0-rc.1-x86_64-windows.zip` |
+| Linux x64 | `takewhale-0.9.1-rc.1-x86_64-linux.tar.gz` |
+| Linux ARM64 | `takewhale-0.9.1-rc.1-aarch64-linux.tar.gz` |
+| macOS Intel | `takewhale-0.9.1-rc.1-x86_64-macos.tar.gz` |
+| macOS Apple Silicon | `takewhale-0.9.1-rc.1-aarch64-macos.tar.gz` |
+| Windows x64 | `takewhale-0.9.1-rc.1-x86_64-windows.zip` |
 
 There is no Windows ARM64 archive yet. See [Windows ARM64](./windows-arm64.md).
 
 The download address follows this pattern:
 
 ```text
-https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.0-rc.1/<archive name>
+https://github.com/winnyboy5/takewhale-core/releases/download/v0.9.1-rc.1/<archive name>
 ```
 
 The pages for each system show the full steps:
@@ -121,8 +121,8 @@ Each one has `takewhale` and `takewhale-server` inside. How you get `takewhale` 
 The release also publishes a Docker image for Linux x64 and ARM64:
 
 ```bash
-docker pull ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
-docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1 --version
+docker pull ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1
+docker run --rm ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1 --version
 ```
 
 The image runs `takewhale` by default, so you pass its options straight after the image name. To run the server, add `--entrypoint takewhale-server`. A release candidate gets only its exact version tag, not `latest`.
@@ -136,7 +136,7 @@ takewhale --version
 You see:
 
 ```text
-takewhale 0.9.0-rc.1
+takewhale 0.9.1-rc.1
 ```
 
 If you also installed the server, check it too:
@@ -177,7 +177,7 @@ Then remove `%LOCALAPPDATA%\Takewhale\bin` from your user PATH in Windows Settin
 **Docker:**
 
 ```bash
-docker rmi ghcr.io/winnyboy5/takewhale-core:0.9.0-rc.1
+docker rmi ghcr.io/winnyboy5/takewhale-core:0.9.1-rc.1
 ```
 
 ## Next steps
