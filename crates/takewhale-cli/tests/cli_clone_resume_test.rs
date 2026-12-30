@@ -1034,3 +1034,144 @@ fn a_fresh_clone_that_fails_early_leaves_no_folder() {
         .failure();
     assert!(!dir.exists());
 }
+
+// ---- #274: a key file from another project -------------------------------
+
+/// Put the key file of a fresh project (same master) over `repo`'s own.
+fn swap_in_another_projects_key(work: &Path, master: &Path, repo: &Path) {
+    let other = work.join("other");
+    fs::create_dir_all(&other).unwrap();
+    keyed(&other, master)
+        .args(["init", "-q"])
+        .assert()
+        .success();
+    keyed(&other, master)
+        .args(["key", "init"])
+        .assert()
+        .success();
+    fs::copy(
+        other.join(".takewhale/encryption-key"),
+        repo.join(".takewhale/encryption-key"),
+    )
+    .unwrap();
+}
+
+/// Runs `args` in `dir` and expects "wrong key file" with `clone`'s control
+/// folder byte for byte as it was.
+fn stops_on_wrong_key(dir: &Path, master: &Path, clone: &Path, args: &[&str]) {
+    let before = state(clone);
+    let out = keyed(dir, master).args(args).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{args:?} succeeded: {text}");
+    assert!(text.contains("wrong key file"), "{args:?}: {text}");
+    assert!(state(clone) == before, "{args:?} changed the clone: {text}");
+}
+
+/// #274: a resumed clone against a server that holds no key (so the key is
+/// compared with nothing on the server), with another project's key file in
+/// the clone, stops before it touches what is stored. The clone is pointed at
+/// a second server over the same repositories that has no escrow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resume_with_a_swapped_key_and_no_key_on_the_server_changes_nothing() {
+    let work = TempDir::new().unwrap();
+    let key = keyfile(work.path(), 0x11);
+    let (server, repos) = escrow_repo(work.path(), Some(&key)).await;
+    let proxy = start_proxy(&server).await;
+    let cut = work.path().join("cut");
+    cut_clone(work.path(), &proxy, &key, &cut).await;
+    let plain = format!(
+        "{}/media",
+        start_test_server(repos.path().to_path_buf()).await
+    );
+    fs::write(
+        cut.join(".takewhale/CLONE_IN_PROGRESS"),
+        format!("url={plain}\nbranch=main\n"),
+    )
+    .unwrap();
+    swap_in_another_projects_key(work.path(), &key, &cut);
+    stops_on_wrong_key(
+        work.path(),
+        &key,
+        &cut,
+        &["clone", &plain, cut.to_str().unwrap()],
+    );
+}
+
+/// #274: `pull` with another project's key file stops at the store, before
+/// it asks the server anything; the same pull with the project's own key works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pull_with_a_swapped_key_writes_nothing() {
+    let work = TempDir::new().unwrap();
+    let key = keyfile(work.path(), 0x11);
+    let repos = TempDir::new().unwrap();
+    fs::create_dir_all(repos.path().join("media")).unwrap();
+    let server = start_escrow_server(repos.path().to_path_buf()).await;
+    let src = work.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    let run_src = |args: &[&str]| keyed(&src, &key).args(args).assert().success();
+    run_src(&["init", "-q"]);
+    run_src(&["key", "init"]);
+    fs::write(src.join("a.bin"), noise(6000, 1)).unwrap();
+    run_src(&["add", "."]);
+    run_src(&["commit", "-m", "v0"]);
+    run_src(&["remote", "add", "origin", &format!("{server}/media")]);
+    run_src(&["push", "origin", "--all"]);
+    let (clone, right) = (work.path().join("clone"), work.path().join("right"));
+    for dir in [&clone, &right] {
+        keyed(work.path(), &key)
+            .args(["clone", &format!("{server}/media"), dir.to_str().unwrap()])
+            .assert()
+            .success();
+    }
+    fs::write(src.join("b.bin"), noise(6000, 2)).unwrap();
+    run_src(&["add", "."]);
+    run_src(&["commit", "-m", "v1"]);
+    run_src(&["push", "origin", "--all"]);
+
+    swap_in_another_projects_key(work.path(), &key, &clone);
+    stops_on_wrong_key(&clone, &key, &clone, &["pull"]);
+    // The same pull with the project's own key brings the new version.
+    keyed(&right, &key).args(["pull"]).assert().success();
+    assert_eq!(fs::read(right.join("b.bin")).unwrap(), noise(6000, 2));
+}
+
+/// #274: in a partial clone, reading an older version downloads its large
+/// file on demand. With another project's key file nothing is downloaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_on_demand_download_with_a_swapped_key_writes_nothing() {
+    let work = TempDir::new().unwrap();
+    let key = keyfile(work.path(), 0x11);
+    let repos = TempDir::new().unwrap();
+    fs::create_dir_all(repos.path().join("media")).unwrap();
+    let server = start_escrow_server(repos.path().to_path_buf()).await;
+    let src = work.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    let run_src = |args: &[&str]| keyed(&src, &key).args(args).assert().success();
+    run_src(&["init", "-q"]);
+    run_src(&["key", "init"]);
+    for v in 0..2u64 {
+        fs::write(src.join("plate.exr"), noise(12 << 20, 70 + v)).unwrap();
+        run_src(&["add", "."]);
+        run_src(&["commit", "-m", &format!("v{v}")]);
+    }
+    run_src(&["remote", "add", "origin", &format!("{server}/media")]);
+    run_src(&["push", "origin", "--all"]);
+    let part = work.path().join("part");
+    keyed(work.path(), &key)
+        .args([
+            "clone",
+            "--partial",
+            &format!("{server}/media"),
+            part.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+
+    swap_in_another_projects_key(work.path(), &key, &part);
+    stops_on_wrong_key(
+        &part,
+        &key,
+        &part,
+        &["restore", "--source", "HEAD~1", "-y", "plate.exr"],
+    );
+}

@@ -23,7 +23,7 @@ takewhale key rotate-master [--new-keyfile <PATH>]
 | Subcommand | What it does |
 |---|---|
 | `init` | Make this repository's encryption key and turn encryption on. Prints a one-time recovery code. |
-| `status` | Show whether the repository is encrypted and how it unlocks. |
+| `status` | Show whether the repository is encrypted, how it unlocks, and whether the key opens the stored data. |
 | `recover [CODE]` | Unlock with the recovery code and lock the key again under this computer's master key. |
 | `rotate-master` | Lock the repository key under a new master key. |
 
@@ -128,6 +128,7 @@ Takewhale refuses, before it sends anything, when the two sides disagree:
 | `Not a terminal; set TAKEWHALE_ENCRYPTION_KEYFILE ...` | No terminal to ask for the passphrase. Set `TAKEWHALE_ENCRYPTION_KEYFILE`, or send the passphrase on stdin with `--machine --secret-stdin`. |
 | `Not a terminal; send the passphrase on stdin ...` | The repository is wrapped with a passphrase and there is no terminal to ask for it. Send it on stdin with `--machine --secret-stdin`. |
 | `pass the recovery code on stdin with --secret-stdin, not as an argument` | With `--machine`, send the code on stdin with `--secret-stdin`. |
+| `wrong key file: the key in ... opens none of the N encrypted object(s) checked` | The key file is another project's, or the data checked is damaged. Every command that reads or writes data stops and changes nothing. Put this project's own `.takewhale/encryption-key` back. `key status` shows the same check. |
 | A push or pull refused over keys | The two sides have different keys, or one has none. Check that you push to and pull from the right repository. |
 
 ## See also

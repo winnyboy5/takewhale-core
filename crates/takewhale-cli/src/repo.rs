@@ -837,6 +837,13 @@ pub async fn create_storage_backend(repo_root: &Path) -> Result<Arc<dyn StorageB
     .await
     .context("Layout version check failed")?;
 
+    // #274: the key unlocked above may be another project's: its file carries
+    // its own matching fingerprint. Ask the stored objects before any command
+    // reads them as damaged or seals new ones under a second key. Once per
+    // process; a no-op without a key. A store with sealed objects is never
+    // empty, so the marker step above only read.
+    crate::encryption::ensure_key_opens_store(repo_root, &namespaced).await?;
+
     Ok(Arc::new(namespaced))
 }
 

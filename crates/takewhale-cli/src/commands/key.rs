@@ -291,6 +291,20 @@ impl EncryptionKeyCmd {
                          repository cannot currently be read.",
                     ),
                 }
+                // #274: the same check every command makes, reported here.
+                match encryption::status_key_check(&repo_root).await {
+                    Ok(Some(encryption::KeyCheck::Opens)) => {
+                        println!("  Key check: opens this repository's objects")
+                    }
+                    Ok(Some(encryption::KeyCheck::NothingSealed)) => {
+                        println!("  Key check: no encrypted objects stored yet")
+                    }
+                    Ok(Some(encryption::KeyCheck::WrongKey { tried })) => {
+                        output::warning(&encryption::wrong_key_message(&repo_root, tried))
+                    }
+                    Ok(None) => {}
+                    Err(e) => output::warning(&format!("Key check could not run: {e:#}")),
+                }
                 if encryption::has_recovery_slot(&repo_root)? {
                     println!("  Recovery slot: present (`takewhale key recover`)");
                 } else {

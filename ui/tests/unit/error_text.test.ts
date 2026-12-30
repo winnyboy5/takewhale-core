@@ -13,7 +13,7 @@ const CODES = [
   'internal', 'error', 'cli_not_found', 'spawn_failed', 'protocol', 'contract_mismatch', 'invalid_argument',
   'limit', 'already_listed', 'name_taken', 'not_server_folder', 'unsafe_folder', 'running', 'not_found', 'list_unreadable',
   'cancelled', 'input_required', 'author_missing', 'setup_failed', 'start_failed', 'wrong_passphrase', 'unknown', 'E_SOMETHING_NEW',
-  'damaged_data',
+  'damaged_data', 'wrong_key_file',
 ]
 const RAW = 'POST /admin/repos failed with status: 400 Bad Request'
 const FORBIDDEN = [/\bempty_commit\b/, /\bE_[A-Z_]+\b/, /failed with status/, /\b[1-5]\d\d (Bad|Not|Internal|Conflict|Forbidden|Unauthorized)/, /^error$/i]

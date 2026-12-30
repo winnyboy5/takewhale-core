@@ -2451,6 +2451,9 @@ impl ObjectDatabase {
                     Err(e @ takewhale_compression::CompressionError::SealBroken(_)) => {
                         return Err(e.into());
                     }
+                    // #274: ciphertext is no zlib stream either. Say why it did
+                    // not open ("no encryption key is configured"), not that.
+                    Err(e) if takewhale_compression::is_sealed(&back) => return Err(e.into()),
                     Err(_) => decompress_keep(self.compressor.clone(), back).await?.0?,
                 }
             } else if self.compression_enabled {
@@ -6788,5 +6791,45 @@ mod read_failure_tests {
                 assert_eq!(&storage.get(name).await.unwrap()[..], &bytes[..], "{name}");
             }
         }
+    }
+
+    /// #274: a packed difference whose sealed base is read without the key
+    /// says the key is missing, not that the bytes are no zlib stream.
+    #[tokio::test]
+    async fn a_packed_difference_over_a_sealed_base_without_the_key_names_the_key() {
+        let base = b"the base of a packed difference, long enough ".repeat(64);
+        let target = [base.as_slice(), b"and more"].concat();
+        let (base_id, id) = (Oid::hash(&base), Oid::hash(&target));
+        let key = takewhale_compression::EncryptionKey::from_bytes(vec![9; 32]).unwrap();
+        // The zero byte says "stored as is".
+        let sealed = SmartCompressor::new()
+            .with_key(key.clone())
+            .seal_bytes([&[0u8][..], &base].concat())
+            .unwrap();
+        let mut writer = crate::PackWriter::new();
+        writer.add_object(base_id, ObjectType::Blob, &sealed);
+        writer.add_delta_object(
+            id,
+            base_id,
+            &DeltaEncoder::encode(&base, &target).to_bytes(),
+        );
+        let pack = writer.finalize();
+        let storage = Arc::new(MockBackend::new());
+        let name = format!("packs/pack-{}.pack", Oid::hash(&pack).to_hex());
+        storage.put(&name, &pack).await.unwrap();
+
+        // With the key it reads, so it really is stored this way.
+        let keyed =
+            ObjectDatabase::with_smart_compression(storage.clone(), 10).with_at_rest_key(Some(key));
+        assert_eq!(keyed.read(&id).await.unwrap(), target);
+
+        let keyless = ObjectDatabase::with_smart_compression(storage.clone(), 10);
+        let e = keyless.read(&id).await.unwrap_err();
+        assert!(
+            format!("{e:#}").contains("no encryption key is configured"),
+            "{e:#}"
+        );
+        assert_kept(&e);
+        assert_eq!(storage.get(&name).await.unwrap(), pack);
     }
 }
