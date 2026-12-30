@@ -88,13 +88,15 @@ async fn a_damaged_piece_says_to_repair_and_the_repair_works() {
     let out = takewhale(&repo).args(restore).assert().failure();
     let text = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
     assert!(text.contains("takewhale fsck --repair"), "{text}");
-    // A command that fails as a whole gives the code.
+    // #275: `reset --hard` writes what it can and lists the damaged file.
     let out = takewhale(&repo)
         .args(["--machine", "reset", "--hard", "--yes", "HEAD"])
         .assert()
         .failure();
     let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
-    assert!(text.contains(r#""code":"damaged_data""#), "{text}");
+    assert!(text.contains(r#""code":"files_damaged""#), "{text}");
+    assert!(text.contains("plate.exr"), "{text}");
+    assert!(text.contains("takewhale fsck --repair"), "{text}");
 
     run(&repo, &["fsck", "--repair"]);
     run(&repo, &restore);

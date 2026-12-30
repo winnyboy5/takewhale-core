@@ -37,6 +37,7 @@ const TABLE: Record<string, Entry> = {
   already_exists: { text: 'A file or folder with that name already exists. Choose another name or remove it first.', retry: false, own: true },
   disk_full: { text: 'The disk is full. Free some space, then try again.', retry: true, own: true },
   damaged_data: { text: 'Some data stored on this computer is damaged. Run a repair in Settings, under Maintenance, then try again.', retry: false },
+  files_damaged: { text: 'The change was made, but some files could not be written because their stored data is damaged. They keep their old content, or are missing if they are new or an old file had to make room for them. Run a repair in Settings, under Maintenance, then reset to this version to write them. Open Details to see which files.', retry: false },
   would_overwrite: { text: 'Some of your files would be lost. Save, undo or move them, then try again. Open Details to see which files.', retry: false },
   staged_changes: { text: 'Some changes are set aside for the next version but not saved yet. Save them as a version, or exclude them, then try again. Open Details to see which files.', retry: false },
   needs_input: { text: 'This repository is locked. Unlock it with its passphrase to continue.', retry: false },

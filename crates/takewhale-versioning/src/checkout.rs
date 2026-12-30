@@ -253,6 +253,27 @@ pub struct CheckoutManager<'a> {
     /// normalized to forward slashes. `None` = the legacy "delete anything
     /// not in the target tree" behaviour.
     deletable: Option<HashSet<String>>,
+    /// #275: write every file it can; a damaged or missing object is listed
+    /// in `failed` instead of stopping the checkout. See [`Self::keep_going`].
+    keep_going: bool,
+    failed: std::sync::Mutex<Vec<(PathBuf, String)>>,
+}
+
+/// #275: a file that cannot be written because its stored object is damaged
+/// or not here. Only these are listed in keep-going mode; a disk, permission
+/// or any other error still stops the checkout.
+fn is_damaged_or_missing(e: &anyhow::Error) -> bool {
+    if crate::is_damaged_data(e) {
+        return true;
+    }
+    let text = format!("{e:#}").to_lowercase();
+    [
+        "object not found",
+        "not found: no loose object",
+        "not found loose or in packs",
+    ]
+    .iter()
+    .any(|m| text.contains(m))
 }
 
 impl<'a> CheckoutManager<'a> {
@@ -268,7 +289,33 @@ impl<'a> CheckoutManager<'a> {
             repo_root,
             sparse,
             deletable: None,
+            keep_going: false,
+            failed: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    /// #275: keep writing when a file's stored object is damaged or missing.
+    /// Those files are left as they were (old content, or absent) and listed
+    /// by [`Self::take_failed`]; every other file is written. A panic, a
+    /// disk-full, permission or any other error still stops at once. In a
+    /// partial clone a failed batch download falls back to one download per
+    /// file; a file whose own download then fails still stops the whole
+    /// checkout (a fetch failure is not damage).
+    ///
+    /// Used by `branch switch` and `reset --hard`; every other caller stops
+    /// at the first error.
+    pub fn keep_going(mut self) -> Self {
+        self.keep_going = true;
+        self
+    }
+
+    /// The files keep-going mode could not write, as (path relative to the
+    /// repository root, error), sorted by path. Empties the list.
+    pub fn take_failed(&self) -> Vec<(PathBuf, String)> {
+        let mut failed =
+            std::mem::take(&mut *self.failed.lock().unwrap_or_else(|p| p.into_inner()));
+        failed.sort();
+        failed
     }
 
     /// WT-1: bound which working-tree files [`Self::checkout_commit`] may
@@ -791,7 +838,8 @@ impl<'a> CheckoutManager<'a> {
     /// Run a batch of entry writes with bounded parallelism (JoinSet +
     /// Semaphore, gated by `TAKEWHALE_CHECKOUT_PARALLELISM`). First error
     /// aborts all remaining tasks and fails the whole batch — no
-    /// partial-silent success.
+    /// partial-silent success. In keep-going mode (#275) a damaged or
+    /// missing object is recorded in `failed` and the batch goes on.
     ///
     /// `differential` enables the skip-if-unchanged check (Regular/Executable
     /// only). Returns the number of files actually written.
@@ -823,7 +871,14 @@ impl<'a> CheckoutManager<'a> {
         // needs in a few batched requests up front, not one request per file.
         if self.odb.fetches_promised() {
             let oids: Vec<Oid> = entries.iter().map(|(_, oid, _)| *oid).collect();
-            self.odb.prefetch(&oids).await?;
+            match self.odb.prefetch(&oids).await {
+                Ok(()) => {}
+                // #275: each file then downloads on its own and fails alone.
+                Err(e) if self.keep_going => {
+                    warn!("Batch download failed, fetching files one by one: {e:#}");
+                }
+                Err(e) => return Err(e),
+            }
         }
 
         // Validate every path before the first write, so an unsafe entry
@@ -839,7 +894,7 @@ impl<'a> CheckoutManager<'a> {
             .collect::<Result<Vec<_>>>()?;
 
         let semaphore = Arc::new(Semaphore::new(checkout_parallelism()));
-        let mut tasks: JoinSet<Result<bool>> = JoinSet::new();
+        let mut tasks: JoinSet<(PathBuf, Result<bool>)> = JoinSet::new();
         let stat = differential.then(|| Arc::new(crate::StatCache::load(&self.repo_root)));
 
         for (full_path, oid, mode) in entries {
@@ -852,29 +907,47 @@ impl<'a> CheckoutManager<'a> {
                 .to_string_lossy()
                 .into_owned();
             tasks.spawn(async move {
-                let _permit = sem
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| anyhow::anyhow!("checkout semaphore closed"))?;
-                if differential {
-                    checkout_entry_differential(&odb, &full_path, &oid, mode, stat.as_deref(), &rel)
+                let result = async {
+                    let _permit = sem
+                        .acquire_owned()
                         .await
-                } else {
-                    write_entry_to_disk(&odb, &full_path, &oid, mode).await?;
-                    Ok(true)
+                        .map_err(|_| anyhow::anyhow!("checkout semaphore closed"))?;
+                    if differential {
+                        checkout_entry_differential(
+                            &odb,
+                            &full_path,
+                            &oid,
+                            mode,
+                            stat.as_deref(),
+                            &rel,
+                        )
+                        .await
+                    } else {
+                        write_entry_to_disk(&odb, &full_path, &oid, mode).await?;
+                        Ok(true)
+                    }
                 }
+                .await;
+                (PathBuf::from(rel), result)
             });
         }
 
         let mut updated = 0usize;
         while let Some(res) = tasks.join_next().await {
             match res {
-                Ok(Ok(wrote)) => {
+                Ok((_, Ok(wrote))) => {
                     if wrote {
                         updated += 1;
                     }
                 }
-                Ok(Err(e)) => {
+                Ok((rel, Err(e))) if self.keep_going && is_damaged_or_missing(&e) => {
+                    warn!("Could not write {}: {e:#}", rel.display());
+                    self.failed
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push((rel, format!("{e:#}")));
+                }
+                Ok((_, Err(e))) => {
                     tasks.abort_all();
                     while tasks.join_next().await.is_some() {}
                     return Err(e);
@@ -1107,32 +1180,7 @@ impl<'a> CheckoutManager<'a> {
         // Classification (including the exists() check) stays sequential —
         // it's cheap (stat only); only the actual restores run in parallel.
         if from_commit.tree == to_commit.tree {
-            let to_files = self
-                .get_tree_files_with_oid(&to_commit.tree, Path::new(""))
-                .await?;
-            let to_files = self.filter_sparse(to_files);
-
-            let mut to_restore = Vec::new();
-            let mut files_unchanged = 0usize;
-            for (path, (oid, mode)) in &to_files {
-                let full_path = worktree_path(&self.repo_root, path)?;
-                if full_path.exists() {
-                    files_unchanged += 1;
-                } else {
-                    to_restore.push((path.clone(), *oid, *mode));
-                }
-            }
-
-            let files_added = self.run_parallel_writes(to_restore, false).await?;
-
-            let mut stats = CheckoutStats {
-                files_added,
-                files_modified: 0,
-                files_deleted: 0,
-                files_unchanged,
-                elapsed_ms: 0,
-            };
-
+            let mut stats = self.restore_missing_files(&to_commit.tree).await?;
             info!("Same tree, {} file(s) restored", stats.files_added);
             stats.elapsed_ms = start.elapsed().as_millis() as u64;
             return Ok(stats);
@@ -1272,6 +1320,47 @@ impl<'a> CheckoutManager<'a> {
         );
 
         Ok(stats)
+    }
+
+    /// #275: write every file of `commit_oid` that is missing from the
+    /// working directory, and touch nothing else. `checkout_diff` returns at
+    /// once for the same commit (rebase and the worktree guard rely on that),
+    /// so `branch switch -f` to the commit already checked out calls this.
+    pub async fn restore_missing(&self, commit_oid: &Oid) -> Result<CheckoutStats> {
+        let start = std::time::Instant::now();
+        let commit = Commit::read(self.odb, commit_oid).await?;
+        let mut stats = self.restore_missing_files(&commit.tree).await?;
+        info!("Same commit, {} file(s) restored", stats.files_added);
+        stats.elapsed_ms = start.elapsed().as_millis() as u64;
+        Ok(stats)
+    }
+
+    /// Write the files of `tree` that are not on disk (bug #23). The
+    /// classification (an `exists()` per file) stays sequential, since it is
+    /// a stat only; the restores run in parallel.
+    async fn restore_missing_files(&self, tree: &Oid) -> Result<CheckoutStats> {
+        let to_files = self.get_tree_files_with_oid(tree, Path::new("")).await?;
+        let to_files = self.filter_sparse(to_files);
+
+        let mut to_restore = Vec::new();
+        let mut files_unchanged = 0usize;
+        for (path, (oid, mode)) in &to_files {
+            let full_path = worktree_path(&self.repo_root, path)?;
+            if full_path.exists() {
+                files_unchanged += 1;
+            } else {
+                to_restore.push((path.clone(), *oid, *mode));
+            }
+        }
+
+        let files_added = self.run_parallel_writes(to_restore, false).await?;
+        Ok(CheckoutStats {
+            files_added,
+            files_modified: 0,
+            files_deleted: 0,
+            files_unchanged,
+            elapsed_ms: 0,
+        })
     }
 
     /// Get all files from a tree with their OIDs and modes
@@ -2212,6 +2301,51 @@ mod tests {
         // comment): never a partial file at a *final* path, at worst a
         // stale tmp sibling that the next checkout of that file overwrites.
 
+        Ok(())
+    }
+
+    /// #275: in keep-going mode a missing object is listed and every other
+    /// file is still written.
+    #[tokio::test]
+    async fn keep_going_writes_every_healthy_file_and_lists_the_missing_one() -> Result<()> {
+        let storage_dir = TempDir::new()?;
+        let storage = Arc::new(LocalBackend::new(storage_dir.path()).await?);
+        let odb = ObjectDatabase::new(storage, 100);
+        let author = Signature::now("Test".to_string(), "test@example.com".to_string());
+
+        let mut tree = Tree::new();
+        for i in 0..50 {
+            let oid = odb
+                .write(ObjectType::Blob, format!("content-{i}").as_bytes())
+                .await?;
+            tree.add_entry(TreeEntry::new(
+                format!("file_{i:03}.txt"),
+                FileMode::Regular,
+                oid,
+            ));
+        }
+        tree.add_entry(TreeEntry::new(
+            "bad.txt".to_string(),
+            FileMode::Regular,
+            Oid::hash(b"this blob was never written"),
+        ));
+        let tree_oid = tree.write(&odb).await?;
+        let commit_oid = Commit::new(tree_oid, author.clone(), author, "bad".to_string())
+            .write(&odb)
+            .await?;
+
+        let temp_dir = TempDir::new()?;
+        let mgr = CheckoutManager::new(&odb, temp_dir.path()).keep_going();
+        assert_eq!(mgr.checkout_commit(&commit_oid).await?, 50);
+        for i in 0..50 {
+            assert_eq!(
+                fs::read_to_string(temp_dir.path().join(format!("file_{i:03}.txt")))?,
+                format!("content-{i}")
+            );
+        }
+        let failed = mgr.take_failed();
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0].0, PathBuf::from("bad.txt"));
         Ok(())
     }
 
