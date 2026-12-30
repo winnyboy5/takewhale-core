@@ -104,6 +104,16 @@ pub fn can_prompt() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
+/// Call before a dialoguer prompt that has another way in: with no terminal
+/// the command stops and `hint` names that way (#116), instead of dialoguer's
+/// bare "not a terminal".
+pub fn require_prompt(hint: &str) -> anyhow::Result<()> {
+    if !can_prompt() {
+        anyhow::bail!("Not a terminal; {hint}.");
+    }
+    Ok(())
+}
+
 /// Ask before `operation` throws away uncommitted work in `files`, unless
 /// `yes` or there is nothing to lose (#208). Machine mode gives `needs_input`
 /// (callers that already asked pass `--yes`); with no terminal the command

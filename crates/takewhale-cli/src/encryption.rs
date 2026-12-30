@@ -957,6 +957,13 @@ fn prompt_passphrase(confirm: bool) -> Result<SecretString> {
         return Ok(SecretString::from(line.to_string()));
     }
     crate::output::ensure_interactive("encryption passphrase")?;
+    // At `key init` a key file can stand in for the passphrase; a repository
+    // already wrapped with a passphrase can only be opened with it.
+    crate::output::require_prompt(&if confirm {
+        format!("set {KEYFILE_ENV} to a key file, or use --machine --secret-stdin")
+    } else {
+        "send the passphrase on stdin with --machine --secret-stdin".to_string()
+    })?;
     let mut prompt = dialoguer::Password::new().with_prompt("Encryption passphrase");
     if confirm {
         prompt = prompt.with_confirmation("Confirm passphrase", "Passphrases don't match");

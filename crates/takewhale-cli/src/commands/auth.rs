@@ -835,6 +835,22 @@ fn read_value(
     }
     output::ensure_interactive(prompt)?;
     if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        output::require_prompt(&if secret {
+            format!(
+                "pipe the {} on stdin, or use --machine --secret-stdin",
+                prompt.to_lowercase()
+            )
+        } else {
+            let flag = if prompt.starts_with("Email") {
+                "--email"
+            } else {
+                "--username"
+            };
+            format!(
+                "pass {flag}, or pipe the {} on stdin",
+                prompt.to_lowercase()
+            )
+        })?;
         Ok(Zeroizing::new(if secret {
             let mut pw = Password::new().with_prompt(prompt);
             if let Some((confirm_prompt, mismatch_err)) = confirm {
