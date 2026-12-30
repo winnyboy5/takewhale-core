@@ -124,6 +124,9 @@ Takewhale refuses, before it sends anything, when the two sides disagree:
 |---|---|
 | `key init` refuses: the repository already holds objects | Start a new repository and run `key init` before the first `add`. |
 | Wrong recovery code | Check the code and try again. |
+| `Not a terminal; pass the recovery code with --code ...` | No terminal to ask in. Pass `--code`, or send it on stdin with `--machine --secret-stdin`. |
+| `Not a terminal; set TAKEWHALE_ENCRYPTION_KEYFILE ...` | No terminal to ask for the passphrase. Set `TAKEWHALE_ENCRYPTION_KEYFILE`, or send the passphrase on stdin with `--machine --secret-stdin`. |
+| `Not a terminal; send the passphrase on stdin ...` | The repository is wrapped with a passphrase and there is no terminal to ask for it. Send it on stdin with `--machine --secret-stdin`. |
 | `pass the recovery code on stdin with --secret-stdin, not as an argument` | With `--machine`, send the code on stdin with `--secret-stdin`. |
 | A push or pull refused over keys | The two sides have different keys, or one has none. Check that you push to and pull from the right repository. |
 

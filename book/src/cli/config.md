@@ -112,7 +112,7 @@ Some settings are left out on purpose:
 
 `get` and `list` never print a secret value. They print `set` instead.
 
-To set a secret without putting it on the command line, leave out the value. In a terminal you are asked for it. From a program, send it on stdin:
+To set a secret without putting it on the command line, leave out the value. In a terminal you are asked for it. With no terminal the command stops with `Not a terminal` and names this way. From a program, send it on stdin:
 
 ```bash
 echo "the-secret" | takewhale --machine --secret-stdin config set storage.secret_access_key
