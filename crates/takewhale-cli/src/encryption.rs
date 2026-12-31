@@ -1409,8 +1409,8 @@ pub async fn key_opens_store(
 pub fn wrong_key_message(repo_root: &Path, tried: usize) -> String {
     format!(
         "wrong key file: the key in {} opens none of the {tried} encrypted object(s) \
-         checked in this repository. Either the key file belongs to another project \
-         (put this project's own key file back), or every object checked is damaged. \
+         checked in this repository. Either the key file belongs to another repository \
+         (put this repository's own key file back), or every object checked is damaged. \
          Nothing was changed.",
         key_file_path(repo_root).display()
     )

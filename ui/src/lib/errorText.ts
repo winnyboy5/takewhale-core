@@ -42,7 +42,7 @@ const TABLE: Record<string, Entry> = {
   staged_changes: { text: 'Some changes are set aside for the next version but not saved yet. Save them as a version, or exclude them, then try again. Open Details to see which files.', retry: false },
   needs_input: { text: 'This repository is locked. Unlock it with its passphrase to continue.', retry: false },
   input_required: { text: 'This step needs an answer the app cannot ask for. Run it from the command line instead.', retry: false },
-  wrong_key_file: { text: 'This project’s key file does not open its stored data. It may belong to another project. Nothing was changed. Put this project’s own key file back, then try again.', retry: false },
+  wrong_key_file: { text: 'This repository’s key file does not open its stored data. It may belong to another repository. Nothing was changed. Put this repository’s own key file back, then try again.', retry: false },
   wrong_passphrase: { text: 'That passphrase did not unlock the repository. Check it and try again.', retry: false, own: true },
   would_conflict: { text: 'This copy clashes with changes already on that branch, so nothing was changed. Switch to that branch and copy there to choose what to keep.', retry: false },
   author_missing: { text: 'Add your name and email first. Versions, tags and locks record who made them. A saved version or tag keeps that name for good.', retry: false },

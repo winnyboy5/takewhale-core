@@ -128,7 +128,7 @@ Takewhale refuses, before it sends anything, when the two sides disagree:
 | `Not a terminal; set TAKEWHALE_ENCRYPTION_KEYFILE ...` | No terminal to ask for the passphrase. Set `TAKEWHALE_ENCRYPTION_KEYFILE`, or send the passphrase on stdin with `--machine --secret-stdin`. |
 | `Not a terminal; send the passphrase on stdin ...` | The repository is wrapped with a passphrase and there is no terminal to ask for it. Send it on stdin with `--machine --secret-stdin`. |
 | `pass the recovery code on stdin with --secret-stdin, not as an argument` | With `--machine`, send the code on stdin with `--secret-stdin`. |
-| `wrong key file: the key in ... opens none of the N encrypted object(s) checked` | The key file is another project's, or the data checked is damaged. Every command that reads or writes data stops and changes nothing. Put this project's own `.takewhale/encryption-key` back. `key status` shows the same check. |
+| `wrong key file: the key in ... opens none of the N encrypted object(s) checked` | The key file is another repository's, or the data checked is damaged. Every command that reads or writes data stops and changes nothing. Put this repository's own `.takewhale/encryption-key` back. `key status` shows the same check. |
 | A push or pull refused over keys | The two sides have different keys, or one has none. Check that you push to and pull from the right repository. |
 
 ## See also
