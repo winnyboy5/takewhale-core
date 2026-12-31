@@ -577,8 +577,12 @@ impl BranchCmd {
         };
 
         // A start point that is a "not downloaded" tracking ref: download it,
-        // so the new branch never points at a commit that is not here.
-        let start_oid = if odb.exists(&start_oid).await.unwrap_or(false) {
+        // so the new branch never points at a commit that is not here, or
+        // here without its history (#260).
+        let start_oid = if crate::repo::is_held(&repo_root, &storage, &odb, &start_oid)
+            .await
+            .unwrap_or(false)
+        {
             start_oid
         } else {
             let tracked = match opts
@@ -767,12 +771,16 @@ impl BranchCmd {
         current: Option<&Oid>,
     ) -> Result<Option<Oid>> {
         let tracking = format!("refs/remotes/{remote}/{name}");
-        let odb = takewhale_versioning::ObjectDatabase::with_smart_compression(storage, 1000);
+        let odb =
+            takewhale_versioning::ObjectDatabase::with_smart_compression(storage.clone(), 1000);
         const OFFLINE: &str =
             "This branch is not downloaded yet. Connect to the server and try again.";
         let known = refdb.resolve(&tracking).await.ok();
+        // #260: held means the commit and its whole history are here.
         let have = match &known {
-            Some(t) => odb.exists(t).await.unwrap_or(false),
+            Some(t) => crate::repo::is_held(repo_root, &storage, &odb, t)
+                .await
+                .unwrap_or(false),
             None => false,
         };
 
@@ -826,7 +834,10 @@ impl BranchCmd {
         }
         // The server may have moved the branch on; use what fetch wrote.
         let tip = refdb.resolve(&tracking).await?;
-        if !odb.exists(&tip).await.unwrap_or(false) {
+        if !crate::repo::is_held(repo_root, &storage, &odb, &tip)
+            .await
+            .unwrap_or(false)
+        {
             anyhow::bail!(OFFLINE);
         }
         Ok(Some(tip))

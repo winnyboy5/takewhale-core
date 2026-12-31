@@ -1083,30 +1083,23 @@ impl ProtocolClient {
         Ok(chunked_oids)
     }
 
-    /// Pull using streaming (memory-efficient)
+    /// Pull using streaming (memory-efficient): everything `want` needs that
+    /// `local_oids` (tips whose history is here) does not reach.
+    ///
+    /// `want` is the id the caller read from the server's refs: the caller
+    /// records that same id as an unfinished download and later writes it as
+    /// the tracking ref (#260). Asking for the refs again here could get a
+    /// branch the server has moved on since.
     ///
     /// Returns the list of chunked objects that need separate transfer.
     pub async fn pull_streaming(
         &self,
         odb: &ObjectDatabase,
-        remote_ref: &str,
+        want: &Oid,
         local_oids: Vec<String>,
     ) -> Result<Vec<Oid>> {
-        // Get remote refs
-        let remote_refs = self.get_refs().await?;
-
-        // Find the ref we want
-        let ref_info = remote_refs
-            .refs
-            .iter()
-            .find(|r| r.name == remote_ref)
-            .ok_or_else(|| anyhow::anyhow!("Remote ref '{}' not found", remote_ref))?;
-
-        // Request objects we don't have
-        let want = vec![ref_info.oid.clone()];
-        let have = local_oids;
-
-        self.download_pack_streaming(odb, want, have).await
+        self.download_pack_streaming(odb, vec![want.to_hex()], local_oids)
+            .await
     }
     /// Download a manifest from the remote server
     pub async fn download_manifest(&self, oid: &Oid) -> Result<ChunkManifest> {

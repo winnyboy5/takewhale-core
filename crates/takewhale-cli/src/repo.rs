@@ -993,10 +993,17 @@ async fn create_inner_storage_backend(
 /// object is actually present, the server will prune its closure and send
 /// nothing — leaving the user unable to pull the non-default branch.
 ///
-/// We filter via [`ObjectDatabase::exists`] which does a cache probe plus
-/// a single storage-existence check (no content read), so the added cost
-/// is O(number_of_refs) cheap I/O with zero memory overhead.
-pub async fn collect_local_have(refdb: &RefDatabase, odb: &ObjectDatabase) -> Vec<String> {
+/// We filter via [`is_held`]: a cache probe plus a single storage-existence
+/// check (no content read) while no download is unfinished, so the added
+/// cost is O(number_of_refs) cheap I/O. After a cut download (#260) a tip is
+/// advertised only when its whole history is here, or the server would leave
+/// that history out.
+pub async fn collect_local_have(
+    refdb: &RefDatabase,
+    repo_root: &Path,
+    storage: &Arc<dyn StorageBackend>,
+    odb: &ObjectDatabase,
+) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
 
@@ -1022,7 +1029,10 @@ pub async fn collect_local_have(refdb: &RefDatabase, odb: &ObjectDatabase) -> Ve
                 // Skipping silently on `exists()` errors is deliberate: a
                 // transient storage hiccup should trigger a full re-download
                 // rather than claim to have data we can't read.
-                if odb.exists(&oid).await.unwrap_or(false) {
+                if is_held(repo_root, storage, odb, &oid)
+                    .await
+                    .unwrap_or(false)
+                {
                     out.push(hex);
                 }
             }
@@ -1033,12 +1043,370 @@ pub async fn collect_local_have(refdb: &RefDatabase, odb: &ObjectDatabase) -> Ve
 }
 
 /// End the "not downloaded yet" exemption for every branch whose commit is now
-/// local (BUG-006). Call it wherever objects may have arrived. A failure only
-/// warns: the download itself succeeded.
-pub async fn prune_lazy_refs(repo_root: &Path, odb: &ObjectDatabase) {
-    if let Err(e) = takewhale_versioning::lazy_refs::prune_present(repo_root, odb).await {
+/// held (BUG-006, #260). Call it wherever objects may have arrived. A failure
+/// only warns: the download itself succeeded. A failed probe keeps the entry.
+pub async fn prune_lazy_refs(
+    repo_root: &Path,
+    storage: &Arc<dyn StorageBackend>,
+    odb: &ObjectDatabase,
+) {
+    // Probed before the lock: the store may be remote.
+    let mut held = Vec::new();
+    for (name, oid) in takewhale_versioning::lazy_refs::load(repo_root) {
+        if is_held(repo_root, storage, odb, &oid)
+            .await
+            .unwrap_or(false)
+        {
+            held.push((name, oid));
+        }
+    }
+    if let Err(e) = takewhale_versioning::lazy_refs::prune(repo_root, held) {
         crate::output::warning(&format!(
             "Could not update the list of branches that are not downloaded: {e}"
+        ));
+    }
+}
+
+/// "Yes" answers of [`is_held`], per repository root. A "no" is never kept:
+/// the next download can complete that tip.
+fn held_cache() -> &'static std::sync::Mutex<HashSet<(PathBuf, takewhale_versioning::Oid)>> {
+    static HELD: std::sync::OnceLock<
+        std::sync::Mutex<HashSet<(PathBuf, takewhale_versioning::Oid)>>,
+    > = std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
+/// Drop the kept "yes" answers for `repo_root` (after a repair moved objects
+/// away).
+pub fn forget_held(repo_root: &Path) {
+    held_cache()
+        .lock()
+        .unwrap()
+        .retain(|(root, _)| root != repo_root);
+}
+
+/// #260: whether `tip` (a commit or tag) is held: its object is here and so
+/// is everything behind it, or what a partial clone recorded as left on the
+/// server. While `.takewhale/incoming` lists no unfinished download, a stored
+/// tip is held (one existence probe, as before). Otherwise its history is
+/// walked, read-only: see [`walk_held`]. `Err` means storage could not answer;
+/// callers take it as "not held".
+pub async fn is_held(
+    repo_root: &Path,
+    storage: &Arc<dyn StorageBackend>,
+    odb: &ObjectDatabase,
+    tip: &takewhale_versioning::Oid,
+) -> Result<bool> {
+    let odb = odb.without_fetcher();
+    if !odb.exists(tip).await? {
+        return Ok(false);
+    }
+    if takewhale_versioning::lazy_refs::incoming_empty(repo_root) {
+        return Ok(true);
+    }
+    let key = (repo_root.to_path_buf(), *tip);
+    if held_cache().lock().unwrap().contains(&key) {
+        return Ok(true);
+    }
+    let held = walk_held(repo_root, storage, &odb, tip).await?;
+    if held {
+        held_cache().lock().unwrap().insert(key);
+    }
+    Ok(held)
+}
+
+/// What [`walk_held`] found reading one object.
+enum Walked {
+    Read(Vec<u8>),
+    /// A large file (chunked or a sized difference): judged by its pieces.
+    Large,
+    /// Absent, or its stored bytes are damaged.
+    Gone,
+}
+
+async fn read_walked(odb: &ObjectDatabase, oid: &takewhale_versioning::Oid) -> Result<Walked> {
+    match odb.read_unless_large(oid).await {
+        Ok(Some(data)) => Ok(Walked::Read(data)),
+        Ok(None) => Ok(Walked::Large),
+        Err(e) if !odb.exists(oid).await? || takewhale_versioning::is_damaged_data(&e) => {
+            Ok(Walked::Gone)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The history walk of [`is_held`]. Never writes, deletes or fetches (the
+/// store has no fetcher). Tags are peeled; commits and trees are read and
+/// parsed; a file counts by its presence, a chunked file by every piece
+/// (`chunk_readable`), a file stored as a `deltas/` difference by its payload
+/// and its base, followed the same way. In a partial clone a file recorded as
+/// promised counts as here. Anything absent, damaged or unparsable: not held.
+/// A commit already known held is not walked again.
+async fn walk_held(
+    repo_root: &Path,
+    storage: &Arc<dyn StorageBackend>,
+    odb: &ObjectDatabase,
+    tip: &takewhale_versioning::Oid,
+) -> Result<bool> {
+    use takewhale_versioning::format::deserialize_exact;
+    use takewhale_versioning::{Commit, FileMode, ObjectType, Oid, Tag, Tree};
+
+    let known: HashSet<Oid> = held_cache()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(root, _)| root == repo_root)
+        .map(|(_, oid)| *oid)
+        .collect();
+    let mut promised: Option<HashSet<Oid>> = None;
+    let mut seen: HashSet<Oid> = HashSet::new();
+    let (mut commits, mut trees, mut files) = (Vec::new(), Vec::new(), Vec::new());
+
+    // Peel tags (a tag can name a tag). The stored bytes carry no type, so
+    // the tip is tried as a commit first (branches, lightweight tags), then
+    // as a tag; behind a tag its declared type decides. A wrong guess can
+    // only fail a later read: stricter, never looser.
+    let mut oid = *tip;
+    let mut declared: Option<ObjectType> = None;
+    let mut commit: Option<Commit> = None;
+    for _ in 0..16 {
+        if known.contains(&oid) {
+            return Ok(true);
+        }
+        let data = match read_walked(odb, &oid).await? {
+            Walked::Read(data) => data,
+            Walked::Large => {
+                files.push(oid);
+                break;
+            }
+            Walked::Gone => return Ok(false),
+        };
+        let tag = match declared {
+            None => match deserialize_exact::<Commit>(&data) {
+                Ok(c) => {
+                    commit = Some(c);
+                    break;
+                }
+                Err(_) => deserialize_exact::<Tag>(&data).ok(),
+            },
+            Some(ObjectType::Commit) => {
+                let Ok(c) = deserialize_exact::<Commit>(&data) else {
+                    return Ok(false);
+                };
+                commit = Some(c);
+                break;
+            }
+            Some(_) => deserialize_exact::<Tag>(&data).ok(),
+        };
+        if let Some(tag) = tag {
+            oid = tag.target;
+            match tag.target_type {
+                ObjectType::Tag | ObjectType::Commit => declared = Some(tag.target_type),
+                ObjectType::Tree => {
+                    trees.push(oid);
+                    break;
+                }
+                _ => {
+                    files.push(oid);
+                    break;
+                }
+            }
+        } else if declared.is_none() && deserialize_exact::<Tree>(&data).is_ok() {
+            trees.push(oid);
+            break;
+        } else {
+            return Ok(false);
+        }
+    }
+    // The commit read while peeling is not read again.
+    if let Some(c) = commit {
+        seen.insert(oid);
+        seen.insert(c.tree);
+        trees.push(c.tree);
+        for parent in c.parents {
+            if seen.insert(parent) {
+                commits.push(parent);
+            }
+        }
+    }
+    if commits.is_empty() && trees.is_empty() && files.is_empty() {
+        return Ok(false); // tags nested too deep
+    }
+
+    let mut pieces: HashSet<Oid> = HashSet::new();
+    loop {
+        if let Some(c) = commits.pop() {
+            if known.contains(&c) {
+                continue;
+            }
+            let Walked::Read(data) = read_walked(odb, &c).await? else {
+                return Ok(false);
+            };
+            let Ok(commit) = deserialize_exact::<Commit>(&data) else {
+                return Ok(false);
+            };
+            if seen.insert(commit.tree) {
+                trees.push(commit.tree);
+            }
+            for parent in commit.parents {
+                if seen.insert(parent) {
+                    commits.push(parent);
+                }
+            }
+        } else if let Some(t) = trees.pop() {
+            let Walked::Read(data) = read_walked(odb, &t).await? else {
+                return Ok(false);
+            };
+            let Ok(tree) = deserialize_exact::<Tree>(&data) else {
+                return Ok(false);
+            };
+            for entry in tree.entries.values() {
+                if !seen.insert(entry.oid) {
+                    continue;
+                }
+                if entry.mode == FileMode::Directory {
+                    trees.push(entry.oid);
+                } else {
+                    files.push(entry.oid);
+                }
+            }
+        } else if let Some(f) = files.pop() {
+            if !file_held(repo_root, storage, odb, &f, &mut pieces, &mut promised).await? {
+                return Ok(false);
+            }
+        } else {
+            return Ok(true);
+        }
+    }
+}
+
+/// One file of [`walk_held`]; `pieces` holds the pieces already found readable.
+async fn file_held(
+    repo_root: &Path,
+    storage: &Arc<dyn StorageBackend>,
+    odb: &ObjectDatabase,
+    file: &takewhale_versioning::Oid,
+    pieces: &mut HashSet<takewhale_versioning::Oid>,
+    promised: &mut Option<HashSet<takewhale_versioning::Oid>>,
+) -> Result<bool> {
+    let mut oid = *file;
+    // A `deltas/` chain is followed to its whole base; 64 hops is past any
+    // depth the store writes, so more means a cycle.
+    for _ in 0..64 {
+        match odb.get_chunk_manifest(&oid).await {
+            Ok(Some(manifest)) => {
+                for chunk in &manifest.chunks {
+                    if !pieces.contains(&chunk.id) {
+                        if !odb.chunk_readable(&chunk.id).await? {
+                            return Ok(false);
+                        }
+                        pieces.insert(chunk.id);
+                    }
+                }
+                return Ok(true);
+            }
+            Ok(None) => {}
+            Err(e) if takewhale_versioning::is_damaged_data(&e) => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        let hex = oid.to_hex();
+        let meta_key = format!("deltas/{hex}.meta");
+        if storage.exists(&meta_key).await? {
+            if !storage.exists(&format!("deltas/{hex}")).await? {
+                return Ok(false);
+            }
+            let meta = storage.get(&meta_key).await?;
+            let base = std::str::from_utf8(&meta)
+                .ok()
+                .and_then(|m| m.trim().strip_prefix("base:"))
+                .and_then(|rest| rest.split(':').next())
+                .and_then(|hex| takewhale_versioning::Oid::from_hex(hex.trim()).ok());
+            match base {
+                Some(base) => {
+                    oid = base;
+                    continue;
+                }
+                None => return Ok(false),
+            }
+        }
+        if odb.exists(&oid).await? {
+            return Ok(true);
+        }
+        let promised =
+            promised.get_or_insert_with(|| takewhale_versioning::partial::load_promised(repo_root));
+        return Ok(promised.contains(&oid));
+    }
+    Ok(false)
+}
+
+/// #260: record `tip` as a download started and not finished, before any of
+/// its objects arrive. Until [`finish_incoming`] clears it, every stored tip is
+/// trusted only after a walk of its history.
+pub fn mark_incoming(repo_root: &Path, tips: &[takewhale_versioning::Oid]) -> Result<()> {
+    if tips.is_empty() {
+        return Ok(());
+    }
+    takewhale_versioning::lazy_refs::update_incoming(repo_root, |list| {
+        list.extend(tips.iter().copied());
+    })
+    .context("Could not record the download that is starting")
+}
+
+/// #260: after the download of `done` succeeded, clear it, and test every
+/// other unfinished download again: one whose tip is now held is cleared too.
+/// One whose tip object is absent (nothing of it to trust) is cleared only
+/// while no download runs (`chunks.lock` free, taken exclusive with no wait
+/// and held until the list is written): another process may have listed it
+/// and not stored its tip yet. So a tip the server moved past does not stay
+/// listed. The walks run before either lock is taken. A failure only warns:
+/// the download itself succeeded, and a left entry only makes later checks
+/// stricter.
+pub async fn finish_incoming(
+    repo_root: &Path,
+    storage: &Arc<dyn StorageBackend>,
+    odb: &ObjectDatabase,
+    done: &[takewhale_versioning::Oid],
+) {
+    let probe = odb.without_fetcher();
+    let mut cleared: Vec<takewhale_versioning::Oid> = done.to_vec();
+    let mut absent = Vec::new();
+    for tip in takewhale_versioning::lazy_refs::load_incoming(repo_root) {
+        if cleared.contains(&tip) {
+            continue;
+        }
+        if matches!(probe.exists(&tip).await, Ok(false)) {
+            absent.push(tip);
+        } else if matches!(walk_held(repo_root, storage, &probe, &tip).await, Ok(true)) {
+            cleared.push(tip);
+        }
+    }
+    let no_download = if absent.is_empty() {
+        None
+    } else {
+        crate::chunks_lock::exclusive(repo_root, std::time::Duration::ZERO)
+            .await
+            .ok()
+            .flatten()
+    };
+    if no_download.is_some() {
+        // Probed again under the lock: a download cut since the first probe
+        // may have stored its tip.
+        for tip in absent {
+            if matches!(probe.exists(&tip).await, Ok(false)) {
+                cleared.push(tip);
+            }
+        }
+    }
+    if cleared.is_empty() {
+        return;
+    }
+    if let Err(e) = takewhale_versioning::lazy_refs::update_incoming(repo_root, |list| {
+        for tip in &cleared {
+            list.remove(tip);
+        }
+    }) {
+        crate::output::warning(&format!(
+            "Could not update the list of unfinished downloads: {e}"
         ));
     }
 }
@@ -1054,6 +1422,7 @@ pub async fn prune_lazy_refs(repo_root: &Path, odb: &ObjectDatabase) {
 pub async fn write_tracking_refs(
     refdb: &RefDatabase,
     repo_root: &Path,
+    storage: &Arc<dyn StorageBackend>,
     odb: &ObjectDatabase,
     refs: &[(String, takewhale_versioning::Oid)],
 ) -> Result<()> {
@@ -1062,7 +1431,7 @@ pub async fn write_tracking_refs(
     }
     let mut present = Vec::with_capacity(refs.len());
     for (_, oid) in refs {
-        present.push(odb.exists(oid).await.unwrap_or(false));
+        present.push(is_held(repo_root, storage, odb, oid).await.unwrap_or(false));
     }
     takewhale_versioning::lazy_refs::update(repo_root, |lazy| {
         for ((name, oid), present) in refs.iter().zip(present) {
@@ -1463,7 +1832,7 @@ mod tests {
         let storage: Arc<dyn StorageBackend> =
             Arc::new(takewhale_storage::LocalBackend::new(&dir).await.unwrap());
         let refdb = RefDatabase::new(&dir);
-        let odb = ObjectDatabase::new(storage, 10);
+        let odb = ObjectDatabase::new(storage.clone(), 10);
         let refs: Vec<_> = ["a", "b", "c"]
             .iter()
             .map(|n| {
@@ -1474,7 +1843,7 @@ mod tests {
             })
             .collect();
 
-        let failed = write_tracking_refs(&refdb, temp.path(), &odb, &refs).await;
+        let failed = write_tracking_refs(&refdb, temp.path(), &storage, &odb, &refs).await;
 
         assert!(failed.is_err(), "ref b cannot be written");
         assert!(

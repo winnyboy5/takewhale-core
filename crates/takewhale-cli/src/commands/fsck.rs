@@ -306,6 +306,7 @@ async fn restore_removed_refs(
 async fn restore_from_remote(
     repo_path: &std::path::Path,
     takewhale_dir: &std::path::Path,
+    storage: &std::sync::Arc<dyn takewhale_storage::StorageBackend>,
     repair: &FsckRepair,
     done: &mut RepairOutcome,
 ) {
@@ -364,12 +365,17 @@ async fn restore_from_remote(
         .await
         .ok()
         .and_then(|h| h.target);
-    let mut branches: Vec<String> = refs
+    // The server's id for each branch: the download asks for that id and
+    // records it as unfinished until it arrives whole (#260).
+    let mut branches: Vec<(String, takewhale_versioning::Oid)> = refs
         .iter()
         .filter(|r| r.name.starts_with("refs/heads/"))
-        .map(|r| r.name.clone())
+        .filter_map(|r| {
+            let oid = takewhale_versioning::Oid::from_hex(&r.oid).ok()?;
+            Some((r.name.clone(), oid))
+        })
         .collect();
-    branches.sort_by_key(|b| Some(b) != current.as_ref());
+    branches.sort_by_key(|(b, _)| Some(b) != current.as_ref());
 
     let Some(odb) = repair.odb() else { return };
     let refdb = RefDatabase::new(takewhale_dir);
@@ -383,8 +389,13 @@ async fn restore_from_remote(
     };
     // Then a quarantined piece was perhaps never asked for.
     let mut download_failed = false;
-    for branch in branches {
-        match client.pull_streaming(&odb, &branch, vec![]).await {
+    for (_, tip) in branches {
+        if let Err(e) = crate::repo::mark_incoming(repo_path, &[tip]) {
+            note(&format!("{e:#}"));
+            download_failed = true;
+            break;
+        }
+        match client.pull_streaming(&odb, &tip, vec![]).await {
             Ok(chunked) if !chunked.is_empty() => {
                 if let Err(e) = client
                     .download_chunked_objects(&odb, &chunked, |_, _, _| {})
@@ -402,6 +413,7 @@ async fn restore_from_remote(
                 break;
             }
         }
+        crate::repo::finish_incoming(repo_path, storage, &odb, &[tip]).await;
         repair.mark_healed(done).await;
         restore_removed_refs(&refdb, &odb, done).await;
         if done.lost_oids().is_empty() && done.refs_removed.is_empty() {
@@ -488,9 +500,12 @@ impl FsckCmd {
             FsckChecker::new_with_refdb(storage.clone(), Some(refdb)).with_repo_root(&repo_path);
 
         // BUG-006: a branch whose commit is now here is no longer "not
-        // downloaded yet". A dry run changes nothing.
+        // downloaded yet". #260: a download left unfinished is cleared only
+        // by a walk from its own tip (the check below starts from refs and
+        // never sees a cut tip). A dry run changes nothing.
         if !self.dry_run {
-            crate::repo::prune_lazy_refs(&repo_path, &checker.odb()).await;
+            crate::repo::finish_incoming(&repo_path, &storage, &checker.odb(), &[]).await;
+            crate::repo::prune_lazy_refs(&repo_path, &storage, &checker.odb()).await;
         }
 
         // Configure options
@@ -542,6 +557,9 @@ impl FsckCmd {
                 .repair(&report, self.dry_run)
                 .await
                 .context("Repair failed")?;
+            if !done.quarantined.is_empty() {
+                crate::repo::forget_held(&repo_path);
+            }
 
             // Last source before giving up: the remote.
             if !self.dry_run
@@ -550,7 +568,7 @@ impl FsckCmd {
                     || !done.kept.is_empty()
                     || !done.refs_removed.is_empty())
             {
-                restore_from_remote(&repo_path, &takewhale_dir, &repair, &mut done).await;
+                restore_from_remote(&repo_path, &takewhale_dir, &storage, &repair, &mut done).await;
             } else if self.dry_run && !done.unrestorable_files.is_empty() && !output::machine_mode()
             {
                 println!("(A configured remote would be tried before these are given up.)");
