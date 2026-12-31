@@ -261,6 +261,70 @@ fn describe_remote_error(remote: &str, e: &anyhow::Error) -> String {
     }
 }
 
+/// #265: name the files that need a missing or damaged object or piece,
+/// from any commit, and give `takewhale add --verify` for those in the
+/// working folder: it stores them again if they are the saved versions.
+async fn print_verify_hint(
+    repair: &FsckRepair,
+    repo_path: &std::path::Path,
+    report: &takewhale_versioning::FsckReport,
+) {
+    let oids: Vec<_> = report
+        .issues_by_severity(IssueSeverity::Error)
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.category,
+                takewhale_versioning::IssueCategory::MissingObject
+                    | takewhale_versioning::IssueCategory::ChecksumMismatch
+            )
+        })
+        .filter_map(|i| i.oid)
+        .collect();
+    let Ok(found) = repair.paths_referencing(&oids).await else {
+        return;
+    };
+    let paths: std::collections::BTreeSet<String> =
+        found.into_values().flatten().map(|f| f.path).collect();
+    if paths.is_empty() {
+        return;
+    }
+    println!();
+    println!("Files that need the missing or damaged data:");
+    for p in &paths {
+        println!("    {p}");
+    }
+    let here: Vec<String> = paths
+        .iter()
+        .filter(|p| repo_path.join(p).is_file())
+        .map(|p| shell_word(p))
+        .collect();
+    if !here.is_empty() {
+        // A path like `-x` would read as an option: `--` ends them.
+        let end = if here.iter().any(|p| p.starts_with('-')) {
+            "-- "
+        } else {
+            ""
+        };
+        println!(
+            "{} If the files in the working folder are those versions, store them again with: {}",
+            style("💡").yellow(),
+            style(format!("takewhale add --verify {end}{}", here.join(" "))).cyan()
+        );
+    }
+}
+
+/// `p` as one word a POSIX shell reads back unchanged: as is when it holds
+/// only safe characters, else in single quotes (a `'` written `'\''`).
+fn shell_word(p: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "-_./+,:@%=".contains(c);
+    if !p.is_empty() && p.chars().all(safe) {
+        p.to_string()
+    } else {
+        format!("'{}'", p.replace('\'', "'\\''"))
+    }
+}
+
 /// A ref that repair removed (its commit was missing) comes back when the
 /// remote delivered that commit: the saved value under quarantine/refs is the
 /// pointer. The saved copy goes with it.
@@ -641,6 +705,13 @@ impl FsckCmd {
                     quarantine.count, quarantine.bytes
                 );
             }
+        }
+
+        if report.has_errors() && !self.quiet() {
+            let paths = FsckRepair::new(storage.clone())
+                .with_odb(checker.odb())
+                .with_refdb(RefDatabase::new(&takewhale_dir));
+            print_verify_hint(&paths, &repo_path, &report).await;
         }
 
         // Exit with error if critical issues found, or a file is lost
@@ -1084,5 +1155,15 @@ mod tests {
             let e = takewhale_protocol::http_error::http_error("GET", "/info/refs", status, "");
             assert!(text(anyhow::Error::new(e)).contains("refused the login"));
         }
+    }
+
+    #[test]
+    fn hint_paths_read_back_as_one_word() {
+        assert_eq!(shell_word("dir/big.bin"), "dir/big.bin");
+        assert_eq!(shell_word("-x.bin"), "-x.bin");
+        assert_eq!(shell_word("a b.bin"), "'a b.bin'");
+        assert_eq!(shell_word("$HOME.bin"), "'$HOME.bin'");
+        assert_eq!(shell_word("it's \"x\".bin"), "'it'\\''s \"x\".bin'");
+        assert_eq!(shell_word("`x`"), "'`x`'");
     }
 }

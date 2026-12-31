@@ -104,6 +104,14 @@ flowchart TD
     photo.bin
 ```
 
+- When errors remain, `fsck` lists the files that need the missing or damaged data and prints `takewhale add --verify <paths>` for those in your working folder. Run it if those files are the saved versions: `add --verify` stores their pieces again.
+
+```text
+Files that need the missing or damaged data:
+    plate.exr
+💡 If the files in the working folder are those versions, store them again with: takewhale add --verify plate.exr
+```
+
 - A broken branch or tag is removed. Its value is saved first to `.takewhale/quarantine/refs/<name>`. `HEAD` and remote branches are never removed.
 - Dangling objects are not repaired. [gc](./gc.md) deals with them.
 - After a repair, `fsck` checks again. Its exit code describes the repository as it is afterwards.
@@ -155,6 +163,7 @@ A new repository with no versions yet is healthy.
 |---|---|
 | `Repository integrity: FAILED` | Run `takewhale fsck --repair --dry-run`, then `--repair`. |
 | `<n> issue(s) can be repaired with: takewhale fsck --repair` | Run the repair. |
+| `store them again with: takewhale add --verify <paths>` | If those files are the saved versions, run the command. |
 | A purge refused without a terminal | Add `--yes`. |
 
 ## fsck or verify?

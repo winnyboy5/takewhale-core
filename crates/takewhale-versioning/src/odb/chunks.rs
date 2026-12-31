@@ -406,7 +406,7 @@ fn chunk_ref_of(chunk: &crate::chunking::ContentChunk) -> ChunkRef {
     }
 }
 
-fn open_manifest<'a>(
+pub(super) fn open_manifest<'a>(
     compressor: Option<&SmartCompressor>,
     bytes: &'a [u8],
 ) -> anyhow::Result<std::borrow::Cow<'a, [u8]>> {
@@ -3359,6 +3359,122 @@ impl ObjectDatabase {
             }
         }
         self.storage.put(&key, &bytes).await.is_ok()
+    }
+
+    /// #265, `add --verify`: read back what is stored under `oid` before
+    /// `file` (its content) is written again. For a large file each distinct
+    /// piece is read once. A piece kept only in a pack that reads as damaged
+    /// is stored loose from `file` (its bytes must hash to the piece id):
+    /// a loose copy is read before a packed one, so nothing is removed and
+    /// the damaged pack entry is left to `fsck --repair` (#262). Any other
+    /// bad copy is dropped by [`Self::chunk_intact_or_drop`], so the write
+    /// that follows finds the piece unreadable ([`Self::dedup_to_manifest`])
+    /// and stores it again from the file.
+    ///
+    /// `whole`: also read back a stored whole object; `false` checks a
+    /// manifest only (the streaming path, which never holds a whole file).
+    /// `true`: `oid` is a stored whole object that reads as damaged, for the
+    /// caller to store again with [`Self::store_again`], which removes a
+    /// difference filed under `oid` only after the full copy reads back. A
+    /// failure that leaves the bytes in doubt (a missing piece or base, a
+    /// newer format) is left to the write, whose `Broken` case covers a
+    /// missing base. `Err`: storage could not answer, or a bad copy could
+    /// not be dropped or stored again; nothing healthy was removed.
+    pub async fn verify_stored(
+        &self,
+        oid: &Oid,
+        file: &std::path::Path,
+        whole: bool,
+    ) -> anyhow::Result<bool> {
+        use anyhow::Context as _;
+        self.invalidate_cache(oid).await;
+        let key = format!("manifests/{}", oid.to_hex());
+        if self.storage.exists(&key).await? {
+            let bytes = self.storage.get(&key).await?;
+            let manifest = open_manifest(self.smart_compressor.as_deref(), &bytes)
+                .and_then(|data| ChunkManifest::from_bytes(&data));
+            // An unreadable manifest fails the dedup check: the write replaces it.
+            let Ok(manifest) = manifest else {
+                return Ok(false);
+            };
+            let mut seen = std::collections::HashSet::new();
+            for chunk in &manifest.chunks {
+                if !seen.insert(chunk.id) {
+                    continue;
+                }
+                // A writer of this program checks and stores a piece under
+                // this lock: it never sees the piece between drop and write.
+                let _piece = self.piece_lock(&chunk.id).lock().await;
+                self.invalidate_cache(&chunk.id).await;
+                let context = || format!("piece {} of {oid}", chunk.id);
+                if !self
+                    .heal_packed_piece(chunk, file)
+                    .await
+                    .with_context(context)?
+                {
+                    self.chunk_intact_or_drop(&chunk.id)
+                        .await
+                        .with_context(context)?;
+                }
+            }
+            return Ok(false);
+        }
+        // Not stored, or the caller holds no whole file: the write decides.
+        if !whole || !self.exists(oid).await? {
+            return Ok(false);
+        }
+        match self.stream_object_to(oid, &mut tokio::io::sink()).await {
+            Ok(_) => Ok(false),
+            Err(e) if in_doubt(&e) || matches!(read_failure(&e), ReadFailure::Shape) => Ok(false),
+            Err(e) if is_damaged_data(&e) || bad_difference(&e) => Ok(true),
+            // A read that failed (I/O) is not damage: the error is returned.
+            Err(e) => Err(e),
+        }
+    }
+
+    /// For [`Self::verify_stored`]: a piece kept only in a pack is read once
+    /// there; if it reads as damaged, `file`'s bytes at the piece's place
+    /// are stored loose once they hash to its id. `false`: the piece is not
+    /// kept only in a pack. `true`: it is, and reads back.
+    async fn heal_packed_piece(
+        &self,
+        chunk: &ChunkRef,
+        file: &std::path::Path,
+    ) -> anyhow::Result<bool> {
+        use anyhow::Context as _;
+        let hex = chunk.id.to_hex();
+        if self
+            .storage
+            .exists(&format!("chunk-deltas/{hex}.meta"))
+            .await?
+            || self.storage.exists(&format!("chunks/{hex}")).await?
+            || !self.chunk_readable(&chunk.id).await?
+        {
+            return Ok(false);
+        }
+        let damaged = match self.read_from_packs(&chunk.id).await {
+            Ok(data) => Oid::hash(&data) != chunk.id,
+            Err(e) if is_damaged_data(&e) => true,
+            Err(e) => return Err(e),
+        };
+        if !damaged {
+            return Ok(true);
+        }
+        let data = read_range(file, chunk.offset, chunk.size).await?;
+        anyhow::ensure!(
+            Oid::hash(&data) == chunk.id,
+            "{} no longer holds this piece at byte {}",
+            file.display(),
+            chunk.offset
+        );
+        self.write_full_chunk(&chunk.id, &data).await?;
+        drop(data);
+        self.invalidate_cache(&chunk.id).await;
+        self.get_chunk(&chunk.id)
+            .await
+            .context("stored again from the file, but does not read back")?;
+        tracing::warn!(chunk = %chunk.id, "damaged packed piece stored again loose");
+        Ok(true)
     }
 
     /// Get the chunk manifest for a chunked object
@@ -6500,34 +6616,78 @@ pub fn is_damaged_data(e: &anyhow::Error) -> bool {
     matches!(read_failure(e), ReadFailure::Damaged)
 }
 
+/// `size` bytes of `file` from `offset` (one piece: the chunker keeps a
+/// piece under `MAX_CHUNK_BYTES`). Short read -> error.
+async fn read_range(file: &std::path::Path, offset: u64, size: usize) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context as _;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut f = tokio::fs::File::open(file)
+        .await
+        .with_context(|| format!("open {}", file.display()))?;
+    // The size comes from a manifest, which may be damaged: never allocate
+    // more than one piece can hold.
+    anyhow::ensure!(
+        size <= crate::chunking::MAX_CHUNK_BYTES,
+        "piece size {size} is larger than any piece can be"
+    );
+    f.seek(std::io::SeekFrom::Start(offset)).await?;
+    let mut data = vec![0; size];
+    f.read_exact(&mut data)
+        .await
+        .with_context(|| format!("{} is shorter than its stored pieces", file.display()))?;
+    Ok(data)
+}
+
+/// Whether `e` is a whole object's stored difference that was read and is
+/// wrong. `read_failure` does not know these texts (odb/delta.rs), so only
+/// `verify_stored` uses them; a failed read of the difference is not one.
+fn bad_difference(e: &anyhow::Error) -> bool {
+    const BAD: &[&str] = &[
+        "Failed to decompress delta:",
+        "Failed to parse delta:",
+        "Failed to apply delta:",
+        "Delta reconstruction failed",
+    ];
+    let text = format!("{e:#}");
+    BAD.iter().any(|d| text.contains(d))
+}
+
+/// Whether `e` leaves the stored bytes in doubt: they may be good, and
+/// nothing is to be stored in their place (#265).
+fn in_doubt(e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}");
+    NOT_DAMAGE.iter().any(|d| text.contains(d))
+}
+
+// Failures that leave the stored bytes in doubt, never condemned: they
+// are kept and the error is returned.
+const NOT_DAMAGE: &[&str] = &[
+    // A keyed repo opened without its key.
+    "no encryption key is configured",
+    // Possibly written by a newer build.
+    "Unsupported encryption version",
+    "Unsupported XP delta version",
+    "Unsupported ZP delta version",
+    "Unsupported delta format",
+    "is newer than the highest version this build supports",
+    "unsupported algorithm",
+    // The read itself failed.
+    "panicked",
+    "decode task failed",
+    "not enough memory",
+    "out of memory",
+    // A piece that is nowhere, whatever the packs said on the way.
+    "not found loose or in packs",
+    // Bytes a download refused to store, or damage on the server.
+    "refusing to store",
+    "the server sent a bad delta",
+];
+
 fn read_failure(e: &anyhow::Error) -> ReadFailure {
     let text = format!("{e:#}");
     if text.contains("chain too deep") || text.contains("Circular reference") {
         return ReadFailure::Shape;
     }
-    // Failures that leave the stored bytes in doubt, never condemned: they
-    // are kept and the error is returned.
-    const NOT_DAMAGE: &[&str] = &[
-        // A keyed repo opened without its key.
-        "no encryption key is configured",
-        // Possibly written by a newer build.
-        "Unsupported encryption version",
-        "Unsupported XP delta version",
-        "Unsupported ZP delta version",
-        "Unsupported delta format",
-        "is newer than the highest version this build supports",
-        "unsupported algorithm",
-        // The read itself failed.
-        "panicked",
-        "decode task failed",
-        "not enough memory",
-        "out of memory",
-        // A piece that is nowhere, whatever the packs said on the way.
-        "not found loose or in packs",
-        // Bytes a download refused to store, or damage on the server.
-        "refusing to store",
-        "the server sent a bad delta",
-    ];
     if NOT_DAMAGE.iter().any(|d| text.contains(d)) {
         return ReadFailure::Other;
     }
@@ -6888,5 +7048,20 @@ mod read_failure_tests {
         );
         assert_kept(&e);
         assert_eq!(storage.get(&name).await.unwrap(), pack);
+    }
+}
+
+/// #265 (loop 2): `verify_stored` condemns a whole object only for bytes
+/// that were read and are wrong, never for a read that failed.
+#[cfg(test)]
+mod verify_damage_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_read_is_not_a_bad_difference() {
+        let io = anyhow::anyhow!("Failed to read delta data for ab: Connection reset by peer");
+        assert!(!bad_difference(&io) && !is_damaged_data(&io) && !in_doubt(&io));
+        let bad = anyhow::anyhow!("Failed to apply delta: Destination buffer is too small");
+        assert!(bad_difference(&bad));
     }
 }
