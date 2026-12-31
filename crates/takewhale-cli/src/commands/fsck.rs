@@ -178,6 +178,8 @@ pub struct FsckIssueReport {
     pub oid: Option<String>,
     pub ref_name: Option<String>,
     pub repairable: bool,
+    /// `piece` or `object`: what `oid` is a copy of (#263).
+    pub role: Option<String>,
 }
 
 /// Emit the machine report for `fsck` / `verify`; exits 1 when unhealthy.
@@ -216,6 +218,7 @@ pub(super) fn emit_integrity(
                 oid: i.oid.map(|o| o.to_hex()),
                 ref_name: i.ref_name.clone(),
                 repairable: i.repairable,
+                role: i.role.map(|r| format!("{r:?}").to_lowercase()),
             })
             .collect(),
     })?;
@@ -358,7 +361,8 @@ async fn restore_removed_refs(
         if refdb.write(&r).await.is_ok() {
             let _ = tokio::fs::remove_file(&saved).await;
             done.refs_removed.retain(|n| n != &name);
-            done.restored.push(oid);
+            done.restored
+                .push((takewhale_versioning::fsck::Role::Object, oid));
             note(&format!("Restored reference {name} from the remote."));
         }
     }
@@ -453,6 +457,10 @@ async fn restore_from_remote(
     };
     // Then a quarantined piece was perhaps never asked for.
     let mut download_failed = false;
+    // The ids the server was asked for (#263): only of those can it be said
+    // that it did not have a good copy.
+    let mut asked: std::collections::HashSet<takewhale_versioning::Oid> =
+        std::collections::HashSet::new();
     for (_, tip) in branches {
         if let Err(e) = crate::repo::mark_incoming(repo_path, &[tip]) {
             note(&format!("{e:#}"));
@@ -478,6 +486,23 @@ async fn restore_from_remote(
             }
         }
         crate::repo::finish_incoming(repo_path, storage, &odb, &[tip]).await;
+        // A file the branch needs came with it, if the server had it.
+        asked.extend(done.lost.iter().map(|(_, oid, _)| *oid));
+        // A quarantined version, folder or manifest names no file: it was
+        // asked for when the branch reaches it. The walk keeps ids it could
+        // not read, so one the server did not send is found too.
+        let unasked: Vec<takewhale_versioning::Oid> = done
+            .quarantined
+            .iter()
+            .map(|(_, oid)| *oid)
+            .filter(|oid| !asked.contains(oid))
+            .collect();
+        if !unasked.is_empty()
+            && let Ok(reached) =
+                takewhale_versioning::walk_reachable(&odb, [tip], &Default::default()).await
+        {
+            asked.extend(unasked.into_iter().filter(|oid| reached.contains(oid)));
+        }
         repair.mark_healed(done).await;
         restore_removed_refs(&refdb, &odb, done).await;
         if done.lost_oids().is_empty() && done.refs_removed.is_empty() {
@@ -485,13 +510,27 @@ async fn restore_from_remote(
         }
     }
     // A difference kept in place gets its missing base, or is replaced by the
-    // piece itself, if the server has it.
+    // piece itself, if the server has it. A file difference asks for its
+    // base by id (#263).
     let mut unfetched = Vec::new();
-    for oid in done.kept.clone() {
-        for id in repair.wanted_pieces(done, &oid).await {
-            if repair.reads_back(done, &oid).await {
+    for target in done.kept.clone() {
+        let oid = target.1;
+        let bases = repair.wanted_objects(&target).await;
+        if !bases.is_empty() {
+            asked.extend(bases.iter().copied().chain([oid]));
+            if let Err(e) = client.fetch_missing_objects(&odb, &bases).await {
+                let why = describe_remote_error(&name, &e);
+                note(&format!("Objects could not be fetched: {why}"));
+                unfetched.push(oid);
+                unfetched.extend(bases);
+            }
+            continue;
+        }
+        for id in repair.wanted_pieces(&target).await {
+            if repair.reads_back(&target).await {
                 break;
             }
+            asked.extend([oid, id]);
             let wire = match client.download_chunk(&id).await {
                 Ok(wire) => wire,
                 Err(e) => {
@@ -514,7 +553,7 @@ async fn restore_from_remote(
     }
     repair.mark_healed(done).await;
     let mut without = done.lost_oids();
-    without.retain(|o| !unfetched.contains(o));
+    without.retain(|o| asked.contains(o) && !unfetched.contains(o));
     if !without.is_empty() && !download_failed {
         note(&format!(
             "The server for '{name}' did not have a good copy of {} object(s).",

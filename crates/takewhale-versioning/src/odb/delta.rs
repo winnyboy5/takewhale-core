@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (C) 2025-2026 Aswin Krishnamoorthy
 
+use super::chunks::bad_bytes;
 use super::*;
 
 impl ObjectDatabase {
@@ -472,15 +473,7 @@ impl ObjectDatabase {
             if !self.storage.exists(&meta_key).await? {
                 break;
             }
-            let meta = String::from_utf8(self.storage.get(&meta_key).await?).map_err(|e| {
-                anyhow::anyhow!("Invalid delta metadata encoding in get_delta_depth: {}", e)
-            })?;
-            let base = meta
-                .trim()
-                .strip_prefix("base:")
-                .and_then(|r| r.split(':').next())
-                .ok_or_else(|| anyhow::anyhow!("Invalid delta metadata format: {meta}"))?;
-            cur = Oid::from_hex(base)?;
+            cur = meta_base(&self.storage.get(&meta_key).await?)?;
             depth += 1;
             if self.is_chunked(&cur).await? {
                 break;
@@ -530,22 +523,7 @@ impl ObjectDatabase {
                 return Ok(false);
             }
 
-            // Parse base OID from metadata
-            let meta_data = self.storage.get(&meta_key).await?;
-            let meta_str = String::from_utf8(meta_data)?;
-            let after_prefix = meta_str
-                .strip_prefix("base:")
-                .ok_or_else(|| anyhow::anyhow!("Invalid delta metadata format"))?
-                .trim();
-
-            // Handle both formats: "base:{oid}:depth:{n}" and legacy "base:{oid}"
-            let base_oid_hex = if let Some(idx) = after_prefix.find(":depth:") {
-                &after_prefix[..idx]
-            } else {
-                after_prefix
-            };
-
-            current_oid = Oid::from_hex(base_oid_hex)?;
+            current_oid = meta_base(&self.storage.get(&meta_key).await?)?;
         }
 
         // Exceeded depth limit without finding target
@@ -591,24 +569,7 @@ impl ObjectDatabase {
             .await
             .map_err(|e| anyhow::anyhow!("Failed to read delta metadata for {}: {}", oid, e))?;
 
-        // Parse base OID from metadata (format: "base:{hex_oid}:depth:{n}" or legacy "base:{hex_oid}")
-        let meta_str = String::from_utf8(meta_data)
-            .map_err(|e| anyhow::anyhow!("Invalid delta metadata encoding: {}", e))?;
-
-        let after_prefix = meta_str
-            .strip_prefix("base:")
-            .ok_or_else(|| anyhow::anyhow!("Invalid delta metadata format: {}", meta_str))?
-            .trim();
-
-        // Handle both formats: "base:{oid}:depth:{n}" and legacy "base:{oid}"
-        let base_oid_hex = if let Some(idx) = after_prefix.find(":depth:") {
-            &after_prefix[..idx]
-        } else {
-            after_prefix
-        };
-
-        let base_oid = Oid::from_hex(base_oid_hex)
-            .map_err(|e| anyhow::anyhow!("Invalid base OID in delta metadata: {}", e))?;
+        let base_oid = meta_base(&meta_data)?;
 
         debug!(
             oid = %oid,
@@ -628,16 +589,16 @@ impl ObjectDatabase {
         let delta_bytes = if let Some(smart_comp) = &self.smart_compressor {
             decompress_typed_blocking(smart_comp.clone(), compressed_delta)
                 .await
-                .map_err(|e| anyhow::anyhow!("Failed to decompress delta: {}", e))?
+                .map_err(|e| bad_bytes(format!("Failed to decompress delta: {e}")))?
         } else {
             decompress_blocking(self.compressor.clone(), compressed_delta)
                 .await
-                .map_err(|e| anyhow::anyhow!("Failed to decompress delta: {}", e))?
+                .map_err(|e| bad_bytes(format!("Failed to decompress delta: {e}")))?
         };
 
         // Parse and apply delta
         let delta = Delta::from_bytes(&delta_bytes)
-            .map_err(|e| anyhow::anyhow!("Failed to parse delta: {}", e))?;
+            .map_err(|e| bad_bytes(format!("Failed to parse delta: {e}")))?;
         let delta_size = delta_bytes.len();
         drop(delta_bytes);
 
@@ -660,16 +621,14 @@ impl ObjectDatabase {
         let base_data = self.read_delta_with_depth(&base_oid, 1).await?;
 
         let reconstructed = DeltaDecoder::apply_for_oid(&base_data, &delta, oid)
-            .map_err(|e| anyhow::anyhow!("Failed to apply delta: {}", e))?;
+            .map_err(|e| bad_bytes(format!("Failed to apply delta: {e}")))?;
 
         // Verify integrity
         let computed_oid = Oid::hash(&reconstructed);
         if computed_oid != *oid {
-            anyhow::bail!(
-                "Delta reconstruction failed: expected OID {}, computed {}",
-                oid,
-                computed_oid
-            );
+            return Err(bad_bytes(format!(
+                "Delta reconstruction failed: expected OID {oid}, computed {computed_oid}"
+            )));
         }
 
         let base_size = base_data.len();
@@ -747,20 +706,7 @@ impl ObjectDatabase {
             // Check if this is also a delta
             let meta_key = format!("deltas/{}.meta", oid.to_hex());
             if self.storage.exists(&meta_key).await? {
-                // Read delta metadata (format: "base:{oid}:depth:{n}" or legacy "base:{oid}")
-                let meta_data = self.storage.get(&meta_key).await?;
-                let meta_str = String::from_utf8(meta_data)?;
-                let after_prefix = meta_str
-                    .strip_prefix("base:")
-                    .ok_or_else(|| anyhow::anyhow!("Invalid delta metadata format"))?
-                    .trim();
-                // Handle both formats
-                let base_oid_hex = if let Some(idx) = after_prefix.find(":depth:") {
-                    &after_prefix[..idx]
-                } else {
-                    after_prefix
-                };
-                let base_oid = Oid::from_hex(base_oid_hex)?;
+                let base_oid = meta_base(&self.storage.get(&meta_key).await?)?;
 
                 // Recursively read base with incremented depth, passing the visited set
                 let base_data = self
@@ -771,14 +717,20 @@ impl ObjectDatabase {
                 let delta_key = format!("deltas/{}", oid.to_hex());
                 let compressed_delta = self.storage.get(&delta_key).await?;
                 let delta_bytes = if let Some(smart_comp) = &self.smart_compressor {
-                    decompress_typed_blocking(smart_comp.clone(), compressed_delta).await?
+                    decompress_typed_blocking(smart_comp.clone(), compressed_delta)
+                        .await
+                        .map_err(|e| bad_bytes(format!("Failed to decompress delta: {e}")))?
                 } else {
-                    decompress_blocking(self.compressor.clone(), compressed_delta).await?
+                    decompress_blocking(self.compressor.clone(), compressed_delta)
+                        .await
+                        .map_err(|e| bad_bytes(format!("Failed to decompress delta: {e}")))?
                 };
 
-                let delta = Delta::from_bytes(&delta_bytes)?;
+                let delta = Delta::from_bytes(&delta_bytes)
+                    .map_err(|e| bad_bytes(format!("Failed to parse delta: {e}")))?;
                 drop(delta_bytes);
-                let reconstructed = DeltaDecoder::apply_for_oid(&base_data, &delta, &oid)?;
+                let reconstructed = DeltaDecoder::apply_for_oid(&base_data, &delta, &oid)
+                    .map_err(|e| bad_bytes(format!("Failed to apply delta: {e}")))?;
                 drop(base_data);
                 drop(delta);
 
@@ -825,6 +777,39 @@ impl ObjectDatabase {
             self.read_packed_object(&oid).await
         })
     }
+}
+
+/// The base of a file difference, from its `.meta`: `base:<hex>`, then
+/// `:depth:<n>` and `:size:<n>` if present, and at most one newline. Any
+/// other byte is damage (#263): extra bytes after a `.meta` are reported.
+pub(crate) fn meta_base(meta: &[u8]) -> anyhow::Result<Oid> {
+    let text = std::str::from_utf8(meta)
+        .map_err(|e| bad_bytes(format!("Invalid delta metadata encoding: {e}")))?;
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    let bad = || bad_bytes(format!("Invalid delta metadata format: {line:?}"));
+    let mut fields = line.split(':');
+    if fields.next() != Some("base") {
+        return Err(bad());
+    }
+    let hex = fields.next().ok_or_else(bad)?;
+    let base = Oid::from_hex(hex)
+        .map_err(|e| bad_bytes(format!("Invalid base OID in delta metadata: {e}")))?;
+    let rest: Vec<&str> = fields.collect();
+    let numbers = |pairs: &[&str], names: &[&str]| {
+        pairs.chunks(2).zip(names).all(|(pair, name)| {
+            pair.len() == 2 && pair[0] == *name && pair[1].parse::<u64>().is_ok()
+        }) && pairs.len() == names.len() * 2
+    };
+    let ok = match rest.len() {
+        0 => true,
+        2 => numbers(&rest, &["depth"]),
+        4 => numbers(&rest, &["depth", "size"]),
+        _ => false,
+    };
+    if !ok {
+        return Err(bad());
+    }
+    Ok(base)
 }
 
 /// The `:size:<n>` field of a delta meta, if present.

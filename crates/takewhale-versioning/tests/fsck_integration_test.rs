@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use takewhale_storage::{LocalBackend, StorageBackend};
+use takewhale_versioning::fsck::Role;
 use takewhale_versioning::{
     Commit, FileMode, FsckChecker, FsckOptions, FsckRepair, IssueCategory, IssueSeverity,
     ObjectDatabase, ObjectType, Oid, Ref, RefDatabase, Signature, Tree, TreeEntry,
@@ -620,7 +621,11 @@ async fn test_fsck_repair_restores_damaged_loose_object_from_pack() {
 
     let done = repo.repair(&checker).repair(&report, false).await.unwrap();
 
-    assert_eq!(done.restored, vec![blob], "the pack holds a good copy");
+    assert_eq!(
+        done.restored,
+        vec![(Role::Object, blob)],
+        "the pack holds a good copy"
+    );
     assert!(done.unrestorable_files.is_empty());
     let kept: Vec<_> = snapshot(&repo.root.join(".takewhale/quarantine"))
         .into_keys()
@@ -1435,7 +1440,11 @@ async fn test_fsck_repair_keeps_a_healthy_difference_on_a_damaged_base() {
         .unwrap();
 
     assert!(done.errors.is_empty(), "{:?}", done.errors);
-    assert_eq!(done.quarantined, [base_id], "only the base's bytes are bad");
+    assert_eq!(
+        done.quarantined,
+        [(Role::Piece, base_id)],
+        "only the base's bytes are bad"
+    );
     assert!(
         done.lost_oids().contains(&id),
         "a source is still looked for"
@@ -1572,7 +1581,7 @@ async fn good_copy_of_a_difference_on_a_damaged_base(packed: bool) {
         .unwrap();
 
     assert!(done.errors.is_empty(), "{:?}", done.errors);
-    assert_eq!(done.restored, [id], "packed: {packed}");
+    assert_eq!(done.restored, [(Role::Piece, id)], "packed: {packed}");
     // The damaged base itself is still looked for.
     assert!(!done.lost_oids().contains(&id), "packed: {packed}");
     let fresh = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
@@ -1610,7 +1619,11 @@ async fn test_fsck_repair_does_not_report_a_healed_piece_as_lost() {
     assert!(done.errors.is_empty(), "{:?}", done.errors);
     assert!(done.kept.is_empty(), "{:?}", done.kept);
     assert!(done.lost_oids().is_empty(), "{:?}", done.lost_oids());
-    assert!(done.restored.contains(&id), "{:?}", done.restored);
+    assert!(
+        done.restored.contains(&(Role::Piece, id)),
+        "{:?}",
+        done.restored
+    );
 }
 
 /// One chunked file whose first piece is a difference on a base of its own.
@@ -1667,7 +1680,7 @@ async fn test_fsck_repair_keeps_the_difference_when_the_good_piece_cannot_be_wri
     *probe.fail_put.lock().unwrap() = Some(full.clone());
     let done = repair.repair(&damaged_report(&[id]), false).await.unwrap();
 
-    assert_eq!(done.kept, [id], "{:?}", done.errors);
+    assert_eq!(done.kept, [(Role::Piece, id)], "{:?}", done.errors);
     assert_eq!(repo.storage.get(&full).await.unwrap(), b"damaged");
     for key in [
         format!("chunk-deltas/{hex}"),
@@ -1679,7 +1692,7 @@ async fn test_fsck_repair_keeps_the_difference_when_the_good_piece_cannot_be_wri
     // The write works: the piece reads, and what it overwrote is kept.
     *probe.fail_put.lock().unwrap() = None;
     let done = repair.repair(&damaged_report(&[id]), false).await.unwrap();
-    assert_eq!(done.restored, [id], "{:?}", done.errors);
+    assert_eq!(done.restored, [(Role::Piece, id)], "{:?}", done.errors);
     let kept = repo.root.join(".takewhale/quarantine/chunk").join(&hex);
     assert_eq!(std::fs::read(kept).unwrap(), b"damaged");
     let fresh = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
@@ -1710,7 +1723,7 @@ async fn test_fsck_repair_looks_for_a_good_copy_when_a_packed_base_is_damaged() 
         .repair(&damaged_report(&[id]), false)
         .await
         .unwrap();
-    assert_eq!(done.kept, [id], "{:?}", done.errors);
+    assert_eq!(done.kept, [(Role::Piece, id)], "{:?}", done.errors);
     assert!(repo.storage.exists(&meta).await.unwrap());
 
     std::fs::write(repo.root.join("photo.bin"), &data).unwrap();
@@ -1719,7 +1732,7 @@ async fn test_fsck_repair_looks_for_a_good_copy_when_a_packed_base_is_damaged() 
         .repair(&damaged_report(&[id]), false)
         .await
         .unwrap();
-    assert_eq!(done.restored, [id], "{:?}", done.errors);
+    assert_eq!(done.restored, [(Role::Piece, id)], "{:?}", done.errors);
     let fresh = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
     assert_eq!(fresh.get_chunk(&id).await.unwrap(), &data[..1 << 20]);
 }
@@ -1755,7 +1768,7 @@ async fn test_fsck_repair_keeps_a_healthy_file_difference_on_a_damaged_base() {
         .repair(&damaged_report(&[id]), false)
         .await
         .unwrap();
-    assert_eq!(done.kept, [id], "{:?}", done.errors);
+    assert_eq!(done.kept, [(Role::Object, id)], "{:?}", done.errors);
     for key in &keys {
         assert!(repo.storage.exists(key).await.unwrap(), "{key}");
     }
@@ -1842,7 +1855,7 @@ async fn test_fsck_repair_leaves_a_file_difference_of_the_same_id_alone() {
             let checker = repo.checker();
             let report = checker.check(FsckOptions::default()).await.unwrap();
             let done = repo.repair(&checker).repair(&report, false).await.unwrap();
-            assert_eq!(done.restored, [id], "{:?}", report.issues);
+            assert_eq!(done.restored, [(Role::Piece, id)], "{:?}", report.issues);
             untouched().await;
         }
         let fresh = chunked_odb(&repo);
@@ -1899,7 +1912,7 @@ async fn test_fsck_repair_moves_a_bad_loose_copy_off_a_good_packed_one() {
         .await
         .unwrap();
 
-    assert_eq!(done.restored, [id], "{:?}", done.errors);
+    assert_eq!(done.restored, [(Role::Piece, id)], "{:?}", done.errors);
     let kept = repo.root.join(".takewhale/quarantine/chunk").join(&hex);
     assert_eq!(std::fs::read(kept).unwrap(), b"damaged");
     let fresh = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
@@ -1973,7 +1986,7 @@ async fn test_fsck_second_repair_leaves_a_file_difference_of_the_same_id_alone()
         *probe.fail_put.lock().unwrap() = None;
         std::fs::write(repo.root.join("b.bin"), &long).unwrap();
         let done = repair_all(&probe).await;
-        assert_eq!(done.restored, [id], "{:?}", done.errors);
+        assert_eq!(done.restored, [(Role::Piece, id)], "{:?}", done.errors);
         untouched().await;
         assert_eq!(chunked_odb(&repo).get_chunk(&id).await.unwrap(), text);
     }
@@ -2076,7 +2089,111 @@ async fn test_fsck_asks_for_no_piece_of_a_kept_file_difference() {
         .repair(&damaged_report(&[above]), false)
         .await
         .unwrap();
-    assert_eq!(done.kept, [above], "{:?}", done.errors);
-    let wanted = repair.wanted_pieces(&done, &above).await;
+    assert_eq!(done.kept, [(Role::Object, above)], "{:?}", done.errors);
+    let wanted = repair.wanted_pieces(&(Role::Object, above)).await;
     assert!(!wanted.contains(&above), "{wanted:?}");
+}
+
+/// #263: a full copy under a difference that does not decode for a reason
+/// that says nothing about its bytes (sealed, in a repository opened without
+/// its key) is not called damaged, and repair leaves it where it is.
+#[tokio::test]
+async fn test_fsck_leaves_a_full_copy_under_a_difference_it_cannot_decode() {
+    let repo = Layout::new().await;
+    let odb = chunked_odb(&repo);
+    let (id, _, _) = piece_on_a_base(&repo, &odb).await;
+    let full = format!("chunks/{}", id.to_hex());
+    let mut sealed = b"MGEN".to_vec();
+    sealed.extend([7u8; 64]);
+    repo.storage.put(&full, &sealed).await.unwrap();
+
+    let report = repo.checker().check(FsckOptions::full()).await.unwrap();
+    let about: Vec<_> = report.issues.iter().filter(|i| i.oid == Some(id)).collect();
+    assert!(
+        about.iter().all(|i| i.severity != IssueSeverity::Error),
+        "{about:?}"
+    );
+    assert!(
+        about
+            .iter()
+            .any(|i| i.message.contains("could not be checked")),
+        "{about:?}"
+    );
+
+    let done = repo
+        .repair(&repo.checker())
+        .repair(&damaged_report(&[id]), false)
+        .await
+        .unwrap();
+    assert!(done.restored.is_empty(), "{:?}", done.restored);
+    assert!(done.quarantined.is_empty(), "{:?}", done.quarantined);
+    assert!(
+        done.errors
+            .iter()
+            .any(|e| e.contains("could not be checked")),
+        "{:?}",
+        done.errors
+    );
+    assert_eq!(repo.storage.get(&full).await.unwrap(), sealed);
+}
+
+/// #263: once a good copy serves, a file difference in doubt that cannot be
+/// moved to quarantine is reported, and the repair goes on.
+#[tokio::test]
+async fn test_fsck_repair_reports_a_difference_in_doubt_it_cannot_move() {
+    let repo = Layout::new().await;
+    let base = "a line of text that repeats and packs well\n"
+        .repeat(400)
+        .into_bytes();
+    let above = [base.as_slice(), b"unpushed".as_slice()].concat();
+    // A good loose copy, kept aside while the difference is written.
+    let scratch = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
+    let id = scratch.write(ObjectType::Blob, &above).await.unwrap();
+    let loose = repo.storage.get(&id.to_hex()).await.unwrap();
+    repo.storage.delete(&id.to_hex()).await.unwrap();
+    let odb = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
+    let base_id = odb.write(ObjectType::Blob, &base).await.unwrap();
+    let delta_id = odb
+        .write_delta_against_base(ObjectType::Blob, &above, "a.txt", base_id)
+        .await
+        .unwrap()
+        .expect("stored as a difference");
+    assert_eq!(delta_id, id);
+    repo.commit_entries(&odb, &[("a.txt", id)]).await;
+    repo.storage.put(&id.to_hex(), &loose).await.unwrap();
+    // A damaged base leaves the difference in doubt.
+    repo.storage
+        .put(&base_id.to_hex(), b"not the base")
+        .await
+        .unwrap();
+
+    // Delete #1 moves the `.meta`; #2, the payload, fails.
+    let probe = Probe::new(repo.storage.clone());
+    *probe.fail_delete_nth.lock().unwrap() = Some(2);
+    let checker = repo.probe_checker(&probe);
+    let done = repo
+        .probe_repair(&probe, &checker)
+        .repair(&damaged_report(&[id]), false)
+        .await
+        .unwrap();
+
+    assert_eq!(done.errors.len(), 1, "{:?}", done.errors);
+    assert!(
+        done.errors[0].contains("could not be moved to quarantine (blob-delta)"),
+        "{:?}",
+        done.errors
+    );
+    let hex = id.to_hex();
+    assert!(
+        !repo
+            .storage
+            .exists(&format!("deltas/{hex}.meta"))
+            .await
+            .unwrap()
+    );
+    // The payload stays; without its `.meta` reads never use it.
+    assert!(repo.storage.exists(&format!("deltas/{hex}")).await.unwrap());
+    assert_eq!(done.restored, [(Role::Object, id)], "{:?}", done.kept);
+    let fresh = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
+    assert_eq!(fresh.read(&id).await.unwrap(), above);
 }

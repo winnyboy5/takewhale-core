@@ -72,7 +72,7 @@ fn apply_stored_delta(
     } else {
         compressor.decompress(payload)
     }
-    .map_err(|e| anyhow::anyhow!("Failed to decompress chunk delta: {}", e))?;
+    .map_err(|e| bad_bytes(format!("Failed to decompress chunk delta: {e}")))?;
     let delta = Delta::from_bytes(&delta_bytes).map_err(|e| {
         // Bytes that changed on decompression most likely passed a check, so
         // an unknown kind of delta is most likely from a newer build; when
@@ -80,18 +80,17 @@ fn apply_stored_delta(
         if delta_bytes[..] != *payload && e.to_string().contains("magic bytes") {
             anyhow::anyhow!("Unsupported delta format: {}", e)
         } else {
-            anyhow::anyhow!("Failed to parse chunk delta: {}", e)
+            bad_bytes(format!("Failed to parse chunk delta: {e}"))
         }
     })?;
     if delta.result_size > max_result {
-        anyhow::bail!(
-            "chunk delta declares a {} byte result, larger than a chunk ({} bytes)",
-            delta.result_size,
-            max_result
-        );
+        return Err(bad_bytes(format!(
+            "chunk delta declares a {} byte result, larger than a chunk ({max_result} bytes)",
+            delta.result_size
+        )));
     }
     DeltaDecoder::apply(base, &delta)
-        .map_err(|e| anyhow::anyhow!("Failed to apply chunk delta: {}", e))
+        .map_err(|e| bad_bytes(format!("Failed to apply chunk delta: {e}")))
 }
 
 /// Delta-encode `target` against `base` on a blocking thread.
@@ -2584,7 +2583,7 @@ impl ObjectDatabase {
             self.smart_compressor.as_deref(),
             &manifest_data,
         )?)
-        .map_err(|e| anyhow::anyhow!("Failed to deserialize chunk manifest: {}", e))?;
+        .map_err(manifest_error)?;
 
         debug!(
             oid = %oid,
@@ -2855,7 +2854,7 @@ impl ObjectDatabase {
             self.smart_compressor.as_deref(),
             &manifest_data,
         )?)
-        .map_err(|e| anyhow::anyhow!("Failed to deserialize chunk manifest: {}", e))?;
+        .map_err(manifest_error)?;
 
         let mut bytes_written = 0u64;
         let mut whole_hasher = crate::hash::Hasher::new();
@@ -3118,7 +3117,7 @@ impl ObjectDatabase {
     }
 
     /// The loose-object, then packed, read of `read`: no manifest, no delta.
-    pub(super) async fn read_stored(&self, oid: &Oid) -> anyhow::Result<Vec<u8>> {
+    pub(crate) async fn read_stored(&self, oid: &Oid) -> anyhow::Result<Vec<u8>> {
         // Try standard loose object path first
         let key = oid.to_hex();
         let storage_data = match self.storage.get(&key).await {
@@ -3281,7 +3280,7 @@ impl ObjectDatabase {
                 self.smart_compressor.as_deref(),
                 &manifest_data,
             )?)
-            .map_err(|e| anyhow::anyhow!("Failed to deserialize chunk manifest: {}", e))?;
+            .map_err(manifest_error)?;
             return Ok(manifest.total_size as usize);
         }
 
@@ -3426,7 +3425,7 @@ impl ObjectDatabase {
         match self.stream_object_to(oid, &mut tokio::io::sink()).await {
             Ok(_) => Ok(false),
             Err(e) if in_doubt(&e) || matches!(read_failure(&e), ReadFailure::Shape) => Ok(false),
-            Err(e) if is_damaged_data(&e) || bad_difference(&e) => Ok(true),
+            Err(e) if is_damaged_data(&e) => Ok(true),
             // A read that failed (I/O) is not damage: the error is returned.
             Err(e) => Err(e),
         }
@@ -3502,7 +3501,7 @@ impl ObjectDatabase {
         let manifest: crate::chunking::ChunkManifest = crate::chunking::ChunkManifest::from_bytes(
             &open_manifest(self.smart_compressor.as_deref(), &manifest_data)?,
         )
-        .map_err(|e| anyhow::anyhow!("Failed to deserialize chunk manifest: {}", e))?;
+        .map_err(manifest_error)?;
 
         Ok(Some(manifest))
     }
@@ -3820,12 +3819,20 @@ impl ObjectDatabase {
                         match self.read_from_packs(&base_id).await {
                             Ok(d) => d,
                             Err(e) => {
+                                // A packed copy whose bytes are wrong is damage,
+                                // not a piece that is nowhere (#263, B0 text 10).
                                 let not_found = || {
-                                    anyhow::anyhow!(
-                                        "Failed to read base chunk {}: not found loose or in packs: {}",
-                                        base_id,
-                                        e
-                                    )
+                                    if is_damaged_data(&e) {
+                                        bad_bytes(format!(
+                                            "Failed to read base chunk {base_id}: its packed copy is damaged: {e}"
+                                        ))
+                                    } else {
+                                        anyhow::anyhow!(
+                                            "Failed to read base chunk {}: not found loose or in packs: {}",
+                                            base_id,
+                                            e
+                                        )
+                                    }
                                 };
                                 // Last resort, and never trusted: the integrity check
                                 // below runs on these bytes like on any other base.
@@ -4065,25 +4072,31 @@ impl ObjectDatabase {
         Ok(if let Some(smart_comp) = &self.smart_compressor {
             decompress_typed_hash_blocking(smart_comp.clone(), data.to_vec())
                 .await
-                .map_err(|e| anyhow::anyhow!("Chunk {} failed to decompress: {}", chunk_id, e))?
+                .map_err(|e| chunk_decode_error(chunk_id, e))?
         } else {
             let decompressed = match CompressionAlgorithm::detect(data) {
                 CompressionAlgorithm::None => data.to_vec(),
                 _ => decompress_blocking(self.compressor.clone(), data.to_vec())
                     .await
-                    .map_err(|e| {
-                        anyhow::anyhow!("Chunk {} failed to decompress: {}", chunk_id, e)
-                    })?,
+                    .map_err(|e| chunk_decode_error(chunk_id, e))?,
             };
             Oid::hash(&decompressed)
         })
     }
 
-    /// Does a stored chunk payload decompress to bytes that hash to `chunk_id`?
-    pub(crate) async fn chunk_hashes_to_id(&self, chunk_id: &Oid, data: &[u8]) -> bool {
-        self.hash_compressed_chunk(chunk_id, data)
-            .await
-            .is_ok_and(|h| h == *chunk_id)
+    /// What a stored chunk payload says about itself (#263): it decodes to
+    /// bytes that hash to `chunk_id`, it is damaged, or the decode failed for
+    /// a reason that says nothing about the bytes (no key, a newer format, a
+    /// failed task). Only [`ChunkBytes::Bad`] may move a copy out.
+    pub(crate) async fn chunk_hashes_to_id(&self, chunk_id: &Oid, data: &[u8]) -> ChunkBytes {
+        match self.hash_compressed_chunk(chunk_id, data).await {
+            Ok(h) if h == *chunk_id => ChunkBytes::Good,
+            Ok(_) => ChunkBytes::Bad,
+            Err(e) => match read_failure(&e) {
+                ReadFailure::Damaged => ChunkBytes::Bad,
+                ReadFailure::Shape | ReadFailure::Other => ChunkBytes::InDoubt(e),
+            },
+        }
     }
 
     /// Store raw compressed chunk data (no compression)
@@ -4414,9 +4427,11 @@ impl ObjectDatabase {
     pub(crate) async fn has_good_full_copy(&self, id: &Oid) -> anyhow::Result<bool> {
         let key = format!("chunks/{}", id.to_hex());
         if self.storage.exists(&key).await?
-            && self
-                .chunk_hashes_to_id(id, &self.storage.get(&key).await?)
-                .await
+            && matches!(
+                self.chunk_hashes_to_id(id, &self.storage.get(&key).await?)
+                    .await,
+                ChunkBytes::Good
+            )
         {
             return Ok(true);
         }
@@ -6601,6 +6616,41 @@ mod chunk_readable_tests {
     }
 }
 
+/// A manifest that did not parse. The parser's own error stays in the chain,
+/// so its typed marker still reaches `read_failure` (#263).
+fn manifest_error(e: anyhow::Error) -> anyhow::Error {
+    let message = format!("Failed to deserialize chunk manifest: {e}");
+    e.context(message)
+}
+
+/// #263: the verdict on a stored chunk payload, from
+/// [`ObjectDatabase::chunk_hashes_to_id`].
+pub(crate) enum ChunkBytes {
+    /// Decodes to bytes that hash to the id.
+    Good,
+    /// Read, and wrong: the copy may leave the store.
+    Bad,
+    /// The decode failed for a reason that says nothing about the bytes:
+    /// the copy stays, and the error says why.
+    InDoubt(anyhow::Error),
+}
+
+/// A failed decode of a stored chunk payload, worded for `read_failure`: a
+/// seal the repository's key cannot open already says "failed integrity
+/// check"; any other codec error is a stream of its own ("Decompression
+/// failed: "), unless its text is one of `NOT_DAMAGE` (no key, a newer
+/// format, a failed task), which `read_failure` checks first.
+fn chunk_decode_error(chunk_id: &Oid, e: takewhale_compression::CompressionError) -> anyhow::Error {
+    // The outer text stays what it was, for callers that print only it.
+    let what = format!("Chunk {chunk_id} failed to decompress: {e}");
+    match e {
+        takewhale_compression::CompressionError::SealBroken(_) => {
+            anyhow::Error::new(e).context(what)
+        }
+        _ => anyhow::anyhow!("Decompression failed: {e}").context(what),
+    }
+}
+
 /// #257: why a chunk read failed. Only stored bytes that fail their own
 /// check count as damage; a storage error or a refused chain shape says
 /// nothing about them, so nothing is deleted for those.
@@ -6638,18 +6688,23 @@ async fn read_range(file: &std::path::Path, offset: u64, size: usize) -> anyhow:
     Ok(data)
 }
 
-/// Whether `e` is a whole object's stored difference that was read and is
-/// wrong. `read_failure` does not know these texts (odb/delta.rs), so only
-/// `verify_stored` uses them; a failed read of the difference is not one.
-fn bad_difference(e: &anyhow::Error) -> bool {
-    const BAD: &[&str] = &[
-        "Failed to decompress delta:",
-        "Failed to parse delta:",
-        "Failed to apply delta:",
-        "Delta reconstruction failed",
-    ];
-    let text = format!("{e:#}");
-    BAD.iter().any(|d| text.contains(d))
+/// #263: stored bytes were read and fail their own check (a difference, its
+/// `.meta`, a manifest, a packed entry). Our own parsers return it, so
+/// `read_failure` finds it in the error chain instead of matching text.
+#[derive(Debug)]
+pub struct StoredBytesBad(String);
+
+impl std::fmt::Display for StoredBytesBad {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StoredBytesBad {}
+
+/// An error that says stored bytes are bad, worded `message`.
+pub(crate) fn bad_bytes(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(StoredBytesBad(message.into()))
 }
 
 /// Whether `e` leaves the stored bytes in doubt: they may be good, and
@@ -6673,6 +6728,7 @@ const NOT_DAMAGE: &[&str] = &[
     "unsupported algorithm",
     // The read itself failed.
     "panicked",
+    "was cancelled",
     "decode task failed",
     "not enough memory",
     "out of memory",
@@ -6681,6 +6737,9 @@ const NOT_DAMAGE: &[&str] = &[
     // Bytes a download refused to store, or damage on the server.
     "refusing to store",
     "the server sent a bad delta",
+    // A manifest made by 0.9.x (#263): never damage, or `--repair` would
+    // quarantine every manifest of an old project.
+    crate::chunking::OLD_MANIFEST_TEXT,
 ];
 
 fn read_failure(e: &anyhow::Error) -> ReadFailure {
@@ -6690,6 +6749,9 @@ fn read_failure(e: &anyhow::Error) -> ReadFailure {
     }
     if NOT_DAMAGE.iter().any(|d| text.contains(d)) {
         return ReadFailure::Other;
+    }
+    if e.chain().any(|c| c.is::<StoredBytesBad>()) {
+        return ReadFailure::Damaged;
     }
     // Messages built by `get_chunk_limited` and `apply_stored_delta` for
     // bytes that were read and are wrong.
@@ -7060,8 +7122,166 @@ mod verify_damage_tests {
     #[test]
     fn a_failed_read_is_not_a_bad_difference() {
         let io = anyhow::anyhow!("Failed to read delta data for ab: Connection reset by peer");
-        assert!(!bad_difference(&io) && !is_damaged_data(&io) && !in_doubt(&io));
-        let bad = anyhow::anyhow!("Failed to apply delta: Destination buffer is too small");
-        assert!(bad_difference(&bad));
+        assert!(!is_damaged_data(&io) && !in_doubt(&io));
+    }
+}
+
+/// #263: the B0 damage texts that `read_failure` did not know. Each one is
+/// made by real damage to a stored copy.
+#[cfg(test)]
+mod typed_damage_tests {
+    use super::*;
+    use takewhale_storage::mock::MockBackend;
+
+    fn varied(len: usize, seed: u8) -> Vec<u8> {
+        (0..len)
+            .map(|i| ((i * 31 + (i >> 7) * 17) as u8).wrapping_add(seed))
+            .collect()
+    }
+
+    /// A file stored as a difference over a loose base, with `bad` done to
+    /// its stored keys; the error of reading it back.
+    async fn read_damaged(bad: &dyn Fn(&mut Vec<u8>, &mut Vec<u8>)) -> anyhow::Error {
+        let storage = Arc::new(MockBackend::new());
+        let odb = ObjectDatabase::with_smart_compression(storage.clone(), 10);
+        let base = varied(8000, 1);
+        let mut target = base.clone();
+        target[4000..4100].copy_from_slice(&varied(100, 9));
+        let base_id = odb.write(ObjectType::Blob, &base).await.unwrap();
+        let id = odb
+            .write_delta_against_base(ObjectType::Blob, &target, "a.txt", base_id)
+            .await
+            .unwrap()
+            .expect("stored as a difference");
+        let (pk, mk) = (
+            format!("deltas/{}", id.to_hex()),
+            format!("deltas/{}.meta", id.to_hex()),
+        );
+        let (mut payload, mut meta) = (
+            storage.get(&pk).await.unwrap(),
+            storage.get(&mk).await.unwrap(),
+        );
+        bad(&mut payload, &mut meta);
+        storage.put(&pk, &payload).await.unwrap();
+        storage.put(&mk, &meta).await.unwrap();
+        ObjectDatabase::with_smart_compression(storage, 10)
+            .read(&id)
+            .await
+            .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn every_damaged_file_difference_is_damage() {
+        type Bad = Box<dyn Fn(&mut Vec<u8>, &mut Vec<u8>)>;
+        let cases: Vec<(&str, Bad)> = vec![
+            (
+                "payload cut to half",
+                Box::new(|p, _| p.truncate(p.len() / 2)),
+            ),
+            ("payload empty", Box::new(|p, _| p.clear())),
+            ("payload flip 0", Box::new(|p, _| p[0] ^= 0xFF)),
+            ("payload flip 5", Box::new(|p, _| p[5] ^= 0xFF)),
+            (
+                "payload flip middle",
+                Box::new(|p, _| {
+                    let m = p.len() / 2;
+                    p[m] ^= 0xFF
+                }),
+            ),
+            (
+                "payload flip last",
+                Box::new(|p, _| {
+                    let l = p.len() - 1;
+                    p[l] ^= 0xFF
+                }),
+            ),
+            ("meta flip 0", Box::new(|_, m| m[0] ^= 0xFF)),
+            (
+                "meta flip middle",
+                Box::new(|_, m| {
+                    let i = m.len() / 2;
+                    m[i] ^= 0xFF
+                }),
+            ),
+            ("meta flip 20", Box::new(|_, m| m[20] ^= 0x80)),
+            ("meta cut", Box::new(|_, m| m.truncate(m.len() / 2))),
+            ("meta empty", Box::new(|_, m| m.clear())),
+            (
+                "meta with bytes after it",
+                Box::new(|_, m| m.extend_from_slice(&[b'x'; 18])),
+            ),
+        ];
+        for (what, bad) in cases {
+            let e = read_damaged(&*bad).await;
+            assert!(is_damaged_data(&e), "{what}: {e:#}");
+        }
+        // A meta that ends in one newline is not damage.
+        let storage = Arc::new(MockBackend::new());
+        let odb = ObjectDatabase::with_smart_compression(storage.clone(), 10);
+        let base = varied(8000, 1);
+        let mut target = base.clone();
+        target[10] ^= 1;
+        let base_id = odb.write(ObjectType::Blob, &base).await.unwrap();
+        let id = odb
+            .write_delta_against_base(ObjectType::Blob, &target, "a.txt", base_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mk = format!("deltas/{}.meta", id.to_hex());
+        let mut meta = storage.get(&mk).await.unwrap();
+        meta.push(b'\n');
+        storage.put(&mk, &meta).await.unwrap();
+        let fresh = ObjectDatabase::with_smart_compression(storage, 10);
+        assert_eq!(fresh.read(&id).await.unwrap(), target);
+    }
+
+    /// B0 text 10: a difference's base in a pack whose entry is wrong.
+    #[tokio::test]
+    async fn a_damaged_packed_base_under_a_difference_is_damage() {
+        let storage = Arc::new(MockBackend::new());
+        let base = varied(8000, 2);
+        let mut target = base.clone();
+        target[100] ^= 1;
+        let (b, t) = (Oid::hash(&base), Oid::hash(&target));
+        let delta = takewhale_compression::ZlibCompressor::default_level()
+            .compress(&crate::DeltaEncoder::encode(&base, &target).to_bytes())
+            .unwrap();
+        storage
+            .put(&format!("chunk-deltas/{}", t.to_hex()), &delta)
+            .await
+            .unwrap();
+        storage
+            .put(
+                &format!("chunk-deltas/{}.meta", t.to_hex()),
+                format!("base:{}", b.to_hex()).as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut pack = crate::PackWriter::new();
+        pack.add_object(b, ObjectType::Blob, &varied(8000, 3));
+        storage.put("packs/p.pack", &pack.finalize()).await.unwrap();
+        let e = ObjectDatabase::new(storage, 10)
+            .get_chunk(&t)
+            .await
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("integrity check failed"), "{e:#}");
+        assert!(is_damaged_data(&e), "{e:#}");
+    }
+
+    /// A version this build does not read is never damage: neither a newer
+    /// difference format nor a manifest made by 0.9.x.
+    #[test]
+    fn formats_from_other_builds_are_not_damage() {
+        let body = crate::format::serialize(&crate::chunking::ChunkManifest::from_chunks(
+            Vec::new(),
+            None,
+        ))
+        .unwrap();
+        let old = [&b"MGCM"[..], &[1], &body].concat();
+        let e = crate::chunking::ChunkManifest::from_bytes(&old).unwrap_err();
+        let e = e.context("Failed to deserialize chunk manifest");
+        assert!(!is_damaged_data(&e), "{e:#}");
+        let e = anyhow::anyhow!("Failed to parse delta: Unsupported ZP delta version 9");
+        assert!(!is_damaged_data(&e), "{e:#}");
     }
 }

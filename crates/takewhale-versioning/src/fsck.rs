@@ -37,6 +37,7 @@
 //! ```
 
 use crate::odb::ObjectDatabase;
+use crate::odb::chunks::ChunkBytes;
 use crate::{
     Commit, FileMode, Index, ObjectType, Oid, Ref, RefDatabase, RefType, Reflog, Tag, Tree,
 };
@@ -86,6 +87,17 @@ pub enum IssueCategory {
     LimitReached,
 }
 
+/// #263: what a stored copy is a copy of. A file stored in one piece has
+/// the id of that piece, so an id alone does not say which is damaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Role {
+    /// A piece of a large file: `chunk-deltas/<id>` (+ `.meta`), `chunks/<id>`.
+    Piece,
+    /// A file, folder, version or tag: `manifests/<id>`, `deltas/<id>` (+
+    /// `.meta`), the loose `<id>`.
+    Object,
+}
+
 /// An issue detected during FSCK
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FsckIssue {
@@ -106,6 +118,10 @@ pub struct FsckIssue {
 
     /// Whether this issue can be automatically repaired
     pub repairable: bool,
+
+    /// Whether `oid` is meant as a piece or as an object (#263).
+    #[serde(default)]
+    pub role: Option<Role>,
 }
 
 impl FsckIssue {
@@ -118,7 +134,14 @@ impl FsckIssue {
             oid: None,
             ref_name: None,
             repairable: false,
+            role: None,
         }
+    }
+
+    /// Say whether the issue's id is a piece or an object.
+    pub fn with_role(mut self, role: Role) -> Self {
+        self.role = Some(role);
+        self
     }
 
     /// Set the OID associated with this issue
@@ -614,25 +637,27 @@ impl FsckChecker {
                 };
                 if let Err(e) = self.odb.verify_blob_delta(&oid).await {
                     let leftover = self.odb.is_chunked(&oid).await.unwrap_or(false);
-                    report.add_issue(
-                        FsckIssue::new(
+                    let issue = FsckIssue::new(
+                        if leftover {
+                            IssueSeverity::Warning
+                        } else {
+                            IssueSeverity::Error
+                        },
+                        IssueCategory::ChecksumMismatch,
+                        format!(
+                            "Blob delta {oid} fails verification{}: {e:#}",
                             if leftover {
-                                IssueSeverity::Warning
+                                " (leftover; manifest still stands)"
                             } else {
-                                IssueSeverity::Error
-                            },
-                            IssueCategory::ChecksumMismatch,
-                            format!(
-                                "Blob delta {oid} fails verification{}: {e:#}",
-                                if leftover {
-                                    " (leftover; manifest still stands)"
-                                } else {
-                                    ""
-                                }
-                            ),
-                        )
-                        .with_oid(oid),
-                    );
+                                ""
+                            }
+                        ),
+                    )
+                    .with_oid(oid)
+                    .with_role(Role::Object);
+                    // #263: repair judges the difference by its own bytes and
+                    // looks for a good copy; the files are named there.
+                    report.add_issue(if leftover { issue } else { issue.repairable() });
                 }
                 report.objects_checked += 1;
             } else if let Ok(oid) = Oid::from_hex(hex)
@@ -651,7 +676,8 @@ impl FsckChecker {
                         IssueCategory::InvalidFormat,
                         format!("Blob delta {oid} has a payload but no .meta"),
                     )
-                    .with_oid(oid),
+                    .with_oid(oid)
+                    .with_role(Role::Object),
                 );
             }
         }
@@ -742,6 +768,7 @@ impl FsckChecker {
                                 format!("Checksum mismatch: {}", e),
                             )
                             .with_oid(*oid)
+                            .with_role(Role::Object)
                             .repairable(),
                         );
                     } else {
@@ -756,6 +783,7 @@ impl FsckChecker {
                                     ),
                                 )
                                 .with_oid(chunk_id)
+                                .with_role(Role::Piece)
                                 .repairable(),
                             );
                         }
@@ -785,6 +813,7 @@ impl FsckChecker {
                         report.add_issue(
                             FsckIssue::new(IssueSeverity::Error, category, msg)
                                 .with_oid(*chunk_id)
+                                .with_role(Role::Piece)
                                 .repairable(),
                         );
                     }
@@ -796,7 +825,8 @@ impl FsckChecker {
                                 IssueCategory::MissingObject,
                                 format!("Object file missing: {}", oid),
                             )
-                            .with_oid(*oid),
+                            .with_oid(*oid)
+                            .with_role(Role::Object),
                         );
                     }
                 } else {
@@ -807,7 +837,8 @@ impl FsckChecker {
                             IssueCategory::InvalidFormat,
                             format!("Failed to read object {}: {}", oid, e),
                         )
-                        .with_oid(*oid),
+                        .with_oid(*oid)
+                        .with_role(Role::Object),
                     );
                 }
                 Ok(())
@@ -1265,7 +1296,8 @@ impl FsckChecker {
                         IssueCategory::MissingObject,
                         format!("Tree {} references missing object {}", tree_oid, entry.oid),
                     )
-                    .with_oid(entry.oid);
+                    .with_oid(entry.oid)
+                    .with_role(Role::Object);
                     // A missing file can be restored; a missing subtree cannot.
                     report.add_issue(if entry.mode == FileMode::Directory {
                         issue
@@ -1299,6 +1331,7 @@ impl FsckChecker {
                                     ),
                                 )
                                 .with_oid(chunk.id)
+                                .with_role(Role::Piece)
                                 .repairable(),
                             );
                         }
@@ -1446,6 +1479,37 @@ impl FsckChecker {
             match base {
                 Some(b) => {
                     bases.insert(id, b);
+                    // #263: reads never use a full copy under a difference
+                    // that reads, so its own bytes are judged here.
+                    if let Ok(bytes) = self.storage.get(&format!("chunks/{hex}")).await {
+                        match self.odb.chunk_hashes_to_id(&id, &bytes).await {
+                            ChunkBytes::Good => {}
+                            ChunkBytes::Bad => report.add_issue(
+                                FsckIssue::new(
+                                    IssueSeverity::Error,
+                                    IssueCategory::ChecksumMismatch,
+                                    format!(
+                                        "Chunk {id}: its full copy under a difference fails its integrity check"
+                                    ),
+                                )
+                                .with_oid(id)
+                                .with_role(Role::Piece)
+                                .repairable(),
+                            ),
+                            // Not damage: nothing for repair to move.
+                            ChunkBytes::InDoubt(e) => report.add_issue(
+                                FsckIssue::new(
+                                    IssueSeverity::Warning,
+                                    IssueCategory::InvalidFormat,
+                                    format!(
+                                        "Chunk {id}: its full copy under a difference could not be checked: {e:#}"
+                                    ),
+                                )
+                                .with_oid(id)
+                                .with_role(Role::Piece),
+                            ),
+                        }
+                    }
                 }
                 None => {
                     report.add_issue(
@@ -1454,7 +1518,8 @@ impl FsckChecker {
                             IssueCategory::InvalidFormat,
                             format!("chunk-delta meta is malformed: {}", key),
                         )
-                        .with_oid(id),
+                        .with_oid(id)
+                        .with_role(Role::Piece),
                     );
                 }
             }
@@ -1476,7 +1541,8 @@ impl FsckChecker {
                                 current.to_hex()
                             ),
                         )
-                        .with_oid(id),
+                        .with_oid(id)
+                        .with_role(Role::Piece),
                     );
                     break;
                 }
@@ -1500,7 +1566,8 @@ impl FsckChecker {
                                         current.to_hex()
                                     ),
                                 )
-                                .with_oid(id),
+                                .with_oid(id)
+                                .with_role(Role::Piece),
                             );
                         } else if visited.len().saturating_sub(1)
                             > crate::odb::MAX_DELTA_DEPTH as usize
@@ -1535,6 +1602,7 @@ impl FsckChecker {
                                     ),
                                 )
                                 .with_oid(id)
+                                .with_role(Role::Piece)
                                 .repairable(),
                             );
                         }
@@ -2003,20 +2071,21 @@ pub struct ReferencingFile {
 pub struct RepairOutcome {
     /// `--dry-run`: everything below is what *would* happen.
     pub dry_run: bool,
-    /// Damaged objects rewritten from a good copy.
-    pub restored: Vec<Oid>,
-    /// Ids damaged or lost as a piece (chunk).
-    pub pieces: Vec<Oid>,
-    /// Damaged objects moved to `.takewhale/quarantine` (never deleted).
-    pub quarantined: Vec<Oid>,
+    /// Damaged pieces and objects mended from a good copy (#263: by role).
+    pub restored: Vec<(Role, Oid)>,
+    /// Damaged copies moved to `.takewhale/quarantine` (never deleted), with
+    /// no good copy found yet.
+    pub quarantined: Vec<(Role, Oid)>,
     /// Broken refs removed through `RefDatabase`.
     pub refs_removed: Vec<String>,
     /// Over-deep chunk-delta chains rewritten as full chunks.
     pub flattened: Vec<Oid>,
     /// Files that need a quarantined object and so cannot be restored.
     pub unrestorable_files: Vec<String>,
-    /// (damaged or missing object, file that needs it) behind `unrestorable_files`.
-    pub lost: Vec<(Oid, String)>,
+    /// (role, damaged or missing id, file that needs it) behind
+    /// `unrestorable_files`. The base a kept file difference lacks is here too,
+    /// so that the remote is asked for it.
+    pub lost: Vec<(Role, Oid, String)>,
     /// (ref name, saved copy path) for each ref this run removed.
     pub saved_refs: Vec<(String, PathBuf)>,
     /// Things that went wrong mid-repair (a move to quarantine failed, ...).
@@ -2024,12 +2093,17 @@ pub struct RepairOutcome {
     pub errors: Vec<String>,
     /// Differences left in place because what they rest on is damaged or
     /// gone. Their own bytes are not judged bad; they are also in `lost`.
-    pub kept: Vec<Oid>,
+    pub kept: Vec<(Role, Oid)>,
 }
 
 /// Only a difference's payload is left: its `.meta` is gone.
 fn is_orphan_payload(pieces: &[(&str, String)]) -> bool {
     matches!(pieces, [("chunk-delta", _)])
+}
+
+/// The files of `files` that need `oid` in `role`, as `lost` entries.
+fn lost_entries(role: Role, oid: &Oid, files: &[ReferencingFile]) -> Vec<(Role, Oid, String)> {
+    files.iter().map(|f| (role, *oid, f.path.clone())).collect()
 }
 
 impl RepairOutcome {
@@ -2038,9 +2112,9 @@ impl RepairOutcome {
         (self.restored.len() + self.refs_removed.len() + self.flattened.len()) as u64
     }
 
-    /// The distinct objects no source could restore yet.
-    pub fn lost_oids(&self) -> Vec<Oid> {
-        let mut v: Vec<Oid> = self.lost.iter().map(|(o, _)| *o).collect();
+    /// The distinct pieces and objects no source could restore yet.
+    pub fn lost_targets(&self) -> Vec<(Role, Oid)> {
+        let mut v: Vec<(Role, Oid)> = self.lost.iter().map(|(r, o, _)| (*r, *o)).collect();
         // A quarantined commit/tree/manifest has no referencing file, so it
         // is not in `lost`, but it still needs a remote copy.
         v.extend(self.quarantined.iter().copied());
@@ -2050,38 +2124,50 @@ impl RepairOutcome {
         v
     }
 
-    /// A later source (the remote) restored these objects: move them from
+    /// The distinct ids of [`Self::lost_targets`].
+    pub fn lost_oids(&self) -> Vec<Oid> {
+        let mut v: Vec<Oid> = self.lost_targets().into_iter().map(|(_, o)| o).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// A later source (the remote) restored these: move them from
     /// "quarantined"/"lost" to "restored".
-    pub fn mark_restored(&mut self, healthy: &[Oid]) {
-        for oid in healthy {
-            let was_quarantined = self.quarantined.contains(oid);
-            self.quarantined.retain(|q| q != oid);
+    pub fn mark_restored(&mut self, healthy: &[(Role, Oid)]) {
+        for target in healthy {
+            let was_quarantined = self.quarantined.contains(target);
+            self.quarantined.retain(|q| q != target);
             if (was_quarantined
-                || self.kept.contains(oid)
-                || self.lost.iter().any(|(o, _)| o == oid))
-                && !self.restored.contains(oid)
+                || self.kept.contains(target)
+                || self.lost.iter().any(|(r, o, _)| (*r, *o) == *target))
+                && !self.restored.contains(target)
             {
-                self.restored.push(*oid);
+                self.restored.push(*target);
             }
-            self.lost.retain(|(o, _)| o != oid);
-            self.kept.retain(|o| o != oid);
+            self.lost.retain(|(r, o, _)| (*r, *o) != *target);
+            self.kept.retain(|k| k != target);
         }
         self.refresh_unrestorable_files();
     }
 
     fn refresh_unrestorable_files(&mut self) {
-        self.unrestorable_files = self.lost.iter().map(|(_, p)| p.clone()).collect();
+        self.unrestorable_files = self.lost.iter().map(|(_, _, p)| p.clone()).collect();
         self.unrestorable_files.sort();
         self.unrestorable_files.dedup();
     }
 
     /// Keep only the fixes a fresh check agrees with: an object, ref or chain
     /// that still shows up as an issue was not repaired, whatever the repair
-    /// step believed.
+    /// step believed. An issue of the other role is another copy (#263).
     pub fn confirm_against(&mut self, recheck: &FsckReport) {
-        let still_bad = |oid: &Oid| recheck.issues.iter().any(|i| i.oid == Some(*oid));
-        self.restored.retain(|o| !still_bad(o));
-        self.flattened.retain(|o| !still_bad(o));
+        let still_bad = |role: Option<Role>, oid: &Oid| {
+            recheck.issues.iter().any(|i| {
+                i.oid == Some(*oid) && (role.is_none() || i.role.is_none() || i.role == role)
+            })
+        };
+        self.restored.retain(|(r, o)| !still_bad(Some(*r), o));
+        self.flattened.retain(|o| !still_bad(None, o));
         self.refs_removed.retain(|r| {
             !recheck
                 .issues
@@ -2195,31 +2281,57 @@ impl FsckRepair {
             .collect();
         damaged.sort_unstable();
         damaged.dedup();
-        let referencing = self.paths_referencing(&damaged).await?;
+        // A bad member of a piece's chain is a piece too: its files are those
+        // of the piece that rests on it.
+        let mut lowest = HashMap::new();
+        if let Some(odb) = &self.odb {
+            for issue in report.repairable_issues() {
+                if let Some(oid) = issue.oid
+                    && self.role_of(issue).await == Role::Piece
+                    && let Ok(Some(bad)) = odb.lowest_bad_chunk(&oid).await
+                    && bad != oid
+                {
+                    lowest.insert(oid, bad);
+                    damaged.push(bad);
+                }
+            }
+        }
+        damaged.sort_unstable();
+        damaged.dedup();
+        let referencing = self.referencing(&damaged).await?;
+        let files_of =
+            |target: &(Role, Oid)| referencing.get(target).map_or(&[][..], |v| v.as_slice());
 
-        let mut handled = HashSet::new();
+        // #263: a piece and a file of the same id are two targets, each
+        // judged and mended on its own.
+        let mut handled: HashSet<(Role, Oid)> = HashSet::new();
         for issue in report.repairable_issues() {
             match issue.category {
                 IssueCategory::ChecksumMismatch | IssueCategory::MissingObject => {
+                    let Some(oid) = issue.oid else { continue };
+                    let role = self.role_of(issue).await;
                     // The lowest bad member of its chain first: what rests
                     // on it often reads again after.
-                    if let Some(oid) = issue.oid
-                        && let Some(odb) = &self.odb
-                        && let Ok(Some(bad)) = odb.lowest_bad_chunk(&oid).await
-                        && bad != oid
-                        && handled.insert(bad)
+                    if let Some(bad) = lowest.get(&oid)
+                        && handled.insert((Role::Piece, *bad))
                     {
-                        let files = referencing.get(&bad).map_or(&[][..], |v| v.as_slice());
-                        self.repair_damaged_object(&bad, files, false, dry_run, &mut out)
+                        let files = files_of(&(Role::Piece, *bad));
+                        self.repair_piece(bad, files, false, dry_run, &mut out)
                             .await?;
                     }
-                    if let Some(oid) = issue.oid
-                        && handled.insert(oid)
-                    {
-                        let files = referencing.get(&oid).map_or(&[][..], |v| v.as_slice());
+                    if handled.insert((role, oid)) {
+                        let files = files_of(&(role, oid));
                         let missing = issue.category == IssueCategory::MissingObject;
-                        self.repair_damaged_object(&oid, files, missing, dry_run, &mut out)
-                            .await?;
+                        match role {
+                            Role::Piece => {
+                                self.repair_piece(&oid, files, missing, dry_run, &mut out)
+                                    .await?
+                            }
+                            Role::Object => {
+                                self.repair_object(&oid, files, missing, dry_run, &mut out)
+                                    .await?
+                            }
+                        }
                     }
                 }
                 IssueCategory::BrokenReference => {
@@ -2244,11 +2356,11 @@ impl FsckRepair {
             }
         }
 
-        // A later issue may have repaired what a kept piece rests on.
+        // A later issue may have repaired what a kept copy rests on.
         let mut healed = Vec::new();
-        for oid in &out.kept {
-            if self.reads_back(&out, oid).await {
-                healed.push(*oid);
+        for target in &out.kept {
+            if self.reads_back(target).await {
+                healed.push(*target);
             }
         }
         out.mark_restored(&healed);
@@ -2357,6 +2469,24 @@ impl FsckRepair {
         oids: &[Oid],
     ) -> anyhow::Result<HashMap<Oid, Vec<ReferencingFile>>> {
         let mut found: HashMap<Oid, Vec<ReferencingFile>> = HashMap::new();
+        for ((_, oid), files) in self.referencing(oids).await? {
+            let all = found.entry(oid).or_default();
+            for f in files {
+                if !all.contains(&f) {
+                    all.push(f);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// [`Self::paths_referencing`] by role (#263): a tree entry of the id
+    /// needs it as an object, a manifest that lists it needs it as a piece.
+    async fn referencing(
+        &self,
+        oids: &[Oid],
+    ) -> anyhow::Result<HashMap<(Role, Oid), Vec<ReferencingFile>>> {
+        let mut found: HashMap<(Role, Oid), Vec<ReferencingFile>> = HashMap::new();
         let (Some(refdb), Some(odb)) = (&self.refdb, &self.odb) else {
             return Ok(found);
         };
@@ -2422,7 +2552,7 @@ impl FsckRepair {
                     }
                     let mut hits = Vec::new();
                     if wanted.contains(&entry.oid) {
-                        hits.push(entry.oid);
+                        hits.push((Role::Object, entry.oid));
                     }
                     let listed = match chunks_of.get(&entry.oid) {
                         Some(listed) => listed.clone(),
@@ -2440,7 +2570,7 @@ impl FsckRepair {
                             listed
                         }
                     };
-                    hits.extend(listed);
+                    hits.extend(listed.into_iter().map(|id| (Role::Piece, id)));
                     for hit in hits {
                         let file = ReferencingFile {
                             path: path.clone(),
@@ -2457,45 +2587,51 @@ impl FsckRepair {
         Ok(found)
     }
 
-    /// Does `oid` read back intact right now (cache cleared)? Works for whole
-    /// objects and chunks alike.
+    /// Does `oid` read back intact right now (cache cleared), as a piece or
+    /// as an object?
     pub async fn is_healthy(&self, oid: &Oid) -> bool {
-        matches!(self.health(oid).await, Health::Healthy)
+        matches!(self.health(Role::Object, oid).await, Health::Healthy)
+            || matches!(self.health(Role::Piece, oid).await, Health::Healthy)
     }
 
-    /// `true`: what `out` lost under `oid` reads again. A piece is read as a
-    /// piece: a file's difference of the same id is another copy.
-    pub async fn reads_back(&self, out: &RepairOutcome, oid: &Oid) -> bool {
-        match &self.odb {
-            Some(odb) if out.pieces.contains(oid) => piece_reads(odb, oid).await,
-            _ => self.is_healthy(oid).await,
-        }
+    /// `true`: what was lost under `target` reads again, in its own role: a
+    /// piece as a piece, a file as a file (#263).
+    pub async fn reads_back(&self, target: &(Role, Oid)) -> bool {
+        matches!(self.health(target.0, &target.1).await, Health::Healthy)
     }
 
     /// Move to restored what [`Self::reads_back`].
     pub async fn mark_healed(&self, out: &mut RepairOutcome) {
         let mut healthy = Vec::new();
-        for oid in out.lost_oids() {
-            if self.reads_back(out, &oid).await {
-                healthy.push(oid);
+        for target in out.lost_targets() {
+            if self.reads_back(&target).await {
+                healthy.push(target);
             }
         }
         out.mark_restored(&healthy);
     }
 
-    /// Read `oid` back and say what that showed. "Damaged" is claimed only
-    /// for an integrity failure; any other failure to read is `Unknown`, and
-    /// "missing" only when nothing is stored under the id.
-    async fn health(&self, oid: &Oid) -> Health {
+    /// The role an issue's id has. Issues made by this build carry it; for
+    /// one that does not, a stored piece of the id decides, as before.
+    async fn role_of(&self, issue: &FsckIssue) -> Role {
+        match (issue.role, issue.oid) {
+            (Some(role), _) => role,
+            (None, Some(oid)) if !self.copy_keys(Role::Piece, &oid).await.is_empty() => Role::Piece,
+            _ => Role::Object,
+        }
+    }
+
+    /// Read `oid` back in `role` and say what that showed. "Damaged" is
+    /// claimed only for an integrity failure; any other failure to read is
+    /// `Unknown`, and "missing" only when nothing is stored under the id.
+    async fn health(&self, role: Role, oid: &Oid) -> Health {
         let Some(odb) = &self.odb else {
             return Health::Unknown("no object database attached".to_string());
         };
         odb.invalidate_cache(oid).await;
-        // Judge the kind of copy that is actually stored: `get_chunk` also
-        // finds a blob's packed copy, which would hide a damaged loose file.
-        let pieces = self.stored_pieces(oid).await;
+        let keys = self.copy_keys(role, oid).await;
         // Reads never use a payload that lost its `.meta`: not a stored copy.
-        let stored = !pieces.is_empty() && !is_orphan_payload(&pieces);
+        let stored = !keys.is_empty() && !is_orphan_payload(&keys);
         let classify = |e: &anyhow::Error| {
             let msg = format!("{e:#}");
             if crate::is_damaged_data(e) {
@@ -2506,32 +2642,17 @@ impl FsckRepair {
                 Health::Unknown(msg)
             }
         };
-        let chunk = || async {
-            match odb.get_chunk(oid).await {
+        match role {
+            // `get_chunk` also finds a packed copy of the id: one copy more.
+            Role::Piece => match odb.get_chunk(oid).await {
                 Ok(d) if Oid::hash(&d) == *oid => Health::Healthy,
                 Ok(_) => Health::Damaged,
                 Err(e) => classify(&e),
-            }
-        };
-        let object = || async {
-            match odb.stream_object_to(oid, &mut tokio::io::sink()).await {
+            },
+            Role::Object => match odb.stream_object_to(oid, &mut tokio::io::sink()).await {
                 Ok(_) => Health::Healthy,
                 Err(e) => classify(&e),
-            }
-        };
-        if pieces.iter().any(|(kind, _)| kind.starts_with("chunk")) {
-            chunk().await
-        } else if stored {
-            object().await
-        } else {
-            match object().await {
-                Health::Healthy => Health::Healthy,
-                first => match chunk().await {
-                    Health::Healthy => Health::Healthy,
-                    Health::Unknown(m) => Health::Unknown(m),
-                    _ => first,
-                },
-            }
+            },
         }
     }
 
@@ -2547,47 +2668,106 @@ impl FsckRepair {
             .map(|r| r.join(".takewhale").join("quarantine"))
     }
 
-    /// The stored pieces of a damaged object, as (quarantine kind, storage key).
-    /// A chunk wins over a same-id loose object, as it always did here. A
-    /// difference comes before the full copy under it (reads prefer the
-    /// difference), its `.meta` first. A whole file's difference of the same
-    /// id is listed only when there is no piece.
-    async fn stored_pieces(&self, oid: &Oid) -> Vec<(&'static str, String)> {
+    /// The stored keys of `oid` in `role`, as (quarantine kind, storage key).
+    /// Every kind is listed, never only the first one found (#263). A piece:
+    /// its difference (`.meta` first, reads prefer it), then the full copy.
+    /// An object: its manifest, its difference (`.meta` first), its loose
+    /// copy. A packed copy is a source, not listed: #262 mends packs.
+    async fn copy_keys(&self, role: Role, oid: &Oid) -> Vec<(&'static str, String)> {
         let hex = oid.to_hex();
-        let mut pieces = Vec::new();
-        for (kind, key) in [
-            ("chunk-delta-meta", format!("chunk-deltas/{hex}.meta")),
-            ("chunk-delta", format!("chunk-deltas/{hex}")),
-            ("chunk", format!("chunks/{hex}")),
-        ] {
-            if self.storage.exists(&key).await.unwrap_or(false) {
-                pieces.push((kind, key));
-            }
-        }
-        // A one-piece file has the id of its piece. Its whole-file difference
-        // is another copy, not judged by the piece: it is listed only alone.
-        if pieces.is_empty() {
-            for (kind, key) in [
+        let candidates = match role {
+            Role::Piece => vec![
+                ("chunk-delta-meta", format!("chunk-deltas/{hex}.meta")),
+                ("chunk-delta", format!("chunk-deltas/{hex}")),
+                ("chunk", format!("chunks/{hex}")),
+            ],
+            Role::Object => vec![
+                ("manifest", format!("manifests/{hex}")),
                 ("blob-delta-meta", format!("deltas/{hex}.meta")),
                 ("blob-delta", format!("deltas/{hex}")),
-            ] {
-                if self.storage.exists(&key).await.unwrap_or(false) {
-                    pieces.push((kind, key));
-                }
+                ("loose", hex),
+            ],
+        };
+        let mut keys = Vec::new();
+        for (kind, key) in candidates {
+            if self.storage.exists(&key).await.unwrap_or(false) {
+                keys.push((kind, key));
             }
         }
-        if pieces.is_empty() && self.storage.exists(&hex).await.unwrap_or(false) {
-            pieces.push(("loose", hex));
-        }
-        pieces
+        keys
     }
 
-    /// The stored keys that are the piece `oid`. A whole file of the same id,
-    /// loose or a difference, is not one of them.
+    /// The stored keys that are the piece `oid`.
     async fn piece_keys(&self, oid: &Oid) -> Vec<(&'static str, String)> {
-        let mut keys = self.stored_pieces(oid).await;
-        keys.retain(|(kind, _)| kind.starts_with("chunk"));
-        keys
+        self.copy_keys(Role::Piece, oid).await
+    }
+
+    /// Each stored copy of the object `oid`, judged by its own bytes (#263):
+    /// a manifest by its checksum and parse, a difference by its own decode
+    /// once its base reads, a loose copy by its own bytes.
+    async fn object_copies(&self, oid: &Oid) -> Vec<ObjectCopy> {
+        let Some(odb) = &self.odb else {
+            return Vec::new();
+        };
+        let classify = |e: &anyhow::Error| {
+            if crate::is_damaged_data(e) {
+                CopyHealth::Bad
+            } else {
+                CopyHealth::Unknown(format!("{e:#}"))
+            }
+        };
+        let keys = self.copy_keys(Role::Object, oid).await;
+        let mut copies = Vec::new();
+        let delta: Vec<_> = keys
+            .iter()
+            .filter(|(k, _)| k.starts_with("blob-delta"))
+            .cloned()
+            .collect();
+        for (kind, key) in &keys {
+            odb.invalidate_cache(oid).await;
+            let health = match *kind {
+                "manifest" => match odb.get_chunk_manifest(oid).await {
+                    Ok(_) => CopyHealth::Good,
+                    Err(e) => classify(&e),
+                },
+                "loose" => match odb.read_stored(oid).await {
+                    Ok(d) if Oid::hash(&d) == *oid => CopyHealth::Good,
+                    Ok(_) => CopyHealth::Bad,
+                    Err(e) => classify(&e),
+                },
+                // The pair is one copy, judged once, at its `.meta`. A payload
+                // without one is never read: not a copy.
+                // A `.meta` whose payload is gone points at nothing.
+                "blob-delta-meta" if !delta.iter().any(|(k, _)| *k == "blob-delta") => {
+                    CopyHealth::Doubt(None)
+                }
+                "blob-delta-meta" => match self.file_difference_base(oid).await {
+                    Err(e) => classify(&e),
+                    Ok(None) => CopyHealth::Doubt(None),
+                    Ok(Some(base)) => {
+                        odb.invalidate_cache(&base).await;
+                        let mut sink = tokio::io::sink();
+                        if odb.stream_object_to(&base, &mut sink).await.is_err() {
+                            CopyHealth::Doubt(Some(base))
+                        } else {
+                            match odb.verify_blob_delta(oid).await {
+                                Ok(()) => CopyHealth::Good,
+                                Err(e) => classify(&e),
+                            }
+                        }
+                    }
+                },
+                _ => continue,
+            };
+            let keys = if *kind == "blob-delta-meta" {
+                delta.clone()
+            } else {
+                vec![(*kind, key.clone())]
+            };
+            copies.push(ObjectCopy { keys, health });
+        }
+        odb.invalidate_cache(oid).await;
+        copies
     }
 
     /// Move one stored key to `.takewhale/quarantine/<kind>/<oid>[.n]`.
@@ -2725,39 +2905,22 @@ impl FsckRepair {
         None
     }
 
-    /// Write `source` back and read it back through the ODB (cache cleared, so
-    /// the bytes on disk are what is judged).
-    async fn restore(
-        &self,
-        odb: &ObjectDatabase,
-        oid: &Oid,
-        source: Source,
-        is_chunk: bool,
-    ) -> bool {
+    /// Write the piece `source` back and read it back through the ODB (cache
+    /// cleared, so the bytes on disk are what is judged).
+    async fn restore(&self, odb: &ObjectDatabase, oid: &Oid, source: Source) -> bool {
         let written = match source {
-            // Nothing to write: with the damaged loose file quarantined, reads
-            // fall through to the pack. The read-back below proves it.
+            // Nothing to write: with the damaged copy quarantined, reads fall
+            // through to the pack. The read-back below proves it.
             Source::Pack => true,
             Source::Chunk(data) => odb.write_full_chunk(oid, &data).await.is_ok(),
-            Source::Loaded { data, name } => matches!(
-                odb.write_with_path(ObjectType::Blob, &data, &name).await,
-                Ok(written) if written == *oid
-            ),
-            // Only ever turned into `Loaded` before a repair writes.
-            // And `Wire` is for `replace_difference` alone.
-            Source::File { .. } | Source::Wire(_) => false,
+            // Files are written by `repair_object`; `Wire` is for
+            // `replace_difference` alone.
+            Source::File { .. } | Source::Loaded { .. } | Source::Wire(_) => false,
         };
         if !written {
             return false;
         }
-        odb.invalidate_cache(oid).await;
-        if is_chunk {
-            piece_reads(odb, oid).await
-        } else {
-            odb.stream_object_to(oid, &mut tokio::io::sink())
-                .await
-                .is_ok()
-        }
+        piece_reads(odb, oid).await
     }
 
     /// Put the full piece in the place of `oid`'s difference. A good full copy
@@ -2787,37 +2950,40 @@ impl FsckRepair {
                 return Ok(false);
             }
         }
-        for (kind, key) in self.stored_pieces(oid).await {
-            // Never a file's difference of the same id.
+        for (kind, key) in self.piece_keys(oid).await {
             if kind.starts_with("chunk-delta") {
                 self.quarantine(kind, &key, oid).await?;
             }
         }
         // The good copy can be a packed one under a bad loose one, read first.
-        if matches!(self.health(oid).await, Health::Damaged) && self.storage.exists(&full).await? {
+        if matches!(self.health(Role::Piece, oid).await, Health::Damaged)
+            && self.storage.exists(&full).await?
+        {
             self.quarantine("chunk", &full, oid).await?;
         }
         Ok(piece_reads(odb, oid).await)
     }
 
-    /// The base of the difference a whole file `oid` is stored as.
-    async fn file_difference_base(&self, oid: &Oid) -> Option<Oid> {
+    /// The base of the difference a whole file `oid` is stored as: `None`
+    /// when it has no `.meta`, an error when the `.meta` does not parse.
+    async fn file_difference_base(&self, oid: &Oid) -> anyhow::Result<Option<Oid>> {
         let key = format!("deltas/{}.meta", oid.to_hex());
-        let meta = self.storage.get(&key).await.ok()?;
-        let hex = std::str::from_utf8(&meta)
-            .ok()?
-            .trim()
-            .strip_prefix("base:")?;
-        Oid::from_hex(hex.split(':').next()?).ok()
+        if !self.storage.exists(&key).await? {
+            return Ok(None);
+        }
+        let meta = self.storage.get(&key).await?;
+        crate::odb::delta::meta_base(&meta).map(Some)
     }
 
-    /// Restore a damaged object from the working tree, or quarantine it.
-    /// Nothing is ever deleted: the bad bytes go to `.takewhale/quarantine`
-    /// first, and only then is a good copy written in their place.
+    /// Mend the piece `oid` from the working tree, a pack or a good full copy
+    /// beside it, or quarantine its bad copies. Nothing is ever deleted: the
+    /// bad bytes go to `.takewhale/quarantine` first, and only then is a good
+    /// copy written in their place. A file of the same id is another target
+    /// (#263): its copies are never touched here.
     ///
     /// The rule for all of repair: nothing healthy leaves the store before its
     /// verified replacement is written.
-    async fn repair_damaged_object(
+    async fn repair_piece(
         &self,
         oid: &Oid,
         files: &[ReferencingFile],
@@ -2825,22 +2991,16 @@ impl FsckRepair {
         dry_run: bool,
         out: &mut RepairOutcome,
     ) -> anyhow::Result<()> {
-        // The report may be older than this repair: an object that reads fine
-        // now is left alone and not mentioned.
-        let health = self.health(oid).await;
-        // But a missing piece is not there because a whole file's difference
-        // of the same id reads.
-        let missing_piece = missing && files.iter().any(|f| f.blob != *oid);
-        if matches!(health, Health::Healthy) && !missing_piece {
-            return Ok(());
+        let target = (Role::Piece, *oid);
+        // The report may be older than this repair: a piece that reads fine
+        // now is left alone, but for a bad full copy under its difference.
+        let health = self.health(Role::Piece, oid).await;
+        if matches!(health, Health::Healthy) {
+            return self.drop_bad_full_copy(oid, dry_run, out).await;
         }
         // A difference leaves the store only when its own bytes are bad.
         let meta_key = format!("chunk-deltas/{}.meta", oid.to_hex());
         let difference = self.storage.exists(&meta_key).await?;
-        let stored = self.stored_pieces(oid).await;
-        if missing_piece || difference || stored.iter().any(|(k, _)| k.starts_with("chunk")) {
-            out.pieces.push(*oid);
-        }
         if difference && let Some(odb) = &self.odb {
             match odb.lowest_bad_chunk(oid).await {
                 Ok(Some(bad)) if bad == *oid => {}
@@ -2862,144 +3022,79 @@ impl FsckRepair {
                             .push(format!("{oid}: could not be replaced: {e:#}"));
                     }
                     if matches!(replaced, Ok(true)) {
-                        out.restored.push(*oid);
+                        out.restored.push(target);
                     } else {
-                        out.kept.push(*oid);
-                        out.lost
-                            .extend(files.iter().map(|f| (*oid, f.path.clone())));
+                        out.kept.push(target);
+                        out.lost.extend(lost_entries(Role::Piece, oid, files));
                     }
                     return Ok(());
                 }
             }
         }
-        match health {
-            Health::Unknown(why) if !difference => {
-                // A failed read is not damage: leave the object where it is.
-                warn!("Cannot re-check {oid}: {why}; left untouched");
-                out.errors.push(format!(
-                    "{oid}: could not be re-checked ({why}); left untouched, run repair again"
-                ));
-                return Ok(());
-            }
-            _ => {}
+        if let Health::Unknown(why) = &health
+            && !difference
+        {
+            // A failed read is not damage: leave the piece where it is.
+            warn!("Cannot re-check {oid}: {why}; left untouched");
+            out.errors.push(format!(
+                "{oid}: could not be re-checked ({why}); left untouched, run repair again"
+            ));
+            return Ok(());
         }
-        let pieces = if missing_piece {
-            self.piece_keys(oid).await
-        } else {
-            self.stored_pieces(oid).await
-        };
+        let pieces = self.piece_keys(oid).await;
         // A payload without its `.meta` (a repair cut short) is quarantined
         // like any piece, and the good copy is looked for.
         let missing = missing && !is_orphan_payload(&pieces);
         // `missing`: the walk found nothing stored under this id, so there is
         // nothing to quarantine, only a good copy to look for. A "missing"
-        // object that is in fact stored is left to the next check.
+        // piece that is in fact stored is left to the next check.
         if missing && (!pieces.is_empty() || files.is_empty()) {
             return Ok(());
         }
         if pieces.is_empty() && !missing {
-            // Distinguish the two reasons the probe misses. Reporting a
-            // chunked manifest as "likely packed" sent operators to
-            // `gc --repack`, which cannot help.
-            if self
-                .storage
-                .exists(&format!("manifests/{}", oid.to_hex()))
-                .await
-                .unwrap_or(false)
-            {
-                warn!(
-                    "Cannot repair damaged object {}: it is a chunked-blob manifest. \
-                     The damage is in its chunks — re-run fsck so they are reported \
-                     individually, or re-fetch the object.",
-                    oid
-                );
-            } else {
-                warn!(
-                    "Cannot repair damaged object {}: not present as a loose file \
-                     (likely packed); requires a repack",
-                    oid
-                );
-            }
+            warn!(
+                "Cannot repair damaged piece {}: not stored as a loose piece \
+                 (likely packed); requires a repack",
+                oid
+            );
             return Ok(());
         }
         let (Some(odb), Some(_root)) = (&self.odb, &self.repo_root) else {
             warn!(
-                "Cannot repair damaged object {}: repair was built without an ODB or \
+                "Cannot repair damaged piece {}: repair was built without an ODB or \
                  repository root (use FsckRepair::with_odb and with_repo_root)",
                 oid
             );
             return Ok(());
         };
 
-        let is_chunk = if missing {
-            missing_piece
-        } else {
-            pieces.iter().any(|(kind, _)| *kind != "loose")
-        };
-        let source = self.find_source(oid, is_chunk, files).await;
+        let source = self.find_source(oid, true, files).await;
         let unrestorable = |out: &mut RepairOutcome| {
             if !missing {
-                out.quarantined.push(*oid);
+                out.quarantined.push(target);
             }
-            out.lost
-                .extend(files.iter().map(|f| (*oid, f.path.clone())));
+            out.lost.extend(lost_entries(Role::Piece, oid, files));
         };
 
-        // A file stored as a difference, on a base that does not read: its
-        // own bytes cannot be judged. Only a good packed copy replaces it.
-        if !matches!(source, Some(Source::Pack))
-            && pieces.iter().any(|(k, _)| *k == "blob-delta-meta")
-            && let Some(base) = self.file_difference_base(oid).await
-            // The base of a file is read as a file, not as a piece of its id.
-            && {
-                odb.invalidate_cache(&base).await;
-                let mut sink = tokio::io::sink();
-                odb.stream_object_to(&base, &mut sink).await.is_err()
-            }
-        {
-            out.kept.push(*oid);
-            out.lost
-                .extend(files.iter().map(|f| (*oid, f.path.clone())));
-            return Ok(());
-        }
-
         if dry_run {
-            info!("[DRY RUN] Would repair damaged object {}", oid);
+            info!("[DRY RUN] Would repair damaged piece {}", oid);
             let full_copy = difference && odb.has_good_full_copy(oid).await?;
             if source.is_some() || full_copy {
-                out.restored.push(*oid);
+                out.restored.push(target);
             } else {
                 unrestorable(out);
             }
             return Ok(());
         }
 
-        // Read and re-hash a working-file source BEFORE anything moves: if it
-        // changed since it was matched, stop with the object untouched.
-        let source = match source {
-            Some(Source::File { path, name }) => match tokio::fs::read(&path).await {
-                Ok(data) if Oid::hash(&data) == *oid => Some(Source::Loaded { data, name }),
-                _ => {
-                    out.errors.push(format!(
-                        "{oid}: the source file {} changed during repair, run repair again",
-                        path.display()
-                    ));
-                    out.lost
-                        .extend(files.iter().map(|f| (*oid, f.path.clone())));
-                    return Ok(());
-                }
-            },
-            other => other,
-        };
-
         let has_difference = pieces.iter().any(|(k, _)| *k == "chunk-delta-meta");
         for (kind, key) in &pieces {
             // With the difference gone, reads use the full copy under it: a
             // good one is the repair, and it stays.
             if *kind == "chunk" && has_difference {
-                match self.health(oid).await {
+                match self.health(Role::Piece, oid).await {
                     Health::Healthy => {
-                        out.restored.push(*oid);
+                        out.restored.push(target);
                         return Ok(());
                     }
                     Health::Unknown(why) => {
@@ -3019,31 +3114,22 @@ impl FsckRepair {
                 out.errors.push(format!(
                     "{oid}: could not be moved to quarantine ({kind}): {e}; it is partly or wholly still in the store"
                 ));
-                out.lost
-                    .extend(files.iter().map(|f| (*oid, f.path.clone())));
+                out.lost.extend(lost_entries(Role::Piece, oid, files));
                 return Ok(());
             }
         }
         odb.invalidate_cache(oid).await;
 
         let restored = match source {
-            Some(source) => self.restore(odb, oid, source, is_chunk).await,
+            Some(source) => self.restore(odb, oid, source).await,
             None => false,
         };
         if restored {
-            out.restored.push(*oid);
+            out.restored.push(target);
             return Ok(());
         }
-        // A rewrite that failed its read-back must not stay behind live. With
-        // the piece gone, a whole file of this id is listed: not ours.
-        // A second run finds the piece gone already: `missing_piece` says so.
-        let was_piece = missing_piece || pieces.iter().any(|(k, _)| k.starts_with("chunk"));
-        let rewritten = if was_piece {
-            self.piece_keys(oid).await
-        } else {
-            self.stored_pieces(oid).await
-        };
-        for (kind, key) in rewritten {
+        // A rewrite that failed its read-back must not stay behind live.
+        for (kind, key) in self.piece_keys(oid).await {
             if let Err(e) = self.quarantine(kind, &key, oid).await {
                 warn!("Cannot quarantine bad rewrite of {}: {}", oid, e);
                 out.errors.push(format!(
@@ -3053,6 +3139,261 @@ impl FsckRepair {
         }
         unrestorable(out);
         Ok(())
+    }
+
+    /// A piece that reads through its difference may still have a full copy
+    /// under it with bad bytes. Reads never use it, so it goes alone (#263).
+    async fn drop_bad_full_copy(
+        &self,
+        oid: &Oid,
+        dry_run: bool,
+        out: &mut RepairOutcome,
+    ) -> anyhow::Result<()> {
+        let Some(odb) = &self.odb else { return Ok(()) };
+        let hex = oid.to_hex();
+        let full = format!("chunks/{hex}");
+        if !self
+            .storage
+            .exists(&format!("chunk-deltas/{hex}.meta"))
+            .await?
+            || !self.storage.exists(&full).await?
+        {
+            return Ok(());
+        }
+        match odb
+            .chunk_hashes_to_id(oid, &self.storage.get(&full).await?)
+            .await
+        {
+            ChunkBytes::Good => return Ok(()),
+            ChunkBytes::Bad => {}
+            // A decode that says nothing about the bytes: they stay.
+            ChunkBytes::InDoubt(e) => {
+                out.errors.push(format!(
+                    "{oid}: its full copy under a difference could not be checked ({e:#}); left in place"
+                ));
+                return Ok(());
+            }
+        }
+        if !dry_run {
+            self.quarantine("chunk", &full, oid).await?;
+        }
+        out.restored.push((Role::Piece, *oid));
+        Ok(())
+    }
+
+    /// Mend the object `oid` (a file, folder, version or tag) by judging each
+    /// stored copy on its own bytes (#263). Bad copies go to quarantine; a
+    /// good copy that is left, a packed copy or the working file takes their
+    /// place; a difference whose base does not read stays until one does, and
+    /// that base is asked for. A piece of the same id is another target and is
+    /// never touched here.
+    async fn repair_object(
+        &self,
+        oid: &Oid,
+        files: &[ReferencingFile],
+        missing: bool,
+        dry_run: bool,
+        out: &mut RepairOutcome,
+    ) -> anyhow::Result<()> {
+        let target = (Role::Object, *oid);
+        let (Some(odb), Some(_root)) = (&self.odb, &self.repo_root) else {
+            warn!(
+                "Cannot repair damaged object {}: repair was built without an ODB or \
+                 repository root (use FsckRepair::with_odb and with_repo_root)",
+                oid
+            );
+            return Ok(());
+        };
+        let copies = self.object_copies(oid).await;
+        if let Some(why) = copies.iter().find_map(|c| match &c.health {
+            CopyHealth::Unknown(why) => Some(why.clone()),
+            _ => None,
+        }) {
+            // A failed read is not damage: leave every copy where it is.
+            warn!("Cannot re-check {oid}: {why}; left untouched");
+            out.errors.push(format!(
+                "{oid}: could not be re-checked ({why}); left untouched"
+            ));
+            return Ok(());
+        }
+        let good = copies.iter().any(|c| matches!(c.health, CopyHealth::Good));
+        let bad: Vec<&ObjectCopy> = copies
+            .iter()
+            .filter(|c| matches!(c.health, CopyHealth::Bad))
+            .collect();
+        let doubt: Vec<&ObjectCopy> = copies
+            .iter()
+            .filter(|c| matches!(c.health, CopyHealth::Doubt(_)))
+            .collect();
+        if bad.is_empty() && doubt.is_empty() && !(copies.is_empty() && missing) {
+            // Every stored copy is good (the report is older than this
+            // repair), or nothing is stored here: a packed copy is #262's.
+            if copies.is_empty() && !matches!(self.health(Role::Object, oid).await, Health::Healthy)
+            {
+                warn!(
+                    "Cannot repair damaged object {oid}: not stored as a loose file, a \
+                     difference or a manifest (likely packed); requires a repack"
+                );
+            }
+            return Ok(());
+        }
+        let source = if good {
+            None
+        } else {
+            self.find_source(oid, false, files).await
+        };
+        let unrestorable = |out: &mut RepairOutcome| {
+            if doubt.is_empty() {
+                if !missing {
+                    out.quarantined.push(target);
+                }
+            } else {
+                out.kept.push(target);
+            }
+            out.lost.extend(lost_entries(Role::Object, oid, files));
+            // The base a kept difference lacks goes to the remote list.
+            for c in &doubt {
+                if let CopyHealth::Doubt(Some(base)) = c.health {
+                    out.lost.extend(lost_entries(Role::Object, &base, files));
+                }
+            }
+        };
+        if dry_run {
+            info!("[DRY RUN] Would repair damaged object {}", oid);
+            if good || source.is_some() {
+                out.restored.push(target);
+            } else {
+                unrestorable(out);
+            }
+            return Ok(());
+        }
+        // Read and re-hash a small working-file source BEFORE anything moves:
+        // if it changed since it was matched, stop with every copy untouched.
+        // A large file, or one stored through a manifest, is written as pieces
+        // from the file instead, never read whole (#263).
+        let chunked = copies
+            .iter()
+            .any(|c| c.keys.iter().any(|(k, _)| *k == "manifest"));
+        let source = match source {
+            Some(Source::File { path, name }) if !chunked => match tokio::fs::metadata(&path).await
+            {
+                Ok(m) if m.len() > WHOLE_REWRITE_MAX => Some(Source::File { path, name }),
+                _ => match tokio::fs::read(&path).await {
+                    Ok(data) if Oid::hash(&data) == *oid => Some(Source::Loaded { data }),
+                    _ => {
+                        out.errors.push(format!(
+                            "{oid}: the source file {} changed during repair, run repair again",
+                            path.display()
+                        ));
+                        out.lost.extend(lost_entries(Role::Object, oid, files));
+                        return Ok(());
+                    }
+                },
+            },
+            other => other,
+        };
+
+        // 1. Bad copies leave first: their bytes are wrong, nothing healthy goes.
+        for c in &bad {
+            for (kind, key) in &c.keys {
+                if let Err(e) = self.quarantine(kind, key, oid).await {
+                    warn!("Cannot quarantine damaged {kind} {oid}: {e}; left in place");
+                    out.errors.push(format!(
+                        "{oid}: could not be moved to quarantine ({kind}): {e}; it is partly or wholly still in the store"
+                    ));
+                    out.lost.extend(lost_entries(Role::Object, oid, files));
+                    return Ok(());
+                }
+            }
+        }
+        odb.invalidate_cache(oid).await;
+
+        // 2. A good copy takes their place, and only then does a difference in
+        // doubt, which reads would try first, leave too.
+        let written = match source {
+            _ if good => Ok(true),
+            Some(Source::Pack) => Ok(true),
+            Some(Source::Loaded { data, .. }) => {
+                // `store_again` removes the differences once the loose copy
+                // reads back: their bytes are kept in quarantine first.
+                let mut kept = Ok(());
+                for c in &doubt {
+                    for (kind, key) in &c.keys {
+                        if kept.is_ok() {
+                            kept = self.keep_copy(kind, key, oid).await;
+                        }
+                    }
+                }
+                match kept {
+                    Ok(()) => odb.store_again(&data).await.map(|_| true),
+                    Err(e) => Err(e),
+                }
+            }
+            Some(Source::File { path, name }) => odb
+                .write_chunked_from_file(&path, &name, None, None)
+                .await
+                .and_then(|written| {
+                    anyhow::ensure!(
+                        written == *oid,
+                        "the source file {} changed during repair",
+                        path.display()
+                    );
+                    Ok(true)
+                }),
+            _ => Ok(false),
+        };
+        let written = match written {
+            Ok(w) => w,
+            Err(e) => {
+                out.errors
+                    .push(format!("{oid}: could not be written again: {e:#}"));
+                false
+            }
+        };
+        // 3. A difference in doubt, which reads try first, leaves only once
+        // what stays reads whole without it.
+        if written && !doubt.is_empty() && !self.reads_without_difference(odb, oid).await {
+            out.errors.push(format!(
+                "{oid}: its new copy does not read back; the difference in doubt stays"
+            ));
+            unrestorable(out);
+            return Ok(());
+        }
+        if written {
+            for c in &doubt {
+                for (kind, key) in &c.keys {
+                    let moved = match self.storage.exists(key).await {
+                        Ok(true) => self.quarantine(kind, key, oid).await,
+                        other => other.map(|_| ()),
+                    };
+                    if let Err(e) = moved {
+                        out.errors.push(format!(
+                            "{oid}: could not be moved to quarantine ({kind}): {e}; it is still in the store"
+                        ));
+                    }
+                }
+            }
+            if matches!(self.health(Role::Object, oid).await, Health::Healthy) {
+                out.restored.push(target);
+                return Ok(());
+            }
+        }
+        unrestorable(out);
+        Ok(())
+    }
+
+    /// Whether the object `oid` reads whole once its file difference is gone:
+    /// through its manifest when it has one (reads use that first), else its
+    /// loose or packed copy (#263).
+    async fn reads_without_difference(&self, odb: &ObjectDatabase, oid: &Oid) -> bool {
+        let manifest = format!("manifests/{}", oid.to_hex());
+        if self.storage.exists(&manifest).await.unwrap_or(false) {
+            return matches!(self.health(Role::Object, oid).await, Health::Healthy);
+        }
+        odb.invalidate_cache(oid).await;
+        let whole = matches!(odb.read_stored(oid).await, Ok(d) if Oid::hash(&d) == *oid);
+        odb.invalidate_cache(oid).await;
+        whole
     }
 
     /// The member `oid`'s chain ends at, when it does not read back: a base
@@ -3065,16 +3406,33 @@ impl FsckRepair {
         gone.then_some(base)
     }
 
-    /// The pieces to ask a server for so that the kept `oid` reads again: the
-    /// base it lacks, and itself. A kept file difference is not a piece: a
-    /// chunk stored under its id would be what the file is judged by.
-    pub async fn wanted_pieces(&self, out: &RepairOutcome, oid: &Oid) -> Vec<Oid> {
-        let is_piece = out.pieces.contains(oid);
+    /// The pieces to ask a server for so that the kept `target` reads again:
+    /// the base it lacks, and itself. A kept file difference is not a piece:
+    /// see [`Self::wanted_objects`].
+    pub async fn wanted_pieces(&self, target: &(Role, Oid)) -> Vec<Oid> {
+        let (Role::Piece, oid) = target else {
+            return Vec::new();
+        };
         let base = self.missing_base(oid).await;
-        base.into_iter()
-            .chain([*oid])
-            .filter(|id| id != oid || is_piece)
-            .collect()
+        base.into_iter().chain([*oid]).collect()
+    }
+
+    /// The objects to ask a server for, by id, so that the kept file
+    /// difference `target` reads again: the base it rests on, when that base
+    /// does not read (#263).
+    pub async fn wanted_objects(&self, target: &(Role, Oid)) -> Vec<Oid> {
+        let (Role::Object, oid) = target else {
+            return Vec::new();
+        };
+        let (Some(odb), Ok(Some(base))) = (&self.odb, self.file_difference_base(oid).await) else {
+            return Vec::new();
+        };
+        odb.invalidate_cache(&base).await;
+        let mut sink = tokio::io::sink();
+        match odb.stream_object_to(&base, &mut sink).await {
+            Ok(_) => Vec::new(),
+            Err(_) => vec![base],
+        }
     }
 
     /// Store `wire`, a piece as a server sends it, where `oid` is missing or
@@ -3091,7 +3449,10 @@ impl FsckRepair {
             .exists(&format!("chunk-deltas/{hex}.meta"))
             .await?;
         let no_piece = self.piece_keys(oid).await.is_empty();
-        if !(difference || no_piece) || !odb.chunk_hashes_to_id(oid, wire).await {
+        // Bytes that cannot be checked here are not taken either.
+        if !(difference || no_piece)
+            || !matches!(odb.chunk_hashes_to_id(oid, wire).await, ChunkBytes::Good)
+        {
             return Ok(false);
         }
         self.replace_difference(odb, oid, Some(Source::Wire(wire.to_vec())))
@@ -3211,6 +3572,25 @@ impl FsckRepair {
         }
         Ok(true)
     }
+}
+
+/// One stored copy of an object and what its own bytes showed (#263).
+struct ObjectCopy {
+    /// (quarantine kind, storage key): one key, or a difference and its `.meta`.
+    keys: Vec<(&'static str, String)>,
+    health: CopyHealth,
+}
+
+enum CopyHealth {
+    Good,
+    /// Read, and wrong: the copy may leave the store.
+    Bad,
+    /// A difference whose base does not read (the base, if its `.meta` names
+    /// one): its own bytes cannot be judged, so it stays until a good copy is
+    /// written in its place.
+    Doubt(Option<Oid>),
+    /// The read failed for a reason that says nothing about the bytes.
+    Unknown(String),
 }
 
 /// What reading an object back showed.
@@ -3384,10 +3764,14 @@ enum Source {
     /// A working file that hashed to the object id when it was found.
     File { path: PathBuf, name: String },
     /// That file's bytes, re-hashed just before the repair moves anything.
-    Loaded { data: Vec<u8>, name: String },
+    Loaded { data: Vec<u8> },
     /// A piece as a server sends it.
     Wire(Vec<u8>),
 }
+
+/// The largest working file `repair_object` reads whole to store it again;
+/// a larger one is written as pieces from the file (#263).
+const WHOLE_REWRITE_MAX: u64 = 64 * 1024 * 1024;
 
 #[cfg(test)]
 mod tests {
@@ -4193,7 +4577,7 @@ mod tests {
             .with_repo_root(repo.path());
         let outcome = repair.repair(&report, false).await.unwrap();
 
-        assert_eq!(outcome.quarantined, vec![victim_id]);
+        assert_eq!(outcome.quarantined, vec![(Role::Piece, victim_id)]);
         assert!(
             !storage.exists(&chunk_key).await.unwrap(),
             "the corrupt chunk must leave the store so a later fetch can supply a \
@@ -4215,9 +4599,9 @@ mod tests {
     fn repair_outcome_keeps_only_confirmed_fixes() {
         let (fixed, still_bad) = (Oid::hash(b"fixed"), Oid::hash(b"still bad"));
         let mut outcome = RepairOutcome {
-            restored: vec![fixed, still_bad],
+            restored: vec![(Role::Object, fixed), (Role::Object, still_bad)],
             refs_removed: vec!["refs/heads/gone".into(), "refs/heads/stuck".into()],
-            quarantined: vec![still_bad],
+            quarantined: vec![(Role::Object, still_bad)],
             ..RepairOutcome::default()
         };
         let mut recheck = FsckReport::new();
@@ -4240,9 +4624,13 @@ mod tests {
 
         outcome.confirm_against(&recheck);
 
-        assert_eq!(outcome.restored, vec![fixed]);
+        assert_eq!(outcome.restored, vec![(Role::Object, fixed)]);
         assert_eq!(outcome.refs_removed, vec!["refs/heads/gone".to_string()]);
-        assert_eq!(outcome.quarantined, vec![still_bad], "containment stands");
+        assert_eq!(
+            outcome.quarantined,
+            vec![(Role::Object, still_bad)],
+            "containment stands"
+        );
         assert_eq!(outcome.repaired(), 2);
     }
 
@@ -4782,6 +5170,53 @@ mod tests {
         (checker, blob, chunk_key, storage)
     }
 
+    /// #263: a manifest made by 0.9.x is reported with the one clear text,
+    /// never as damage, and `--repair` leaves every stored byte as it was.
+    #[tokio::test]
+    async fn an_old_format_manifest_is_reported_and_never_repaired() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (checker, blob, _chunk, storage) = repo_with_chunked_blob(&tmp).await;
+        let key = format!("manifests/{}", blob.to_hex());
+        let manifest =
+            crate::chunking::ChunkManifest::from_bytes(&storage.get(&key).await.unwrap()).unwrap();
+        let body = crate::format::serialize(&manifest).unwrap();
+        storage
+            .put(&key, &[&b"MGCM"[..], &[1], &body].concat())
+            .await
+            .unwrap();
+        let keys = || async {
+            let mut all = Vec::new();
+            for k in storage.list_objects("").await.unwrap() {
+                let bytes = storage.get(&k).await.unwrap();
+                all.push((k, bytes));
+            }
+            all.sort();
+            all
+        };
+        let before = keys().await;
+
+        let report = checker.check(FsckOptions::default()).await.unwrap();
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.message.contains(crate::chunking::OLD_MANIFEST_TEXT)),
+            "{:?}",
+            report.issues
+        );
+        let root = tempfile::TempDir::new().unwrap();
+        let repair = FsckRepair::new(storage.clone())
+            .with_odb(checker.odb())
+            .with_repo_root(root.path());
+        let done = repair.repair(&report, false).await.unwrap();
+        assert!(
+            done.quarantined.is_empty() && done.restored.is_empty(),
+            "{done:?}"
+        );
+        assert_eq!(keys().await, before, "repair changed the store");
+        assert!(!root.path().join(".takewhale/quarantine").exists());
+    }
+
     /// Intact chunked repo stays clean, so the two tests below cannot pass
     /// by reporting unconditionally.
     #[tokio::test]
@@ -5270,7 +5705,7 @@ mod tests {
     #[tokio::test]
     async fn stored_pieces_includes_blob_delta() {
         let (storage, v1) = blob_delta_fixture().await;
-        let pieces = FsckRepair::new(storage).stored_pieces(&v1).await;
+        let pieces = FsckRepair::new(storage).copy_keys(Role::Object, &v1).await;
         let hex = v1.to_hex();
         assert!(pieces.contains(&("blob-delta-meta", format!("deltas/{hex}.meta"))));
         assert!(pieces.contains(&("blob-delta", format!("deltas/{hex}"))));

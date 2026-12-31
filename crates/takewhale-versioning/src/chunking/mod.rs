@@ -653,7 +653,16 @@ const MANIFEST_MAGIC: &[u8; 4] = b"MGCM";
 
 /// Current chunk manifest format version. Bump when the body layout changes,
 /// and teach `ChunkManifest::from_bytes` how to read the new version.
-const MANIFEST_VERSION: u8 = 1;
+/// 2 (#263): a BLAKE3 of everything before it ends the manifest.
+const MANIFEST_VERSION: u8 = 2;
+
+/// Length of the BLAKE3 checksum that ends a version 2 manifest.
+const MANIFEST_CHECKSUM_LEN: usize = 32;
+
+/// #263: the error for a manifest made by 0.9.x (version 1, no checksum).
+/// Never damage: `read_failure` lists it, so `--repair` keeps those bytes.
+pub const OLD_MANIFEST_TEXT: &str =
+    "was made by Takewhale 0.9.x, which this version no longer reads: create the project again";
 
 /// Chunk manifest for reconstructing chunked objects
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -667,40 +676,51 @@ pub struct ChunkManifest {
 }
 
 impl ChunkManifest {
-    /// Serialize to the on-disk envelope: `MAGIC (4 bytes) | VERSION (1 byte) | postcard body`.
+    /// Serialize to the on-disk envelope:
+    /// `MAGIC (4 bytes) | VERSION (1 byte) | postcard body | BLAKE3 (32 bytes)`.
     ///
     /// The envelope lets a future reader detect a manifest format change before
     /// postcard (a non-self-describing, positional format) attempts to parse it.
+    /// The checksum covers magic, version and body, as plain bytes: a manifest
+    /// sealed at rest is sealed around all of it (#263).
     pub fn to_bytes(&self) -> anyhow::Result<Vec<u8>> {
         let body = crate::format::serialize(self)?;
-        let mut out = Vec::with_capacity(MANIFEST_MAGIC.len() + 1 + body.len());
+        let mut out =
+            Vec::with_capacity(MANIFEST_MAGIC.len() + 1 + body.len() + MANIFEST_CHECKSUM_LEN);
         out.extend_from_slice(MANIFEST_MAGIC);
         out.push(MANIFEST_VERSION);
         out.extend_from_slice(&body);
+        let sum = blake3::hash(&out);
+        out.extend_from_slice(sum.as_bytes());
         Ok(out)
     }
 
-    /// Deserialize from the on-disk envelope, validating magic and version
-    /// before touching the postcard body. Unknown magic or a version newer
-    /// than this build supports is a hard error, never a silent fallback.
+    /// Deserialize from the on-disk envelope, validating magic, version and
+    /// checksum before touching the postcard body. Only this version is read:
+    /// a version 1 manifest (0.9.x) or a newer one is a hard error that is
+    /// never called damage; bytes that fail the checksum, or any byte left
+    /// after the body, are damage (#263).
     pub fn from_bytes(data: &[u8]) -> anyhow::Result<Self> {
+        use crate::odb::chunks::bad_bytes;
         let header_len = MANIFEST_MAGIC.len() + 1;
         if data.len() < header_len {
-            anyhow::bail!(
+            return Err(bad_bytes(format!(
                 "ChunkManifest data too short: expected at least {} header bytes, got {}",
                 header_len,
                 data.len()
-            );
+            )));
         }
         let (magic, rest) = data.split_at(MANIFEST_MAGIC.len());
         if magic != MANIFEST_MAGIC {
-            anyhow::bail!(
+            return Err(bad_bytes(format!(
                 "ChunkManifest magic mismatch: expected {:?}, got {:?} (not a chunk manifest, or corrupted)",
-                MANIFEST_MAGIC,
-                magic
-            );
+                MANIFEST_MAGIC, magic
+            )));
         }
         let version = rest[0];
+        if version == 1 {
+            anyhow::bail!("This chunk manifest {OLD_MANIFEST_TEXT}");
+        }
         if version > MANIFEST_VERSION {
             anyhow::bail!(
                 "ChunkManifest version {} is newer than the highest version this build supports ({}); \
@@ -709,12 +729,22 @@ impl ChunkManifest {
                 MANIFEST_VERSION
             );
         }
-        crate::format::deserialize(&rest[1..]).map_err(|e| {
-            anyhow::anyhow!(
-                "Failed to deserialize chunk manifest body (version {}): {}",
-                version,
-                e
-            )
+        if version != MANIFEST_VERSION || data.len() < header_len + MANIFEST_CHECKSUM_LEN {
+            return Err(bad_bytes(format!(
+                "ChunkManifest version {version} with {} bytes is not one this build writes",
+                data.len()
+            )));
+        }
+        let (content, sum) = data.split_at(data.len() - MANIFEST_CHECKSUM_LEN);
+        if blake3::hash(content).as_bytes() != sum {
+            return Err(bad_bytes(
+                "ChunkManifest checksum mismatch: the manifest bytes are damaged",
+            ));
+        }
+        crate::format::deserialize_exact(&content[header_len..]).map_err(|e| {
+            bad_bytes(format!(
+                "Failed to deserialize chunk manifest body (version {version}): {e}"
+            ))
         })
     }
 
@@ -807,6 +837,47 @@ mod tests {
         let mut bytes = manifest.to_bytes().unwrap();
         bytes[MANIFEST_MAGIC.len()] = MANIFEST_VERSION + 1;
         assert!(ChunkManifest::from_bytes(&bytes).is_err());
+    }
+
+    fn one_piece_manifest() -> ChunkManifest {
+        ChunkManifest {
+            chunks: vec![ChunkRef {
+                id: Oid::hash(b"chunk-a"),
+                offset: 0,
+                size: 42,
+                chunk_type: ChunkType::Generic,
+                codec_hint: CodecHint::default(),
+            }],
+            total_size: 42,
+            filename: Some("test.bin".to_string()),
+        }
+    }
+
+    /// #263: a flipped byte inside a piece id used to parse, and named a
+    /// piece that never existed.
+    #[test]
+    fn manifest_checksum_detects_a_flipped_piece_id() {
+        let mut bytes = one_piece_manifest().to_bytes().unwrap();
+        bytes[20] ^= 0x01;
+        let e = ChunkManifest::from_bytes(&bytes).unwrap_err();
+        assert!(format!("{e:#}").contains("checksum"), "{e:#}");
+    }
+
+    #[test]
+    fn manifest_with_trailing_bytes_is_refused() {
+        let mut bytes = one_piece_manifest().to_bytes().unwrap();
+        bytes.extend_from_slice(&[0u8; 18]);
+        assert!(ChunkManifest::from_bytes(&bytes).is_err());
+    }
+
+    /// A manifest made by 0.9.x (version 1, no checksum) gives the one text
+    /// that says what to do, and that text is never read as damage.
+    #[test]
+    fn version_1_manifest_gives_the_recreate_error() {
+        let body = crate::format::serialize(&one_piece_manifest()).unwrap();
+        let old = [&MANIFEST_MAGIC[..], &[1], &body].concat();
+        let e = ChunkManifest::from_bytes(&old).unwrap_err();
+        assert!(format!("{e:#}").contains(OLD_MANIFEST_TEXT), "{e:#}");
     }
 
     // #114: no chunk is ever larger than MAX_CHUNK_BYTES, so the server can

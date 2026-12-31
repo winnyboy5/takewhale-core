@@ -424,3 +424,41 @@ async fn fsck_repair_follows_a_renamed_remote() {
         assert!(ok, "{name}: studio has a good copy: {text}");
     }
 }
+
+/// #263: "the server did not have a good copy" is said only of ids the
+/// server was asked for. A damaged object that no branch reaches is never
+/// asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fsck_repair_does_not_blame_the_server_for_ids_it_never_asked() {
+    let repos = TempDir::new().unwrap();
+    let (base, _server) = start_test_server(repos.path().to_path_buf()).await;
+    std::fs::create_dir_all(repos.path().join("r")).unwrap();
+    let work = TempDir::new().unwrap();
+    let repo = work.path();
+    run(repo, &["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), random_bytes(4096)).unwrap();
+    run(repo, &["add", "a.txt"]);
+    run(repo, &["commit", "-m", "c"]);
+    run(repo, &["remote", "add", "origin", &format!("{base}/r")]);
+    run(repo, &["push", "-u", "origin"]);
+
+    // An object no commit reaches, damaged.
+    let before = object_files(repo);
+    let storage = takewhale_cli::repo::create_storage_backend(repo)
+        .await
+        .unwrap();
+    ObjectDatabase::with_smart_compression(storage, 10)
+        .write(ObjectType::Blob, &random_bytes(5000))
+        .await
+        .unwrap();
+    let added: Vec<PathBuf> = object_files(repo).difference(&before).cloned().collect();
+    let victim = only_object(&added);
+    let mut bytes = std::fs::read(&victim).unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xFF;
+    std::fs::write(&victim, bytes).unwrap();
+
+    let (_, text) = fsck(repo, &["--repair"]);
+    assert!(text.contains("quarantine"), "fixture: {text}");
+    assert!(!text.contains("did not have a good copy"), "{text}");
+}

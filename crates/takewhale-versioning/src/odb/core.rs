@@ -392,6 +392,22 @@ impl ObjectDatabase {
         }
     }
 
+    /// Whether a loose chunk's stored bytes may go into a pack: only bytes
+    /// that hash to the id. Damaged or in-doubt bytes stay loose (#263).
+    async fn chunk_packs(&self, chunk_id: &Oid, compressed: &[u8]) -> bool {
+        match self.chunk_hashes_to_id(chunk_id, compressed).await {
+            super::chunks::ChunkBytes::Good => true,
+            super::chunks::ChunkBytes::Bad => {
+                warn!(chunk_id = %chunk_id, "Loose chunk does not hash to its id; not packing");
+                false
+            }
+            super::chunks::ChunkBytes::InDoubt(e) => {
+                warn!(chunk_id = %chunk_id, error = %format!("{e:#}"), "Loose chunk could not be checked; not packing");
+                false
+            }
+        }
+    }
+
     /// The age of `key` is now renewed, or young enough that it need not be.
     async fn fresh(&self, key: &str) -> bool {
         if self.storage.touch(key).await {
@@ -1288,9 +1304,7 @@ impl ObjectDatabase {
         let mut legacy_packed_chunk_oids = Vec::new();
         for chunk_id in legacy_chunks_to_pack {
             match self.get_compressed_chunk(chunk_id).await {
-                Ok(compressed) if !self.chunk_hashes_to_id(chunk_id, &compressed).await => {
-                    warn!(chunk_id = %chunk_id, "Loose chunk does not hash to its id; not packing");
-                }
+                Ok(compressed) if !self.chunk_packs(chunk_id, &compressed).await => {}
                 Ok(compressed) => {
                     total_original_size += compressed.len() as u64;
                     pack_writer
@@ -1518,8 +1532,7 @@ impl ObjectDatabase {
                     continue;
                 }
             };
-            if !self.chunk_hashes_to_id(chunk_id, &compressed).await {
-                warn!(chunk_id = %chunk_id, "Loose chunk does not hash to its id; not packing");
+            if !self.chunk_packs(chunk_id, &compressed).await {
                 continue;
             }
 
