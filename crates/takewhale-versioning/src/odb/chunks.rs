@@ -2451,6 +2451,9 @@ impl ObjectDatabase {
                     Err(e @ takewhale_compression::CompressionError::SealBroken(_)) => {
                         return Err(e.into());
                     }
+                    // #274: ciphertext is no zlib stream either. Say why it did
+                    // not open ("no encryption key is configured"), not that.
+                    Err(e) if takewhale_compression::is_sealed(&back) => return Err(e.into()),
                     Err(_) => decompress_keep(self.compressor.clone(), back).await?.0?,
                 }
             } else if self.compression_enabled {
@@ -2756,8 +2759,25 @@ impl ObjectDatabase {
         // worst a stale `.mgtmp`, never a truncated file at `path`.
         // Unique: a fixed `<file>.mgtmp` could be the user's own file.
         let tmp_path = crate::atomic_write::tmp_path_for(path)?;
+        // #275: a write whose task is aborted (checkout stops its other
+        // writes on a hard error) is dropped mid-`.await`, past the clean-up
+        // below; the guard removes its temp file then. The file is created
+        // without an `.await`, so no abort falls between arming the guard and
+        // the create (tokio's create would finish on its blocking thread
+        // after the guard ran, leaving an empty temp file). An abort inside
+        // `finalize_atomic_write`'s retry, after it removed `path`, leaves
+        // `path` absent, as a crash there would; rerunning the command writes it.
+        struct TmpGuard<'p>(Option<&'p std::path::Path>);
+        impl Drop for TmpGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(p) = self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let mut guard = TmpGuard(Some(&tmp_path));
         // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path -- destination validated by caller (checkout worktree_path, A1)
-        let mut file = tokio::fs::File::create(&tmp_path).await?;
+        let mut file = tokio::fs::File::from_std(std::fs::File::create(&tmp_path)?);
 
         let write_result: anyhow::Result<u64> = async {
             let n = self.stream_object_to(oid, &mut file).await?;
@@ -2776,6 +2796,7 @@ impl ObjectDatabase {
         };
 
         finalize_atomic_write(&tmp_path, path).await?;
+        guard.0 = None;
         Ok(bytes_written)
     }
 
@@ -4787,6 +4808,45 @@ mod read_to_file_atomicity_tests {
             );
         }
     }
+
+    /// #275: a write stopped part way (its task aborted) removes its own
+    /// temp file.
+    #[tokio::test]
+    async fn an_aborted_write_leaves_no_temp_file() -> anyhow::Result<()> {
+        let storage = StdArc::new(MockBackend::new());
+        let odb = ObjectDatabase::new(storage, 1);
+        let oid = odb.write(ObjectType::Blob, &vec![7u8; 12 << 20]).await?;
+        let out = tempfile::TempDir::new()?;
+        let temps = |dir: &std::path::Path| {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".mgtmp"))
+                .count()
+        };
+
+        let mut aborted_mid_write = false;
+        for attempt in 0..20 {
+            let target = out.path().join(format!("f{attempt}.bin"));
+            let task = {
+                let odb = odb.clone();
+                let target = target.clone();
+                tokio::spawn(async move { odb.read_to_file(&oid, &target).await })
+            };
+            while temps(out.path()) == 0 && !task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+            task.abort();
+            let _ = task.await;
+            if !target.exists() {
+                aborted_mid_write = true;
+                break;
+            }
+        }
+        assert!(aborted_mid_write, "the write always finished first");
+        assert_eq!(temps(out.path()), 0);
+        Ok(())
+    }
 }
 
 /// End-to-end guard for the unbounded chunk-delta chain defect.
@@ -6788,5 +6848,45 @@ mod read_failure_tests {
                 assert_eq!(&storage.get(name).await.unwrap()[..], &bytes[..], "{name}");
             }
         }
+    }
+
+    /// #274: a packed difference whose sealed base is read without the key
+    /// says the key is missing, not that the bytes are no zlib stream.
+    #[tokio::test]
+    async fn a_packed_difference_over_a_sealed_base_without_the_key_names_the_key() {
+        let base = b"the base of a packed difference, long enough ".repeat(64);
+        let target = [base.as_slice(), b"and more"].concat();
+        let (base_id, id) = (Oid::hash(&base), Oid::hash(&target));
+        let key = takewhale_compression::EncryptionKey::from_bytes(vec![9; 32]).unwrap();
+        // The zero byte says "stored as is".
+        let sealed = SmartCompressor::new()
+            .with_key(key.clone())
+            .seal_bytes([&[0u8][..], &base].concat())
+            .unwrap();
+        let mut writer = crate::PackWriter::new();
+        writer.add_object(base_id, ObjectType::Blob, &sealed);
+        writer.add_delta_object(
+            id,
+            base_id,
+            &DeltaEncoder::encode(&base, &target).to_bytes(),
+        );
+        let pack = writer.finalize();
+        let storage = Arc::new(MockBackend::new());
+        let name = format!("packs/pack-{}.pack", Oid::hash(&pack).to_hex());
+        storage.put(&name, &pack).await.unwrap();
+
+        // With the key it reads, so it really is stored this way.
+        let keyed =
+            ObjectDatabase::with_smart_compression(storage.clone(), 10).with_at_rest_key(Some(key));
+        assert_eq!(keyed.read(&id).await.unwrap(), target);
+
+        let keyless = ObjectDatabase::with_smart_compression(storage.clone(), 10);
+        let e = keyless.read(&id).await.unwrap_err();
+        assert!(
+            format!("{e:#}").contains("no encryption key is configured"),
+            "{e:#}"
+        );
+        assert_kept(&e);
+        assert_eq!(storage.get(&name).await.unwrap(), pack);
     }
 }

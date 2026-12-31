@@ -211,6 +211,38 @@ pub struct CreateOpts {
     pub quiet: bool,
 }
 
+/// #275: some files of a switch or `reset --hard` could not be written because
+/// their stored data is damaged or missing. The command itself went through
+/// (`done` says how); the error lists the files (all of them under
+/// `details` in `--machine` mode) and exits 1 with code `files_damaged`.
+pub(crate) fn files_damaged(failed: &[(std::path::PathBuf, String)], done: &str) -> anyhow::Error {
+    const SHOWN: usize = 50;
+    let mut names: Vec<String> = failed
+        .iter()
+        .take(SHOWN)
+        .map(|(p, _)| format!("  {}", p.display()))
+        .collect();
+    if failed.len() > SHOWN {
+        names.push(format!("  ... and {} more", failed.len() - SHOWN));
+    }
+    let message = format!(
+        "{done}, but {n} file(s) could not be written because their stored data is damaged \
+         or missing:\n{list}\nEach keeps its old content, or is absent if it had none or its \
+         old file had to be removed to make room. Run `takewhale fsck --repair`, then \
+         `takewhale reset --hard` to write them.",
+        n = failed.len(),
+        list = names.join("\n"),
+    );
+    let details = failed
+        .iter()
+        .map(|(p, e)| format!("{}: {e}", p.display()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    crate::output::CodedError::new("files_damaged", message)
+        .with_details(details)
+        .into()
+}
+
 /// Switch to a branch
 #[derive(Parser, Debug)]
 pub struct SwitchOpts {
@@ -545,8 +577,12 @@ impl BranchCmd {
         };
 
         // A start point that is a "not downloaded" tracking ref: download it,
-        // so the new branch never points at a commit that is not here.
-        let start_oid = if odb.exists(&start_oid).await.unwrap_or(false) {
+        // so the new branch never points at a commit that is not here, or
+        // here without its history (#260).
+        let start_oid = if crate::repo::is_held(&repo_root, &storage, &odb, &start_oid)
+            .await
+            .unwrap_or(false)
+        {
             start_oid
         } else {
             let tracked = match opts
@@ -735,12 +771,16 @@ impl BranchCmd {
         current: Option<&Oid>,
     ) -> Result<Option<Oid>> {
         let tracking = format!("refs/remotes/{remote}/{name}");
-        let odb = takewhale_versioning::ObjectDatabase::with_smart_compression(storage, 1000);
+        let odb =
+            takewhale_versioning::ObjectDatabase::with_smart_compression(storage.clone(), 1000);
         const OFFLINE: &str =
             "This branch is not downloaded yet. Connect to the server and try again.";
         let known = refdb.resolve(&tracking).await.ok();
+        // #260: held means the commit and its whole history are here.
         let have = match &known {
-            Some(t) => odb.exists(t).await.unwrap_or(false),
+            Some(t) => crate::repo::is_held(repo_root, &storage, &odb, t)
+                .await
+                .unwrap_or(false),
             None => false,
         };
 
@@ -794,7 +834,10 @@ impl BranchCmd {
         }
         // The server may have moved the branch on; use what fetch wrote.
         let tip = refdb.resolve(&tracking).await?;
-        if !odb.exists(&tip).await.unwrap_or(false) {
+        if !crate::repo::is_held(repo_root, &storage, &odb, &tip)
+            .await
+            .unwrap_or(false)
+        {
             anyhow::bail!(OFFLINE);
         }
         Ok(Some(tip))
@@ -1000,15 +1043,28 @@ impl BranchCmd {
         let old_tracked =
             crate::worktree_guard::tracked_paths(&repo_root, &odb, current_commit_oid.as_ref())
                 .await?;
-        let checkout_mgr =
+        let mut checkout_mgr =
             CheckoutManager::new(&odb, &repo_root).with_tracked_paths(old_tracked.clone());
+        // #275: a damaged or missing stored file does not stop the others.
+        // A step of `rebase` keeps stopping at the first error.
+        if !opts.embedded {
+            checkout_mgr = checkout_mgr.keep_going();
+        }
 
         let checkout_pb = progress.spinner("Updating working directory");
 
         // OPTIMIZATION: Use differential checkout when we have a current commit
         // This only updates files that actually changed between commits
         let checkout_result = async {
-            let n = if let Some(ref current_oid) = current_commit_oid {
+            let n = if opts.force && current_commit_oid == Some(target_commit_oid) {
+                // #275: `checkout_diff` does nothing for the same commit, so
+                // `-f` looks for files deleted from the working folder.
+                checkout_mgr
+                    .restore_missing(&target_commit_oid)
+                    .await
+                    .context("Failed to update working directory")?
+                    .files_changed()
+            } else if let Some(ref current_oid) = current_commit_oid {
                 // Differential checkout: only update changed files
                 let checkout_stats = checkout_mgr
                     .checkout_diff(current_oid, &target_commit_oid)
@@ -1036,6 +1092,9 @@ impl BranchCmd {
         };
 
         checkout_pb.finish_with_message("Working directory updated");
+        // #275: from here the switch is done (HEAD, reflog, index), even when
+        // some files could not be written; they are reported at the end.
+        let failed = checkout_mgr.take_failed();
 
         stats.files_updated = files_updated as u64;
 
@@ -1070,7 +1129,7 @@ impl BranchCmd {
         }
         index.save(&repo_root)?;
 
-        if !opts.quiet {
+        if !opts.quiet && failed.is_empty() {
             output::success(&format!("Switched to branch '{}'", branch_name));
             if files_updated > 0 {
                 output::info(&format!(
@@ -1089,6 +1148,13 @@ impl BranchCmd {
         // Save stats for later retrieval by stats command
         if let Err(e) = stats.save(&storage_path) {
             tracing::warn!("Failed to save operation stats: {}", e);
+        }
+
+        if !failed.is_empty() {
+            return Err(files_damaged(
+                &failed,
+                &format!("Switched to branch '{branch_name}'"),
+            ));
         }
 
         if output::machine_mode() && !opts.embedded {

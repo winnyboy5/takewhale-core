@@ -59,6 +59,10 @@ Its files are not downloaded yet. `takewhale branch switch look-dev` downloads t
 
 In a partial clone, a fetch from `origin` leaves new large files on the server too.
 
+### A fetch that was cut off
+
+A download that stops part way (lost connection, closed laptop, killed process) is not trusted. The next `fetch`, `pull` or `branch switch` downloads what is still missing, also for another branch or tag that points into the part that arrived. Until then `.takewhale/incoming` lists the unfinished download, and these commands check the whole history behind a branch before they treat it as up to date. A project cut by a version before 1.0 has no such list: `takewhale fsck --repair` fetches what is missing.
+
 ## Examples
 
 Fetch your current branch from `origin`:

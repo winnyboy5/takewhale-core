@@ -15,7 +15,7 @@
 #
 # GATES (rows in gates.tsv; True / False / SKIP):
 #   video_dedup_chain  U0 -> U2_insert -> U1_trim committed as one file; store growth per commit <= 3 MB
-#   video_roundtrip    every committed version restored (delete + reset --hard) is SHA256-identical
+#   video_roundtrip    every committed version restored (delete + reset --hard) is SHA256-identical, and fsck after the restores is PERFECT
 #   video_gt16gib      >16 GiB file: add, commit, status clean, fsck PERFECT, show HEAD:f hash,
 #                      merge from a branch hash, packed (gc --repack) restore hash
 #   video_rss          peak private <= 512 MB AND peak working set <= 1024 MB on every big-file op
@@ -32,6 +32,8 @@
 #   TW_QA_VIDEO_FREE_GB      free disk required before the big stage, default 25
 #   TW_QA_VIDEO_INJECT_CORRUPT=1  RED-PROOF HOOK, test-only: flip one byte in the largest stored object
 #                            after each commit stage, so roundtrip / fsck gates must go red.
+#   TW_QA_VIDEO_INJECT_CORRUPT=fsck  RED-PROOF HOOK (#117): flip the byte only after the three
+#                            restores, before fsck: hashes stay equal, video_roundtrip must go red.
 #   TAKEWHALE_VIDEO_CHUNKER=cdc    product knob, forces the old chunker: video_dedup_chain must go red.
 # The environment pins TAKEWHALE_CDC_SEED so chunk boundaries are reproducible.
 
@@ -44,7 +46,9 @@ $growthCeilMB = [double](_Env "TW_QA_VIDEO_GROWTH_MB" "3")
 $bigCopies = [int](_Env "TW_QA_VIDEO_BIG_COPIES" "40")
 $bigMinGiB = [double](_Env "TW_QA_VIDEO_BIG_MIN_GIB" "16")
 $freeNeedGB = [double](_Env "TW_QA_VIDEO_FREE_GB" "25")
-$inject = (_Env "TW_QA_VIDEO_INJECT_CORRUPT" "0") -eq "1"
+# "1": flip a byte before the restores (hashes go red). "fsck": flip it after
+# the three restores, before fsck, so only the fsck half of video_roundtrip goes red (#117).
+$injectMode = _Env "TW_QA_VIDEO_INJECT_CORRUPT" "0"
 
 if (-not $env:TAKEWHALE_CDC_SEED) { $env:TAKEWHALE_CDC_SEED = "20260716" }
 
@@ -69,8 +73,8 @@ function Set-HardLink([string]$Link, [string]$Target) {
 }
 
 # Red-proof hook: flip one byte in the middle of the largest stored object.
-function Invoke-InjectCorruption([string]$Repo) {
-  if (-not $inject) { return }
+function Invoke-InjectCorruption([string]$Repo, [string]$Mode = "1") {
+  if ($injectMode -ne $Mode) { return }
   $f = Get-ChildItem (Join-Path $Repo ".takewhale\objects") -Recurse -File -Force |
     Sort-Object Length -Descending | Select-Object -First 1
   $fs = [System.IO.File]::Open($f.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite)
@@ -122,7 +126,7 @@ try {
   foreach ($d in @($chainRepo, $bigRepo)) { if (Test-Path $d) { Remove-Item -Recurse -Force $d -EA SilentlyContinue } }
   Remove-Item $showTmp, ($showTmp + ".err") -Force -EA SilentlyContinue
   Write-QaLog $Phase ("=== 16_video start: rssCeil={0}MB wsCeil={1}MB growthCeil={2}MB bigCopies={3} minGiB={4} inject={5} chunker={6} ===" -f `
-      $rssCeilMB, $wsCeilMB, $growthCeilMB, $bigCopies, $bigMinGiB, $inject, $(if ($env:TAKEWHALE_VIDEO_CHUNKER) { $env:TAKEWHALE_VIDEO_CHUNKER } else { "default" }))
+      $rssCeilMB, $wsCeilMB, $growthCeilMB, $bigCopies, $bigMinGiB, $injectMode, $(if ($env:TAKEWHALE_VIDEO_CHUNKER) { $env:TAKEWHALE_VIDEO_CHUNKER } else { "default" }))
 
   # ---------------- stage 1: dedup chain + round-trip ----------------
   if (-not $haveFix) {
@@ -162,8 +166,12 @@ try {
       $got = if (Test-Path $edit) { Get-QaHash $edit } else { "<missing>" }
       if ($got -ne $hashes[$n]) { $bad += ("{0}(exit={1})" -f $n, $r.Exit) }
     }
+    Invoke-InjectCorruption $repo "fsck"
     $fsckR = Invoke-TW $repo @("fsck") $Phase -TimeoutSec 3600
-    $g["video_roundtrip"] = @{ Pass = ($bad.Count -eq 0); Detail = $(if ($bad.Count) { "hash mismatch: " + ($bad -join " ") } else { "U0,U2,U1 restored byte-identical (SHA256); chain fsck perfect=" + (Test-FsckPerfect $fsckR) }) }
+    $fsckOk = Test-FsckPerfect $fsckR
+    $hashDetail = if ($bad.Count) { "hash mismatch: " + ($bad -join " ") } else { "U0,U2,U1 restored byte-identical (SHA256)" }
+    $fsckDetail = if ($fsckOk) { "chain fsck perfect" } else { "chain fsck NOT perfect (exit={0})" -f $fsckR.Exit }
+    $g["video_roundtrip"] = @{ Pass = (($bad.Count -eq 0) -and $fsckOk); Detail = ("{0}; {1}" -f $hashDetail, $fsckDetail) }
   }
 
   # ---------------- stage 2: >16 GiB ----------------
