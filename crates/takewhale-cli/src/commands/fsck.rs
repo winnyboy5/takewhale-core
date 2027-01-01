@@ -282,13 +282,27 @@ async fn print_verify_hint(
                     | takewhale_versioning::IssueCategory::ChecksumMismatch
             )
         })
-        .filter_map(|i| i.oid)
+        .filter_map(|i| i.oid.map(|o| (o, i.pack.is_none())))
         .collect();
-    let Ok(found) = repair.paths_referencing(&oids).await else {
+    let all: Vec<_> = oids.iter().map(|(o, _)| *o).collect();
+    let Ok(found) = repair.paths_referencing(&all).await else {
         return;
     };
-    let paths: std::collections::BTreeSet<String> =
-        found.into_values().flatten().map(|f| f.path).collect();
+    // #262: a damaged pack entry is mended by `fsck --repair` (the pack as a
+    // whole); `add --verify` would leave the pack damaged, so only ids with
+    // another issue suggest it.
+    let verify: std::collections::HashSet<_> =
+        oids.iter().filter(|(_, v)| *v).map(|(o, _)| *o).collect();
+    let mut paths = std::collections::BTreeSet::new();
+    let mut verify_paths = std::collections::BTreeSet::new();
+    for (oid, files) in found {
+        for f in files {
+            if verify.contains(&oid) {
+                verify_paths.insert(f.path.clone());
+            }
+            paths.insert(f.path);
+        }
+    }
     if paths.is_empty() {
         return;
     }
@@ -297,7 +311,7 @@ async fn print_verify_hint(
     for p in &paths {
         println!("    {p}");
     }
-    let here: Vec<String> = paths
+    let here: Vec<String> = verify_paths
         .iter()
         .filter(|p| repo_path.join(p).is_file())
         .map(|p| shell_word(p))
@@ -676,6 +690,28 @@ impl FsckCmd {
             {
                 println!("(A configured remote would be tried before these are given up.)");
             }
+            // #262: a damaged pack that waited for what the remote sent is
+            // mended now, in the same run.
+            let waiting = report
+                .repairable_issues()
+                .iter()
+                .filter_map(|i| i.pack.as_deref())
+                .any(|k| !done.packs_mended.iter().any(|m| m == k));
+            if !self.dry_run && waiting {
+                let again = FsckChecker::new_with_refdb(
+                    storage.clone(),
+                    Some(RefDatabase::new(&takewhale_dir)),
+                )
+                .with_repo_root(&repo_path)
+                .check(self.build_options())
+                .await
+                .context("Failed to re-check after the remote")?;
+                let later = repair
+                    .repair(&again, false)
+                    .await
+                    .context("Repair failed")?;
+                done.absorb(later);
+            }
 
             // Never claim a repair the repository does not bear out: check
             // again with a cold checker and report only what that confirms.
@@ -810,8 +846,11 @@ impl FsckCmd {
             return Ok(());
         }
 
-        // Name the files before the evidence goes.
-        let oids: Vec<_> = entries.iter().filter_map(|e| e.oid).collect();
+        // Name the files before the evidence goes (#262: a pack names its ids).
+        let oids: Vec<_> = entries
+            .iter()
+            .flat_map(|e| e.oid.into_iter().chain(e.ids.iter().copied()))
+            .collect();
         let repair = FsckRepair::new(storage)
             .with_odb(checker.odb())
             .with_refdb(RefDatabase::new(takewhale_dir));
@@ -875,6 +914,9 @@ impl FsckCmd {
             tokio::fs::remove_file(&e.path)
                 .await
                 .with_context(|| format!("deleting {}", e.path.display()))?;
+            if let Some(ids) = &e.ids_file {
+                let _ = tokio::fs::remove_file(ids).await;
+            }
         }
         // Only the listed (and confirmed) files were deleted. Folders go only
         // if now empty, deepest first; anything else in there stays.

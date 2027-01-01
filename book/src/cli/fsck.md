@@ -113,6 +113,8 @@ Files that need the missing or damaged data:
 ```
 
 - A broken branch or tag is removed. Its value is saved first to `.takewhale/quarantine/refs/<name>`. `HEAD` and remote branches are never removed.
+- A damaged pack file is read entry by entry. Each entry is checked against its own id, so one bad byte no longer hides the rest. Its good entries go to a new pack, and each is read back from it. Damaged entries are restored first, from the working folder or the remote. Only then does the old pack move to `.takewhale/quarantine/pack/`, with a list of the ids it held beside it. A pack whose end is cut off may have held objects nobody can name: it stays until everything the branches need reads again.
+- A chunk pack's `.jsonl` index that no longer matches its pack is written again from the pack. The old one is kept in `.takewhale/quarantine/pack/`.
 - Dangling objects are not repaired. [gc](./gc.md) deals with them.
 - After a repair, `fsck` checks again. Its exit code describes the repository as it is afterwards.
 
@@ -120,7 +122,7 @@ The quarantine folder is always on your local disk, even when objects live in a 
 
 ## The quarantine folder
 
-- Every `fsck` run, except `--dry-run`, deletes a quarantined copy whose object now reads back correctly.
+- Every `fsck` run, except `--dry-run`, deletes a quarantined copy whose object now reads back correctly. A quarantined pack goes once every id it held reads back.
 - It also deletes a saved reference when the reference of the same name now holds the same version.
 - Nothing else is deleted by itself. `gc` never touches the folder.
 - When the folder is not empty, `fsck` prints how many entries it holds and their size.

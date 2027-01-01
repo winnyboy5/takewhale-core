@@ -5,6 +5,7 @@
 //! is a piece of `b.bin` and, maybe, the whole file `a.txt`.
 //! #263: each stored copy is judged and mended on its own, as a piece or as
 //! a file (`Role`): no limit is left for a loose file or a file difference.
+//! #262: a damaged pack is mended too: no known limit is left.
 
 use futures::StreamExt;
 use std::collections::BTreeMap;
@@ -103,16 +104,6 @@ enum Copy_ {
 /// The repair run in which every write fails; 0: none.
 type Write = u8;
 
-/// What repair is known not to do. A case under a limit must show exactly
-/// that, so the test fails once it is mended.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Limit {
-    /// A file only in a damaged pack: check names the pack, not the file (#262).
-    PackedFile,
-    /// A piece only in a damaged pack (drafts/issues.md 3, #262).
-    PackedPiece,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Case(File, Piece, Damage, Copy_, Write);
 
@@ -133,24 +124,6 @@ impl Case {
                 file == File::Delta || matches!(piece, Piece::Difference | Piece::OverFull)
             }
             _ => true,
-        }
-    }
-
-    fn limit(self) -> Option<Limit> {
-        use Damage::{FileFlipped, PieceFlipped};
-        let Case(file, piece, damage, copy, _) = self;
-        let packed_piece = piece == Piece::Packed;
-        match (file, damage) {
-            // Shown by check alone, with or without a good copy.
-            (File::Packed, FileFlipped) if !packed_piece => Some(Limit::PackedFile),
-            _ if copy == Copy_::Never => None,
-            // Beside a packed file the piece is read from that pack.
-            (File::None | File::Loose | File::Delta | File::Manifest, PieceFlipped)
-                if packed_piece =>
-            {
-                Some(Limit::PackedPiece)
-            }
-            _ => None,
         }
     }
 }
@@ -530,14 +503,6 @@ async fn run(case: Case) -> Vec<String> {
             }
         }
         let a_read = read_after.contains(&"a.txt");
-        // Under this limit only the file is damaged, so no restore of it is
-        // true while it does not read.
-        if case.limit() == Some(Limit::PackedFile)
-            && !a_read
-            && done.restored.contains(&(Role::Object, repo.id))
-        {
-            broken.push(format!("run {n}: known limit: falsely restored"));
-        }
         // 4. What does not read is reported.
         let again = repo.checker().check(FsckOptions::default()).await.unwrap();
         let named = |id: &Oid| {
@@ -547,15 +512,7 @@ async fn run(case: Case) -> Vec<String> {
                 .filter(|i| i.severity == IssueSeverity::Error)
                 .any(|i| i.oid == Some(*id) || i.message.contains(&id.to_hex()))
         };
-        if case.limit() == Some(Limit::PackedFile) {
-            let pack = again
-                .issues
-                .iter()
-                .any(|i| i.message.contains("Pack file corrupt"));
-            if a_read || named(&repo.id) || !pack {
-                broken.push(format!("run {n}: known limit PackedFile no longer holds"));
-            }
-        } else if file != File::None && !a_read && !named(&repo.id) {
+        if file != File::None && !a_read && !named(&repo.id) {
             broken.push(format!(
                 "run {n}: rule 4: a.txt does not read, not reported"
             ));
@@ -584,41 +541,31 @@ async fn run(case: Case) -> Vec<String> {
         && matches!(piece, Piece::Difference | Piece::OverFull));
     // A whole good copy is stored beside the damaged difference.
     let good_beside = piece == Piece::OverFull && damage != Damage::PieceGone;
-    // The damaged-pack limit: the piece is only in that pack.
-    let bad_pack = piece == Piece::Packed && damage == Damage::PieceFlipped;
     // The pack of the whole file holds the same bytes, and they are read for
     // the piece. Not so for a flipped piece of its own.
     let in_file_pack = file == File::Packed
         && !(matches!(piece, Piece::Full | Piece::Difference) && damage == Damage::PieceFlipped);
     if source_and_failure
         && piece_damaged
-        && !(good_beside || bad_pack || in_file_pack)
+        && !(good_beside || in_file_pack)
         && repo.store.refused.load(Ordering::SeqCst) == 0
     {
         broken.push(format!("run {write}: no write was refused"));
     }
-    // 5. With a good copy, everything reads in the end, but for the limits.
+    // 5. With a good copy, everything reads in the end.
     if copy != Copy_::Never {
-        let limit = case.limit();
         let read = repo.files(file).await;
-        // a.txt reads through the piece when it is stored through a manifest.
-        let a_lost = limit == Some(Limit::PackedFile)
-            || (limit == Some(Limit::PackedPiece) && file == File::Manifest);
-        if file != File::None && read.contains(&"a.txt") == a_lost {
-            broken.push(format!("end: rule 5: a.txt, limit {limit:?}"));
+        if file != File::None && !read.contains(&"a.txt") {
+            broken.push("end: rule 5: a.txt does not read".into());
         }
-        if read.contains(&"b.bin") == (limit == Some(Limit::PackedPiece)) {
-            broken.push(format!("end: rule 5: b.bin, limit {limit:?}"));
+        if !read.contains(&"b.bin") {
+            broken.push("end: rule 5: b.bin does not read".into());
         }
     }
-    // 6. With a good copy and no limit, every stored copy is judged on its
-    // own: in the end the check finds nothing wrong, also not a bad copy that
-    // reads never use (a full piece under a healthy difference).
-    // A damaged pack stays reported until packs are mended (#262), even when
-    // everything reads from the other pack.
-    let pack_flipped = (file == File::Packed && damage == Damage::FileFlipped)
-        || (piece == Piece::Packed && damage == Damage::PieceFlipped);
-    if copy != Copy_::Never && case.limit().is_none() && !pack_flipped {
+    // 6. With a good copy, every stored copy is judged on its own: in the end
+    // the check finds nothing wrong, also not a bad copy that reads never use
+    // (a full piece under a healthy difference) or a damaged pack (#262).
+    if copy != Copy_::Never {
         let last = repo.checker().check(FsckOptions::default()).await.unwrap();
         for i in last
             .issues
@@ -681,8 +628,6 @@ async fn fsck_repair_keeps_its_rules_in_every_combination() {
         }
     }
     let ran = cases.len();
-    let under = |limit| cases.iter().filter(|c| c.limit() == Some(limit)).count();
-    let limits = [under(Limit::PackedFile), under(Limit::PackedPiece)];
     // Not spawned: a repair's future is not `Send`.
     let failed: BTreeMap<String, Vec<String>> = futures::stream::iter(cases)
         .map(|case| async move { (format!("{case:?}"), run(case).await) })
@@ -700,9 +645,10 @@ async fn fsck_repair_keeps_its_rules_in_every_combination() {
         failed.len()
     );
     assert_eq!(ran, 1560, "combinations");
-    assert_eq!(limits, [36, 36], "cases under each known limit");
     // Pinned, so that the condition on "no write was refused" cannot shrink
     // unseen. In the other cases no write fails, there is no source, or
     // nothing has to be written.
-    assert_eq!(REFUSED_CASES.load(Ordering::SeqCst), 133, "refused writes");
+    // #262: 147 = 133 + the 14 damaged-pack cases with a source and a failing
+    // run, which now write (a packed piece 8, a packed file 6).
+    assert_eq!(REFUSED_CASES.load(Ordering::SeqCst), 147, "refused writes");
 }

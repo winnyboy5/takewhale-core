@@ -55,7 +55,7 @@ fn sealing_compressor_if_keyed() -> Option<Arc<SmartCompressor>> {
 
 /// Same durability as `LocalBackend::put` (write access: `sync_all` needs it
 /// on Windows).
-async fn sync_file(path: &std::path::Path) -> std::io::Result<()> {
+pub(super) async fn sync_file(path: &std::path::Path) -> std::io::Result<()> {
     tokio::fs::OpenOptions::new()
         .write(true)
         .open(path)
@@ -1457,7 +1457,7 @@ impl ObjectDatabase {
     /// crashed run (older than an hour: a run still in progress is younger)
     /// are removed first from the store's own directory only: the system temp
     /// dir is shared with other repositories and programs.
-    async fn prepare_staging_dir(&self) -> anyhow::Result<std::path::PathBuf> {
+    pub(super) async fn prepare_staging_dir(&self) -> anyhow::Result<std::path::PathBuf> {
         let Some(dir) = self.storage.staging_dir() else {
             return Ok(std::env::temp_dir());
         };

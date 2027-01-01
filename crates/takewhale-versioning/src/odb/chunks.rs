@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Aswin Krishnamoorthy
 
 use super::*;
+use std::collections::HashMap;
 
 tokio::task_local! {
     /// Set inside [`ObjectDatabase::one_pass`].
@@ -91,6 +92,30 @@ fn apply_stored_delta(
     }
     DeltaDecoder::apply(base, &delta)
         .map_err(|e| bad_bytes(format!("Failed to apply chunk delta: {e}")))
+}
+
+/// #262: open a packed difference's payload (sealed at rest or not) and
+/// apply it to `base` (for `target`, when its id is known). Bytes that do not
+/// open, parse or apply are typed damage; a missing key or a newer format
+/// keeps its own text, which `read_failure` reads as "in doubt" first.
+fn apply_packed_delta(base: &[u8], sealed: &[u8], target: Option<&Oid>) -> anyhow::Result<Vec<u8>> {
+    let raw = takewhale_compression::open_at_rest(sealed)
+        .map_err(|e| bad_bytes(format!("Failed to open packed delta: {e}")))?;
+    let delta = Delta::from_bytes(&raw).map_err(|e| {
+        // As in `apply_stored_delta`: bytes that opened passed a check, so an
+        // unknown kind of delta is most likely from a newer build.
+        if raw[..] != *sealed && e.to_string().contains("magic bytes") {
+            anyhow::anyhow!("Unsupported delta format: {}", e)
+        } else {
+            bad_bytes(format!("Failed to parse packed delta: {e}"))
+        }
+    })?;
+    drop(raw);
+    match target {
+        Some(t) => DeltaDecoder::apply_for_oid(base, &delta, t),
+        None => DeltaDecoder::apply(base, &delta),
+    }
+    .map_err(|e| bad_bytes(format!("Failed to apply packed delta: {e:#}")))
 }
 
 /// Delta-encode `target` against `base` on a blocking thread.
@@ -2214,7 +2239,7 @@ impl ObjectDatabase {
     /// `packed_copy_is_intact` may be satisfied by another pack's copy; this
     /// reads only the named pack (and the bases of its delta entries, which
     /// live in the same pack).
-    pub(super) async fn packed_copy_in_is_intact(&self, oid: &Oid, pack_key: &str) -> bool {
+    pub(crate) async fn packed_copy_in_is_intact(&self, oid: &Oid, pack_key: &str) -> bool {
         if self.ensure_pack_membership_loaded().await.is_err() {
             return false;
         }
@@ -2262,9 +2287,10 @@ impl ObjectDatabase {
                     );
                 }
                 anyhow::bail!(
-                    "Object {} not found: no loose object and not found in {} pack files",
+                    "Object {} not found: no loose object and not found in {} pack files{}",
                     oid,
-                    pack_count
+                    pack_count,
+                    self.damaged_packs_note().await
                 );
             }
 
@@ -2418,7 +2444,10 @@ impl ObjectDatabase {
                     anyhow::bail!("Delta chain too deep for {} in {}", oid, loc.pack_key);
                 }
                 if entry.len() < DELTA_HEADER {
-                    anyhow::bail!("Delta entry too small for {} in {}", oid, loc.pack_key);
+                    return Err(bad_bytes(format!(
+                        "Delta entry too small for {} in {}",
+                        oid, loc.pack_key
+                    )));
                 }
                 let base_oid = Oid::from_bytes(entry[5..DELTA_HEADER].try_into()?);
                 deltas.push((cur_oid, entry[DELTA_HEADER..].to_vec()));
@@ -2432,7 +2461,10 @@ impl ObjectDatabase {
                 continue;
             }
             if entry.len() < ENTRY_HEADER || ObjectType::from_u8(entry[0]).is_none() {
-                anyhow::bail!("Invalid packed entry for {} in {}", oid, loc.pack_key);
+                return Err(bad_bytes(format!(
+                    "Invalid packed entry for {} in {}",
+                    oid, loc.pack_key
+                )));
             }
             // The entry buffer becomes the payload: no second copy of it.
             let mut data = entry;
@@ -2470,10 +2502,7 @@ impl ObjectDatabase {
             // Each one is dropped as it is applied, so only the base and the
             // output are alive at a time.
             while let Some((target_oid, sealed)) = deltas.pop() {
-                let raw = takewhale_compression::open_at_rest(&sealed)?;
-                let delta = crate::delta::Delta::from_bytes(&raw)?;
-                drop(sealed);
-                data = crate::delta::DeltaDecoder::apply_for_oid(&data, &delta, &target_oid)?;
+                data = apply_packed_delta(&data, &sealed, Some(&target_oid))?;
             }
             return Ok((data, true));
         }
@@ -2499,8 +2528,21 @@ impl ObjectDatabase {
         &self,
         pack_key: &str,
     ) -> anyhow::Result<Vec<(Oid, u64, u32)>> {
-        use crate::pack::{PACK_HEADER_SIZE, PackIndex};
-        const TRAILER: u64 = 8 + 32;
+        Ok(self.pack_index_records(pack_key).await?.0)
+    }
+
+    /// The index records of a pack and where they came from: the index the
+    /// trailer points at, else (#262) the index found by the header's object
+    /// count, when the trailer's offset is damaged or appended bytes pushed
+    /// the trailer back. Either index is used only when its records are in
+    /// order, in range and do not overlap (`index_records`): one damaged
+    /// record makes the whole index untrusted (`NotAPack`), so no healthy
+    /// entry is dropped from it unseen. Each read of an entry is hash-checked.
+    async fn pack_index_records(
+        &self,
+        pack_key: &str,
+    ) -> anyhow::Result<(Vec<(Oid, u64, u32)>, crate::pack::IndexSource)> {
+        use crate::pack::{IndexSource, PACK_HEADER_SIZE, PACK_TRAILER_SIZE};
         let size = self
             .storage
             .head(pack_key)
@@ -2508,28 +2550,801 @@ impl ObjectDatabase {
             .ok_or_else(|| anyhow::anyhow!("pack {} not found", pack_key))?;
         let not_a_pack =
             |why: String| anyhow::Error::new(NotAPack(format!("pack {pack_key}: {why}")));
-        if size < PACK_HEADER_SIZE as u64 + 4 + TRAILER {
+        if size < PACK_HEADER_SIZE as u64 + 4 + PACK_TRAILER_SIZE {
             return Err(not_a_pack("too short".into()));
         }
-        let idx_end = size - TRAILER;
+        let idx_end = size - PACK_TRAILER_SIZE;
         let off_bytes = self.storage.get_range(pack_key, idx_end, 8).await?;
         let Some(off_bytes) = off_bytes.get(..8).and_then(|b| <[u8; 8]>::try_from(b).ok()) else {
             return Err(not_a_pack("short trailer read".into()));
         };
         let idx_off = u64::from_le_bytes(off_bytes);
-        if idx_off < PACK_HEADER_SIZE as u64 || idx_off + 4 > idx_end {
-            return Err(not_a_pack("invalid index offset".into()));
+        let trailer = match self.trailer_index(pack_key, idx_off, idx_end).await? {
+            Ok(records) => Ok(self.fill_gaps(pack_key, records, idx_off).await?),
+            Err(why) => Err(why),
+        };
+        match trailer {
+            Ok(records) => Ok((records, IndexSource::Trailer)),
+            Err(why) => match self.locate_pack_index(pack_key, size).await? {
+                Some((records, idx_off)) => {
+                    warn!(
+                        pack = pack_key,
+                        "Pack trailer is damaged ({why}); index found by its entry count"
+                    );
+                    let records = self.fill_gaps(pack_key, records, idx_off).await?;
+                    Ok((records, IndexSource::Located))
+                }
+                None => Err(not_a_pack(why)),
+            },
         }
-        let raw = self
+    }
+
+    /// The index the trailer's offset points at, or why it is not one. Its
+    /// 4-byte count is read first and must fill the space up to the trailer
+    /// exactly, so a damaged offset or count never makes a large read.
+    async fn trailer_index(
+        &self,
+        pack_key: &str,
+        idx_off: u64,
+        idx_end: u64,
+    ) -> anyhow::Result<Result<Vec<(Oid, u64, u32)>, String>> {
+        use crate::pack::{CLOUD_INDEX_ENTRY_SIZE, PACK_HEADER_SIZE, index_records};
+        if idx_off < PACK_HEADER_SIZE as u64 || idx_off.checked_add(4).is_none_or(|e| e > idx_end) {
+            return Ok(Err("invalid index offset".into()));
+        }
+        let count = self.storage.get_range(pack_key, idx_off, 4).await?;
+        let Some(count) = count.get(..4).and_then(|b| <[u8; 4]>::try_from(b).ok()) else {
+            return Ok(Err("short index read".into()));
+        };
+        let count = u32::from_le_bytes(count);
+        let index_len = 4 + CLOUD_INDEX_ENTRY_SIZE as u64 * u64::from(count);
+        if index_len != idx_end - idx_off {
+            return Ok(Err(format!(
+                "index count {count} does not fit the index space"
+            )));
+        }
+        let raw = self.storage.get_range(pack_key, idx_off, index_len).await?;
+        Ok(index_records(&raw, idx_off, None)
+            .ok_or_else(|| "index records out of order, overlapping or out of range".to_string()))
+    }
+
+    /// #262: an entry followed by unused bytes (its record's length was cut
+    /// by damage; writers leave no gaps) is measured again: a whole entry by
+    /// its own 5-byte head, a difference (whose length only the index gives)
+    /// by the space up to the next entry. Costs one small read per gap only.
+    async fn fill_gaps(
+        &self,
+        pack_key: &str,
+        mut records: Vec<(Oid, u64, u32)>,
+        idx_off: u64,
+    ) -> anyhow::Result<Vec<(Oid, u64, u32)>> {
+        use crate::pack::{EntryHead, entry_head};
+        for i in 0..records.len() {
+            let (_, off, len) = records[i];
+            let bound = records.get(i + 1).map_or(idx_off, |r| r.1);
+            let Ok(extent) = u32::try_from(bound - off) else {
+                continue;
+            };
+            if len >= extent {
+                continue;
+            }
+            let head = self
+                .storage
+                .get_range(pack_key, off, u64::from(extent.min(37)))
+                .await?;
+            match entry_head(&head) {
+                EntryHead::Delta(_) => records[i].2 = extent,
+                EntryHead::Whole(_, n) if n.checked_add(5).is_some_and(|l| l <= extent) => {
+                    records[i].2 = n + 5;
+                }
+                _ => {}
+            }
+        }
+        Ok(records)
+    }
+
+    /// #262: find a pack's index without the trailer. The header's object
+    /// count fixes the index length, so the index starts 4 + 44 * count bytes
+    /// before a trailer: at its usual place, or within the last
+    /// `TRAILER_SEARCH_BYTES` when bytes were appended. A candidate counts
+    /// only when its own count (read first) is the header's and every record
+    /// lies inside the pack. Returns the records and the index offset.
+    async fn locate_pack_index(
+        &self,
+        pack_key: &str,
+        size: u64,
+    ) -> anyhow::Result<Option<(Vec<(Oid, u64, u32)>, u64)>> {
+        use crate::pack::{
+            CLOUD_INDEX_ENTRY_SIZE, PACK_HEADER_SIZE, PACK_TRAILER_SIZE, PackHeader,
+            TRAILER_SEARCH_BYTES, index_records, trailer_candidates,
+        };
+        let head = self
             .storage
-            .get_range(pack_key, idx_off, idx_end - idx_off)
+            .get_range(pack_key, 0, PACK_HEADER_SIZE as u64)
             .await?;
-        let index = PackIndex::from_bytes(&raw).map_err(|e| not_a_pack(e.to_string()))?;
-        Ok(index
+        let Ok(header) = PackHeader::from_bytes(&head) else {
+            return Ok(None);
+        };
+        let count = header.object_count;
+        let index_len = 4 + CLOUD_INDEX_ENTRY_SIZE as u64 * u64::from(count);
+        let mut candidates = Vec::new();
+        // The offset field itself is damaged: the trailer is still at the end.
+        if let Some(off) = (size - PACK_TRAILER_SIZE).checked_sub(index_len) {
+            candidates.push(off);
+        }
+        let tail_len = size.min(TRAILER_SEARCH_BYTES + PACK_TRAILER_SIZE);
+        let tail_start = size - tail_len;
+        let tail = self
+            .storage
+            .get_range(pack_key, tail_start, tail_len)
+            .await?;
+        candidates.extend(trailer_candidates(&tail, tail_start, count));
+        drop(tail);
+        candidates.dedup();
+        for idx_off in candidates {
+            if idx_off < PACK_HEADER_SIZE as u64
+                || idx_off
+                    .checked_add(index_len + 8)
+                    .is_none_or(|end| end > size)
+            {
+                continue;
+            }
+            let stored = self.storage.get_range(pack_key, idx_off, 4).await?;
+            if stored.get(..4) != Some(&count.to_le_bytes()[..]) {
+                continue;
+            }
+            let raw = self.storage.get_range(pack_key, idx_off, index_len).await?;
+            if raw.len() as u64 != index_len {
+                continue;
+            }
+            if let Some(records) = index_records(&raw, idx_off, Some(count)) {
+                return Ok(Some((records, idx_off)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// #262: what a pack that fails to open still holds, judged entry by
+    /// entry with ranged reads (one entry, plus the bases of a difference, in
+    /// memory at a time). The whole-pack checksum is never trusted. With no
+    /// usable index the entries are read forward from the header: a whole
+    /// entry is its own proof (its id is the hash of what it decodes to), and
+    /// the scan stops at a difference, whose length only the index knows.
+    pub async fn salvage_pack(&self, pack_key: &str) -> anyhow::Result<crate::pack::PackSalvage> {
+        use crate::pack::{
+            EntryHead, EntryState, IndexSource, PACK_HEADER_SIZE, PackHeader, PackKind,
+            PackSalvage, SalvagedEntry, entry_head, kind_from_key,
+        };
+        let size = self
+            .storage
+            .head(pack_key)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("pack {pack_key} not found"))?;
+        let head = self
+            .storage
+            .get_range(pack_key, 0, (PACK_HEADER_SIZE as u64).min(size))
+            .await?;
+        let header = PackHeader::from_bytes(&head).ok();
+        let kind = match &header {
+            // A header whose kind byte is not one the writers use says nothing.
+            Some(h) if h.kind != PackKind::Reconstruction => h.kind,
+            _ => kind_from_key(pack_key),
+        };
+        let records = match self.pack_index_records(pack_key).await {
+            Ok(r) => Some(r),
+            Err(e) if e.downcast_ref::<NotAPack>().is_some() => None,
+            Err(e) => return Err(e),
+        };
+        let Some((records, source)) = records else {
+            return self.scan_pack(pack_key, size, kind, header).await;
+        };
+        // The locator must know this pack's entries (a difference finds its
+        // base through it), also when it was built before the damage.
+        self.forget_packs(&[]).await;
+        self.ensure_pack_membership_loaded().await?;
+
+        let mut state: HashMap<Oid, EntryState> = HashMap::new();
+        let mut heads: HashMap<Oid, Option<Oid>> = HashMap::new();
+        for (oid, off, len) in &records {
+            let first = match self
+                .storage
+                .get_range(pack_key, *off, u64::from(*len).min(37))
+                .await
+            {
+                Ok(b) => b,
+                Err(e) => {
+                    state.insert(*oid, EntryState::InDoubt(format!("{e:#}")));
+                    continue;
+                }
+            };
+            let cut = off
+                .checked_add(u64::from(*len))
+                .is_none_or(|end| end > size);
+            match entry_head(&first) {
+                _ if cut => {
+                    state.insert(*oid, EntryState::Bad("the pack ends inside it".into()));
+                }
+                EntryHead::Delta(base) if *len > 37 => {
+                    heads.insert(*oid, Some(base));
+                }
+                EntryHead::Whole(_, n) if u64::from(n) + 5 == u64::from(*len) => {
+                    heads.insert(*oid, None);
+                }
+                _ => {
+                    state.insert(*oid, EntryState::Bad("its entry header is wrong".into()));
+                }
+            }
+        }
+        // Whole entries first, then differences base before child.
+        let at: HashMap<Oid, (u64, u32)> = records.iter().map(|(o, a, l)| (*o, (*a, *l))).collect();
+        let mut order: Vec<Oid> = records.iter().map(|r| r.0).collect();
+        order.sort_by_key(|o| heads.get(o).is_some_and(|b| b.is_some()));
+        for oid in order {
+            self.judge_packed(pack_key, &oid, &at, &heads, &mut state, 0)
+                .await;
+        }
+        let entries: Vec<SalvagedEntry> = records
             .iter()
-            .filter(|(_, (off, len))| off + *len as u64 <= idx_off)
-            .map(|(oid, (off, len))| (*oid, *off, *len))
-            .collect())
+            .map(|(oid, off, len)| SalvagedEntry {
+                oid: *oid,
+                offset: *off,
+                len: *len,
+                delta_base: heads.get(oid).copied().flatten(),
+                state: state
+                    .remove(oid)
+                    .unwrap_or(EntryState::InDoubt("not judged".into())),
+            })
+            .collect();
+        // A whole entry whose bytes decode, through a codec that accepts
+        // them, to another id may be a good copy of that id that the index
+        // named wrong (or damage a codec did not notice): listed apart.
+        let mut found = Vec::new();
+        for e in &entries {
+            if !matches!(e.state, EntryState::Bad(_)) || e.delta_base.is_some() {
+                continue;
+            }
+            let Ok(bytes) = self
+                .storage
+                .get_range(pack_key, e.offset, u64::from(e.len))
+                .await
+            else {
+                continue;
+            };
+            if bytes.len() != e.len as usize || bytes.len() < 5 {
+                continue;
+            }
+            let payload = bytes[5..].to_vec();
+            drop(bytes);
+            if let Ok(data) = self.decode_strict(payload).await {
+                let id = Oid::hash(&data);
+                if id != e.oid && !at.contains_key(&id) {
+                    found.push(SalvagedEntry {
+                        oid: id,
+                        state: EntryState::Good,
+                        ..e.clone()
+                    });
+                }
+            }
+        }
+        Ok(PackSalvage {
+            kind,
+            entries,
+            found,
+            index: source,
+            complete: matches!(source, IndexSource::Trailer | IndexSource::Located),
+        })
+    }
+
+    /// Judge one indexed entry (its base first, for a difference) into `state`.
+    fn judge_packed<'a>(
+        &'a self,
+        pack_key: &'a str,
+        oid: &'a Oid,
+        at: &'a HashMap<Oid, (u64, u32)>,
+        heads: &'a HashMap<Oid, Option<Oid>>,
+        state: &'a mut HashMap<Oid, crate::pack::EntryState>,
+        depth: usize,
+    ) -> futures::future::BoxFuture<'a, ()> {
+        use crate::pack::EntryState;
+        Box::pin(async move {
+            if state.contains_key(oid) {
+                return;
+            }
+            let Some(base) = heads.get(oid).copied() else {
+                return;
+            };
+            if let Some(base) = base {
+                if depth >= 10 || !at.contains_key(&base) {
+                    state.insert(*oid, EntryState::OnBase(base));
+                    return;
+                }
+                self.judge_packed(pack_key, &base, at, heads, state, depth + 1)
+                    .await;
+                if state.get(&base) != Some(&EntryState::Good) {
+                    state.insert(*oid, EntryState::OnBase(base));
+                    return;
+                }
+            }
+            let (offset, len) = at[oid];
+            let loc = crate::odb::PackLocation {
+                pack_key: pack_key.into(),
+                offset,
+                len,
+            };
+            let judged = match self.read_packed_payload(&loc, oid).await {
+                Ok((payload, plain)) => self.decode_packed(payload, plain, &loc, oid).await,
+                Err(e) => Err(e),
+            };
+            let s = match judged {
+                Ok(_) => EntryState::Good,
+                Err(e) => match read_failure(&e) {
+                    // Only bytes that fail their own check are bad; a failed
+                    // storage read, no key or a newer format says nothing
+                    // about them, so the entry (and its pack) stays.
+                    ReadFailure::Damaged => EntryState::Bad(format!("{e:#}")),
+                    ReadFailure::Other | ReadFailure::Shape => {
+                        EntryState::InDoubt(format!("{e:#}"))
+                    }
+                },
+            };
+            state.insert(*oid, s);
+        })
+    }
+
+    /// The raw records of whatever index the trailer, or the header's count,
+    /// points at (none checked: they only give a difference's id and length
+    /// to a scan, which proves each), by offset, and the index offset. Each
+    /// candidate's count is read first and must fill its space exactly.
+    async fn index_hints(
+        &self,
+        pack_key: &str,
+        size: u64,
+        header: Option<&crate::pack::PackHeader>,
+    ) -> anyhow::Result<(HashMap<u64, (Oid, u32)>, Option<u64>)> {
+        use crate::pack::{CLOUD_INDEX_ENTRY_SIZE, PACK_HEADER_SIZE, PACK_TRAILER_SIZE};
+        let mut hints = HashMap::new();
+        let Some(idx_end) = size.checked_sub(PACK_TRAILER_SIZE) else {
+            return Ok((hints, None));
+        };
+        let mut candidates = Vec::new();
+        let off = self.storage.get_range(pack_key, idx_end, 8).await?;
+        if let Some(off) = off.get(..8).and_then(|b| <[u8; 8]>::try_from(b).ok()) {
+            candidates.push(u64::from_le_bytes(off));
+        }
+        if let Some(h) = header {
+            let len = 4 + CLOUD_INDEX_ENTRY_SIZE as u64 * u64::from(h.object_count);
+            candidates.extend(idx_end.checked_sub(len));
+        }
+        for idx_off in candidates {
+            if idx_off < PACK_HEADER_SIZE as u64
+                || idx_off.checked_add(4).is_none_or(|e| e > idx_end)
+            {
+                continue;
+            }
+            let count = self.storage.get_range(pack_key, idx_off, 4).await?;
+            let Some(count) = count.get(..4).and_then(|b| <[u8; 4]>::try_from(b).ok()) else {
+                continue;
+            };
+            let len = 4 + CLOUD_INDEX_ENTRY_SIZE as u64 * u64::from(u32::from_le_bytes(count));
+            if len != idx_end - idx_off {
+                continue;
+            }
+            let raw = self
+                .storage
+                .get_range(pack_key, idx_off + 4, len - 4)
+                .await?;
+            for r in raw.chunks_exact(CLOUD_INDEX_ENTRY_SIZE) {
+                let oid = Oid::from(<[u8; 32]>::try_from(&r[..32]).expect("32 bytes"));
+                let at = u64::from_le_bytes(r[32..40].try_into().expect("8 bytes"));
+                let n = u32::from_le_bytes(r[40..44].try_into().expect("4 bytes"));
+                hints.entry(at).or_insert((oid, n));
+            }
+            return Ok((hints, Some(idx_off)));
+        }
+        Ok((hints, None))
+    }
+
+    /// Read a pack with no usable index forward from its header. A whole
+    /// entry is measured by its own head and named by the hash of what it
+    /// decodes to. A difference has no length of its own: it runs to the next
+    /// start an (unchecked) index record gives, or to the index, else for its
+    /// own record's length, whichever ends on an entry head; it is named by
+    /// the hash of what it rebuilds to on a whole base found here.
+    async fn scan_pack(
+        &self,
+        pack_key: &str,
+        size: u64,
+        kind: crate::pack::PackKind,
+        header: Option<crate::pack::PackHeader>,
+    ) -> anyhow::Result<crate::pack::PackSalvage> {
+        use crate::pack::{
+            EntryHead, EntryState, IndexSource, PACK_HEADER_SIZE, PackSalvage, SalvagedEntry,
+            entry_head,
+        };
+        let (hints, idx_off) = self.index_hints(pack_key, size, header.as_ref()).await?;
+        let mut starts: Vec<u64> = hints.keys().copied().collect();
+        starts.sort_unstable();
+        let region_end = idx_off.unwrap_or(size);
+        let mut entries = Vec::new();
+        // (offset, length, base, the id a record gives) of each difference.
+        let mut deltas: Vec<(u64, u32, Oid, Option<Oid>)> = Vec::new();
+        let mut pos = PACK_HEADER_SIZE as u64;
+        let mut refused = false;
+        while pos + 5 <= size {
+            let head = self
+                .storage
+                .get_range(pack_key, pos, 37.min(size - pos))
+                .await?;
+            match entry_head(&head) {
+                EntryHead::Whole(_, n) => {
+                    let len = 5 + u64::from(n);
+                    if pos + len > size || len > u64::from(u32::MAX) {
+                        break;
+                    }
+                    let mut payload = self.storage.get_range(pack_key, pos, len).await?;
+                    payload.drain(..5);
+                    match self.decode_strict(payload).await {
+                        Ok(data) => entries.push(SalvagedEntry {
+                            oid: Oid::hash(&data),
+                            offset: pos,
+                            len: len as u32,
+                            delta_base: None,
+                            state: EntryState::Good,
+                        }),
+                        Err(_) => refused = true,
+                    }
+                    pos += len;
+                }
+                EntryHead::Delta(base) => {
+                    let hinted = hints.get(&pos).copied();
+                    // The space up to the next record or the index, else the
+                    // record's own length: whichever ends on an entry head.
+                    let next = starts
+                        .iter()
+                        .copied()
+                        .find(|s| *s > pos)
+                        .unwrap_or(region_end)
+                        .min(region_end);
+                    let mut len = None;
+                    for c in std::iter::once(next - pos).chain(hinted.map(|h| u64::from(h.1))) {
+                        let end = pos + c;
+                        if c <= 37 || end > region_end || c > u64::from(u32::MAX) {
+                            continue;
+                        }
+                        let ends_well = end == region_end || {
+                            let h = self
+                                .storage
+                                .get_range(pack_key, end, 37.min(size - end))
+                                .await?;
+                            !matches!(entry_head(&h), EntryHead::Invalid)
+                        };
+                        if ends_well {
+                            len = Some(c);
+                            break;
+                        }
+                    }
+                    let Some(len) = len else {
+                        break;
+                    };
+                    deltas.push((pos, len as u32, base, hinted.map(|h| h.0)));
+                    pos += len;
+                }
+                EntryHead::Invalid => break,
+            }
+            if pos >= region_end {
+                break;
+            }
+        }
+        // Each difference on a whole entry found here is rebuilt, and named
+        // by the hash of what it gives (a record's id is not trusted).
+        let whole: HashMap<Oid, (u64, u32)> =
+            entries.iter().map(|e| (e.oid, (e.offset, e.len))).collect();
+        for (offset, len, base, hinted) in deltas {
+            let entry = |oid, state| SalvagedEntry {
+                oid,
+                offset,
+                len,
+                delta_base: Some(base),
+                state,
+            };
+            let Some(&(b_off, b_len)) = whole.get(&base) else {
+                // Not provable here; a record's id is asked of repair.
+                match hinted {
+                    Some(oid) => entries.push(entry(oid, EntryState::OnBase(base))),
+                    None => refused = true,
+                }
+                continue;
+            };
+            // The ids to prove it against: its own record's, then a record of
+            // the same length whose offset was damaged. Each is checked by
+            // the hash of the result (a ZP difference is only decoded so).
+            let mut ids: Vec<Oid> = hinted.into_iter().collect();
+            ids.extend(
+                hints
+                    .iter()
+                    .filter(|(at, (oid, n))| **at != offset && *n == len && Some(*oid) != hinted)
+                    .map(|(_, (oid, _))| *oid)
+                    .take(8),
+            );
+            let judged: anyhow::Result<Option<Oid>> = async {
+                let mut payload = self
+                    .storage
+                    .get_range(pack_key, b_off, u64::from(b_len))
+                    .await?;
+                payload.drain(..5);
+                let base_data = self.decode_strict(payload).await?;
+                let bytes = self
+                    .storage
+                    .get_range(pack_key, offset, u64::from(len))
+                    .await?;
+                let mut first_err = None;
+                for id in &ids {
+                    match apply_packed_delta(&base_data, &bytes[37..], Some(id)) {
+                        Ok(data) if Oid::hash(&data) == *id => return Ok(Some(*id)),
+                        Ok(_) => {}
+                        Err(e) => {
+                            first_err.get_or_insert(e);
+                        }
+                    }
+                }
+                if ids.is_empty()
+                    && let Ok(data) = apply_packed_delta(&base_data, &bytes[37..], None)
+                {
+                    return Ok(Some(Oid::hash(&data)));
+                }
+                match (first_err, hinted) {
+                    (Some(e), Some(_)) => Err(e),
+                    (None, Some(oid)) => Err(bad_bytes(format!(
+                        "Pack object integrity check failed for {oid}"
+                    ))),
+                    _ => Ok(None),
+                }
+            }
+            .await;
+            match (judged, hinted) {
+                (Ok(Some(oid)), _) => entries.push(entry(oid, EntryState::Good)),
+                (Ok(None), _) => refused = true,
+                (Err(err), Some(oid)) => {
+                    let state = if matches!(read_failure(&err), ReadFailure::Damaged) {
+                        EntryState::Bad(format!("{err:#}"))
+                    } else {
+                        EntryState::InDoubt(format!("{err:#}"))
+                    };
+                    entries.push(entry(oid, state));
+                }
+                (Err(_), None) => refused = true,
+            }
+        }
+        entries.sort_by_key(|e| e.offset);
+        let complete = !refused
+            && header.is_some_and(|h| h.object_count as usize == entries.len())
+            && entries.iter().all(|e| e.state == EntryState::Good);
+        Ok(PackSalvage {
+            kind,
+            entries,
+            found: Vec::new(),
+            index: IndexSource::Scanned,
+            complete,
+        })
+    }
+
+    /// Decode a packed payload only through a codec that accepts it (raw
+    /// bytes only in a store that does not compress): a scanned entry's id is
+    /// the hash of this, so a lossy fallback would invent ids.
+    async fn decode_strict(&self, payload: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+        // A zlib stream: the plain compressor passes other bytes through.
+        let zlib = |d: &[u8]| {
+            d.len() >= 2 && d[0] == 0x78 && (u16::from(d[0]) * 256 + u16::from(d[1])) % 31 == 0
+        };
+        if let Some(smart_comp) = &self.smart_compressor {
+            let (first, back) = decompress_typed_keep(smart_comp.clone(), payload).await?;
+            return match first {
+                Ok(d) => Ok(d),
+                Err(e) if takewhale_compression::is_sealed(&back) || !zlib(&back) => Err(e.into()),
+                Err(_) => Ok(decompress_keep(self.compressor.clone(), back).await?.0?),
+            };
+        }
+        if self.compression_enabled {
+            return Ok(decompress_blocking(self.compressor.clone(), payload).await?);
+        }
+        Ok(payload)
+    }
+
+    /// #262: copy `entries` of the damaged pack `old_key` byte for byte into
+    /// a new pack of `kind`, streamed to a staging file (a difference only
+    /// when its base is copied too; a difference rebuilt whole is stored
+    /// loose, not here). Named like `repack` names packs, so the same entries
+    /// give the same key: when they are all of the old pack's, that is the
+    /// old key itself.
+    pub async fn build_salvaged_pack(
+        &self,
+        old_key: &str,
+        kind: crate::pack::PackKind,
+        entries: &[crate::pack::SalvagedEntry],
+    ) -> anyhow::Result<BuiltPack> {
+        use crate::pack::{EntryHead, PackKind, entry_head};
+        use crate::streaming_pack::StreamingPackWriter;
+        let temp_dir = self.prepare_staging_dir().await?;
+        let mut writer =
+            StreamingPackWriter::new_open_ended_prefixed(kind, &temp_dir, "tw-salvage-").await?;
+        // (id, hash of the stored payload) for a chunk pack's `.jsonl`.
+        let mut payload_hash: HashMap<Oid, Option<String>> = HashMap::new();
+        for entry in entries {
+            let bytes = self
+                .storage
+                .get_range(old_key, entry.offset, u64::from(entry.len))
+                .await?;
+            anyhow::ensure!(
+                bytes.len() == entry.len as usize,
+                "entry {} of {old_key} reads short",
+                entry.oid
+            );
+            match entry_head(&bytes) {
+                EntryHead::Whole(t, _) => {
+                    writer.write_object(entry.oid, t, &bytes[5..]).await?;
+                    payload_hash.insert(entry.oid, Some(Oid::hash(&bytes[5..]).to_hex()));
+                }
+                EntryHead::Delta(base) => {
+                    writer
+                        .write_delta_object(entry.oid, base, &bytes[37..])
+                        .await?;
+                    payload_hash.insert(entry.oid, None);
+                }
+                EntryHead::Invalid => {
+                    anyhow::bail!("entry {} of {old_key} has no header", entry.oid)
+                }
+            }
+        }
+        let done = writer.finalize_cloud().await?;
+        let mut built = BuiltPack {
+            key: String::new(),
+            path: done.temp_path.clone(),
+            jsonl: None,
+        };
+        match kind {
+            PackKind::CloudObject => {
+                let hex = hex::encode(&done.pack_oid);
+                built.key = format!("packs/{hex}");
+                let index: Vec<(Oid, u64, u32)> = done
+                    .index
+                    .iter()
+                    .map(|l| (l.chunk_oid, l.offset, l.length))
+                    .collect();
+                built.jsonl = Some(jsonl_text(&hex, &index, |o| {
+                    payload_hash.get(o).cloned().flatten()
+                }));
+            }
+            _ => {
+                let id = Oid::from_file_async(&done.temp_path).await?.to_hex();
+                built.key = format!("packs/pack-{id}.pack");
+            }
+        }
+        Ok(built)
+    }
+
+    /// #262: store a pack `build_salvaged_pack` made (and its `.jsonl`, first).
+    pub async fn store_salvaged_pack(&self, built: &BuiltPack) -> anyhow::Result<()> {
+        super::core::sync_file(&built.path).await?;
+        // The `.jsonl` first: a kill between the two never leaves a chunk
+        // pack without it (a `.jsonl` alone is rewritten by the next run,
+        // which builds the same key).
+        if let Some(jsonl) = &built.jsonl {
+            self.storage
+                .put(&format!("{}.jsonl", built.key), jsonl.as_bytes())
+                .await?;
+        }
+        self.storage.put_file(&built.key, &built.path).await?;
+        // Q6: the next lookup indexes the new pack.
+        *self.pack_membership.write().await = None;
+        Ok(())
+    }
+
+    /// #262: rebuild the difference `entry` of `pack_key` on its base, read
+    /// from anywhere and hash-checked (a piece, in a chunk pack, else an
+    /// object). The result must hash to `entry.oid`.
+    pub async fn rebuild_packed_difference(
+        &self,
+        pack_key: &str,
+        entry: &crate::pack::SalvagedEntry,
+        piece: bool,
+    ) -> anyhow::Result<Vec<u8>> {
+        let base = entry
+            .delta_base
+            .ok_or_else(|| anyhow::anyhow!("{} is no difference", entry.oid))?;
+        self.invalidate_cache(&base).await;
+        let base_data = if piece {
+            self.get_chunk(&base).await?
+        } else {
+            self.read(&base).await?
+        };
+        let bytes = self
+            .storage
+            .get_range(pack_key, entry.offset, u64::from(entry.len))
+            .await?;
+        if bytes.len() <= 37 {
+            return Err(bad_bytes(format!("difference {} reads short", entry.oid)));
+        }
+        let data = apply_packed_delta(&base_data, &bytes[37..], Some(&entry.oid))?;
+        drop(base_data);
+        if Oid::hash(&data) != entry.oid {
+            return Err(bad_bytes(format!(
+                "Pack object integrity check failed for {}: the difference does not rebuild to its id",
+                entry.oid
+            )));
+        }
+        Ok(data)
+    }
+
+    /// #262: the `.jsonl` a chunk pack's entries should have (the form
+    /// `repack` writes and the server's `load_jsonl_index` reads), from entries
+    /// that read back from the pack. `None` when one does not.
+    pub async fn expected_pack_jsonl(
+        &self,
+        pack_key: &str,
+    ) -> anyhow::Result<Option<(String, Vec<Oid>)>> {
+        let records = self.read_pack_index(pack_key).await?;
+        self.refresh_pack_locator().await?;
+        let hex = pack_key.rsplit('/').next().unwrap_or(pack_key).to_string();
+        let mut hashes = HashMap::new();
+        for (oid, off, len) in &records {
+            if !self.packed_copy_in_is_intact(oid, pack_key).await {
+                return Ok(None);
+            }
+            let bytes = self
+                .storage
+                .get_range(pack_key, *off, u64::from(*len))
+                .await?;
+            if let crate::pack::EntryHead::Whole(..) = crate::pack::entry_head(&bytes) {
+                hashes.insert(*oid, Oid::hash(&bytes[5..]).to_hex());
+            }
+        }
+        let mut sorted = records;
+        sorted.sort_by_key(|r| r.1);
+        let text = jsonl_text(&hex, &sorted, |o| hashes.get(o).cloned());
+        Ok(Some((text, sorted.into_iter().map(|r| r.0).collect())))
+    }
+
+    /// #262: whether the pack `key` opens as a whole: its header parses, its
+    /// checksum matches (streamed, never held whole) and its trailer leads to
+    /// its index.
+    pub async fn pack_opens(&self, key: &str) -> anyhow::Result<bool> {
+        use crate::pack::{IndexSource, PACK_HEADER_SIZE, PackHeader};
+        use futures::StreamExt;
+        let head = self
+            .storage
+            .get_range(key, 0, PACK_HEADER_SIZE as u64)
+            .await?;
+        if PackHeader::from_bytes(&head).is_err() {
+            return Ok(false);
+        }
+        let mut stream = self.storage.get_streaming(key).await?;
+        let mut hasher = crate::hash::Hasher::new();
+        // The last 32 bytes seen: the checksum, once the stream ends.
+        let mut tail: Vec<u8> = Vec::with_capacity(64);
+        while let Some(part) = stream.next().await {
+            tail.extend_from_slice(&part?);
+            if tail.len() > 32 {
+                let n = tail.len() - 32;
+                hasher.update(&tail[..n]);
+                tail.drain(..n);
+            }
+        }
+        if tail.len() < 32 || hasher.finalize()[..] != tail[..] {
+            return Ok(false);
+        }
+        Ok(matches!(
+            self.pack_index_records(key).await,
+            Ok((_, IndexSource::Trailer))
+        ))
+    }
+
+    /// Forget every pack location and cached copy of `ids` (#262: a pack was
+    /// written or moved away).
+    pub async fn forget_packs(&self, ids: &[Oid]) {
+        *self.pack_membership.write().await = None;
+        for id in ids {
+            self.invalidate_cache(id).await;
+        }
     }
 
     /// Index every pack key `locator.packs` doesn't know yet.
@@ -2551,14 +3366,61 @@ impl ObjectDatabase {
                 // no entries so later misses skip it. A storage error is not
                 // recorded, so the key is tried again.
                 Err(e) if e.downcast_ref::<NotAPack>().is_some() => {
-                    debug!(pack = pack_key, error = %e, "Not a readable pack; skipped from now on");
-                    locator.add_pack(&pack_key);
+                    let pack = locator.add_pack(&pack_key);
+                    // #262: a pack header with no usable index is a damaged
+                    // pack, not a raw cloud pack: say so, and remember it for
+                    // the "not found" error of any object it may hold.
+                    if self.has_pack_header(&pack_key).await {
+                        locator.mark_damaged(pack);
+                        if first_damage_report(&pack_key) {
+                            warn!(
+                                pack = pack_key,
+                                error = %e,
+                                "pack {pack_key} index is damaged; run `takewhale fsck --repair`"
+                            );
+                        }
+                    } else {
+                        debug!(pack = pack_key, error = %e, "Not a readable pack; skipped from now on");
+                    }
                 }
                 Err(e) => warn!(pack = pack_key, error = %e, "Failed to index pack file"),
             }
         }
         locator.finish();
         Ok(())
+    }
+
+    /// #262: whether `pack_key` starts with a readable pack header.
+    async fn has_pack_header(&self, pack_key: &str) -> bool {
+        use crate::pack::{PACK_HEADER_SIZE, PackHeader};
+        matches!(
+            self.storage.get_range(pack_key, 0, PACK_HEADER_SIZE as u64).await,
+            Ok(head) if PackHeader::from_bytes(&head).is_ok()
+        )
+    }
+
+    /// #262: the sentence a "not found" error adds when damaged packs (header
+    /// but no usable index) may hold the object; empty when there are none.
+    async fn damaged_packs_note(&self) -> String {
+        let guard = self.pack_membership.read().await;
+        let Some(locator) = guard.as_ref() else {
+            return String::new();
+        };
+        let packs: Vec<&str> = locator.damaged_packs().collect();
+        if packs.is_empty() {
+            return String::new();
+        }
+        let shown = packs.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+        let more = packs.len().saturating_sub(3);
+        let more = if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        };
+        format!(
+            ". It may be in a damaged pack ({shown}{more}) whose index cannot be read; \
+             run `takewhale fsck --repair`"
+        )
     }
 
     /// Pick up packs written since the locator was built (e.g. by another process).
@@ -6459,6 +7321,55 @@ mod chunk_source_tests {
         assert_eq!(n, whole.len() as u64);
         assert_eq!(out, whole);
     }
+}
+
+/// #262: a salvaged pack in its staging file, not stored yet. The file is
+/// removed when this is dropped.
+pub struct BuiltPack {
+    /// The key it is stored under.
+    pub key: String,
+    path: std::path::PathBuf,
+    /// Its `.jsonl` (chunk packs).
+    jsonl: Option<String>,
+}
+
+impl Drop for BuiltPack {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// #262: a chunk pack's `.jsonl` (one line per entry, offset order), the
+/// form `seal_chunk_cloud_pack` writes and the server's `load_jsonl_index`
+/// reads. `hash_of` gives an entry's stored-payload hash.
+fn jsonl_text(
+    pack_hex: &str,
+    index: &[(Oid, u64, u32)],
+    hash_of: impl Fn(&Oid) -> Option<String>,
+) -> String {
+    let mut out = String::new();
+    for (oid, offset, length) in index {
+        let line = serde_json::json!({
+            "chunk_oid": oid.to_hex(),
+            "pack_oid": pack_hex,
+            "offset": offset,
+            "length": length,
+            "compressed_hash": hash_of(oid),
+        });
+        out.push_str(&line.to_string());
+        out.push('\n');
+    }
+    out
+}
+
+/// #262: true the first time this process sees `pack_key` as damaged, so the
+/// warning is logged once per pack, not on every locator rebuild.
+fn first_damage_report(pack_key: &str) -> bool {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SEEN.get_or_init(Default::default)
+        .lock()
+        .map_or(true, |mut seen| seen.insert(pack_key.to_string()))
 }
 
 /// A key under `packs/` whose bytes are not a pack this database can index

@@ -462,3 +462,63 @@ async fn fsck_repair_does_not_blame_the_server_for_ids_it_never_asked() {
     assert!(text.contains("quarantine"), "fixture: {text}");
     assert!(!text.contains("did not have a good copy"), "{text}");
 }
+
+/// #262: after `gc --repack` a file's only local copy is in a pack. With the
+/// working file gone and an entry of that pack damaged, `fsck --repair` moves
+/// the good entries to a new pack, takes the damaged one from the server, and
+/// only then moves the old pack to quarantine. Every version restores.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fsck_repair_mends_a_pack_whose_only_good_copy_is_on_the_server() {
+    for (name, size) in [("photo.bin", 64 * 1024), ("big.bin", 6 * 1024 * 1024)] {
+        let repos = TempDir::new().unwrap();
+        let (base, _server) = start_test_server(repos.path().to_path_buf()).await;
+        std::fs::create_dir_all(repos.path().join("r")).unwrap();
+        let work = TempDir::new().unwrap();
+        let repo = work.path();
+        run(repo, &["init", "-q"]);
+        let v1 = random_bytes(size);
+        std::fs::write(repo.join(name), &v1).unwrap();
+        run(repo, &["add", name]);
+        run(repo, &["commit", "-m", "one"]);
+        let mut v2 = v1.clone();
+        v2[size / 3] ^= 0x55;
+        std::fs::write(repo.join(name), &v2).unwrap();
+        run(repo, &["add", name]);
+        run(repo, &["commit", "-m", "two"]);
+        run(repo, &["remote", "add", "origin", &format!("{base}/r")]);
+        run(repo, &["push", "-u", "origin"]);
+        run(repo, &["gc", "--repack", "-y"]);
+
+        // The largest pack, damaged in the middle of its entries.
+        let packs: Vec<PathBuf> = files_under(&repo.join(".takewhale/objects"))
+            .into_iter()
+            .filter(|p| p.components().any(|c| c.as_os_str() == "packs"))
+            .filter(|p| p.extension().is_none_or(|e| e != "jsonl"))
+            .collect();
+        let victim = packs
+            .iter()
+            .max_by_key(|p| std::fs::metadata(p).unwrap().len())
+            .expect("fixture: gc --repack wrote a pack")
+            .clone();
+        let mut bytes = std::fs::read(&victim).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xFF;
+        std::fs::write(&victim, bytes).unwrap();
+        std::fs::remove_file(repo.join(name)).unwrap();
+
+        let (ok, text) = fsck(repo, &[]);
+        assert!(!ok && text.contains("Pack file corrupt"), "{text}");
+        let (ok, text) = fsck(repo, &["--repair"]);
+        assert!(ok, "{name}: the server has a good copy: {text}");
+        assert!(
+            !victim.exists(),
+            "{name}: the damaged pack is still there: {text}"
+        );
+        let (ok, text) = fsck(repo, &["--full"]);
+        assert!(ok, "{name}: {text}");
+        run(repo, &["reset", "--hard", "HEAD"]);
+        assert_eq!(std::fs::read(repo.join(name)).unwrap(), v2, "{name} v2");
+        run(repo, &["reset", "--hard", "HEAD~1"]);
+        assert_eq!(std::fs::read(repo.join(name)).unwrap(), v1, "{name} v1");
+    }
+}
