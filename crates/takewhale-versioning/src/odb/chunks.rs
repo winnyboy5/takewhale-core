@@ -5479,6 +5479,70 @@ impl ObjectDatabase {
             .await
     }
 
+    /// #264: the piece `chunk_id` rebuilt in memory from `payload`, a
+    /// difference as a server stores and sends it, over `base`, the bytes of
+    /// its base. Nothing is stored. A result that does not hash to `chunk_id`
+    /// is typed damage, like a payload that does not apply.
+    pub async fn rebuild_chunk(
+        &self,
+        chunk_id: &Oid,
+        base: Vec<u8>,
+        payload: Vec<u8>,
+    ) -> anyhow::Result<Vec<u8>> {
+        let smart = self.smart_compressor.clone();
+        let compressor = self.compressor.clone();
+        let rebuilt = run_cpu(base.len(), move || {
+            apply_stored_delta(
+                &smart,
+                &compressor,
+                &base,
+                &payload,
+                crate::delta::PREALLOC_LIMIT,
+            )
+        })
+        .await??;
+        let got = Oid::hash(&rebuilt);
+        if got != *chunk_id {
+            return Err(bad_bytes(format!(
+                "the difference rebuilds piece {got}, not {chunk_id}"
+            )));
+        }
+        Ok(rebuilt)
+    }
+
+    /// #264: the bytes of a full piece as a server sends it, checked against
+    /// `chunk_id`. Nothing is stored.
+    pub async fn decode_wire_chunk(
+        &self,
+        chunk_id: &Oid,
+        wire: Vec<u8>,
+    ) -> anyhow::Result<Vec<u8>> {
+        // A server-sent piece is never larger than MAX_CHUNK_BYTES: refuse
+        // to inflate more than that (#264 review).
+        let data = if let Some(smart_comp) = &self.smart_compressor {
+            let sc = smart_comp.clone();
+            tokio::task::spawn_blocking(move || {
+                sc.decompress_bounded(&wire, crate::chunking::MAX_CHUNK_BYTES)
+            })
+            .await?
+            .map_err(|e| chunk_decode_error(chunk_id, e))?
+        } else {
+            match CompressionAlgorithm::detect(&wire) {
+                CompressionAlgorithm::None => wire,
+                _ => decompress_blocking(self.compressor.clone(), wire)
+                    .await
+                    .map_err(|e| chunk_decode_error(chunk_id, e))?,
+            }
+        };
+        let got = Oid::hash(&data);
+        if got != *chunk_id {
+            return Err(bad_bytes(format!(
+                "the server sent piece {got}, not {chunk_id}"
+            )));
+        }
+        Ok(data)
+    }
+
     /// [`Self::write_chunk_delta`] for a caller that already holds the base's
     /// bytes. The server needs this for a base stored in a cloud pack: the pack
     /// index lives in the server, not here, so `get_chunk` cannot find it.

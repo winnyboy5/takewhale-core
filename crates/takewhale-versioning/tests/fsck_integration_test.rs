@@ -1491,6 +1491,71 @@ async fn test_fsck_accept_piece_keeps_the_difference_when_the_write_fails() {
     assert!(kept.join(id.to_hex()).exists());
 }
 
+/// #264: a piece rebuilt from a server's difference is checked against its
+/// id: over a wrong base nothing is stored and nothing moves; over its base
+/// it is stored in full and the kept difference moves to quarantine.
+#[tokio::test]
+async fn test_fsck_rebuilt_piece_is_checked_before_anything_moves() {
+    let repo = Layout::new().await;
+    let odb = ObjectDatabase::with_smart_compression(repo.storage.clone(), 10);
+    let base = photo_bytes();
+    let mut above = base.clone();
+    above[base.len() / 2] ^= 0x5a;
+    let id = Oid::hash(&above);
+    // The difference as a server stores and sends it.
+    let payload = takewhale_compression::Compressor::compress(
+        &takewhale_compression::ZlibCompressor::default_level(),
+        &takewhale_versioning::DeltaEncoder::encode(&base, &above).to_bytes(),
+    )
+    .unwrap();
+    // Here: only a kept difference of `id`, over a base that is not here.
+    let meta_key = format!("chunk-deltas/{}.meta", id.to_hex());
+    let payload_key = format!("chunk-deltas/{}", id.to_hex());
+    let nothing = format!("base:{}", Oid::hash(b"nothing").to_hex());
+    repo.storage
+        .put(&meta_key, nothing.as_bytes())
+        .await
+        .unwrap();
+    repo.storage.put(&payload_key, b"difference").await.unwrap();
+    let keys = || async {
+        let mut all = repo.storage.list_objects("chunks/").await.unwrap();
+        all.extend(repo.storage.list_objects("chunk-deltas/").await.unwrap());
+        all.sort();
+        all
+    };
+    let before = keys().await;
+
+    let mut wrong = base.clone();
+    wrong[0] ^= 1;
+    let e = odb
+        .rebuild_chunk(&id, wrong.clone(), payload.clone())
+        .await
+        .unwrap_err();
+    assert!(takewhale_versioning::is_damaged_data(&e), "{e:#}");
+    let probe = Probe::new(repo.storage.clone());
+    let checker = repo.probe_checker(&probe);
+    let repair = repo.probe_repair(&probe, &checker);
+    assert!(!repair.accept_rebuilt_piece(&id, wrong).await.unwrap());
+    assert_eq!(keys().await, before, "nothing stored, nothing moved");
+
+    let rebuilt = odb.rebuild_chunk(&id, base, payload).await.unwrap();
+    assert!(rebuilt == above);
+    assert!(repair.accept_rebuilt_piece(&id, rebuilt).await.unwrap());
+    assert!(!repo.storage.exists(&meta_key).await.unwrap());
+    odb.clear_cache().await;
+    assert!(odb.get_chunk(&id).await.unwrap() == above);
+    let kept = repo.root.join(".takewhale/quarantine/chunk-delta");
+    assert!(kept.join(id.to_hex()).exists());
+
+    // A full piece as a server sends it decodes to its bytes, checked.
+    let wire = repo.storage.get(&format!("chunks/{}", id.to_hex())).await;
+    let wire = wire.unwrap();
+    assert!(odb.decode_wire_chunk(&id, wire.clone()).await.unwrap() == above);
+    let other = Oid::hash(b"other");
+    let e = odb.decode_wire_chunk(&other, wire).await.unwrap_err();
+    assert!(takewhale_versioning::is_damaged_data(&e), "{e:#}");
+}
+
 /// Store `above` as a difference on the full chunk `base`.
 async fn difference_on(odb: &ObjectDatabase, base: &[u8], above: &[u8]) {
     odb.write_full_chunk(&Oid::hash(base), base).await.unwrap();

@@ -8,9 +8,11 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use console::style;
 use serde::Serialize;
+use takewhale_protocol::client::StoredAsDifference;
+use takewhale_versioning::fsck::DIFFERENCE_CHAIN_CAP;
 use takewhale_versioning::{
-    FsckChecker, FsckOptions, FsckRepair, IssueSeverity, QuarantineStatus, RefDatabase,
-    RepairOutcome, list_quarantine, sweep_quarantine,
+    FsckChecker, FsckOptions, FsckRepair, IssueSeverity, ObjectDatabase, QuarantineStatus,
+    RefDatabase, RepairOutcome, list_quarantine, sweep_quarantine,
 };
 
 use crate::output;
@@ -382,6 +384,54 @@ async fn restore_removed_refs(
     }
 }
 
+/// #264: the piece `id`, which the server holds only as a difference over
+/// `base_id`, rebuilt in memory and stored in full. Down the server's chain
+/// to a base that reads here or that the server holds whole (at most
+/// [`DIFFERENCE_CHAIN_CAP`] differences, none twice), then up again, one
+/// difference at a time, each result checked against its id. Only `id` is
+/// stored; the bases stay in memory. Holds at most one base, one difference
+/// and one result at a time.
+async fn rebuild_from_differences(
+    client: &takewhale_protocol::ProtocolClient,
+    odb: &ObjectDatabase,
+    repair: &FsckRepair,
+    id: takewhale_versioning::Oid,
+    base_id: takewhale_versioning::Oid,
+) -> Result<bool> {
+    let mut hops = vec![id];
+    let mut next = base_id;
+    let mut data = loop {
+        if hops.contains(&next) {
+            anyhow::bail!("the server's differences lead back to piece {next}");
+        }
+        if let Ok(d) = odb.get_chunk(&next).await
+            && takewhale_versioning::Oid::hash(&d) == next
+        {
+            break d;
+        }
+        match client.download_chunk(&next).await {
+            Ok(wire) => break odb.decode_wire_chunk(&next, wire).await?,
+            Err(e) => {
+                let Some(held) = e.downcast_ref::<StoredAsDifference>() else {
+                    return Err(e.context(format!("base {next} could not be fetched")));
+                };
+                if hops.len() >= DIFFERENCE_CHAIN_CAP {
+                    anyhow::bail!(
+                        "the server's chain of differences is longer than {DIFFERENCE_CHAIN_CAP}"
+                    );
+                }
+                hops.push(next);
+                next = held.base_id;
+            }
+        }
+    };
+    for hop in hops.iter().rev() {
+        let payload = client.download_chunk_delta(hop).await?;
+        data = odb.rebuild_chunk(hop, data, payload).await?;
+    }
+    repair.accept_rebuilt_piece(&id, data).await
+}
+
 /// Try to fetch what no local source could restore. Every failure is one
 /// plain line and falls through to quarantine; nothing here may hang (the
 /// client's own connect, read and pull-deadline timeouts apply).
@@ -548,6 +598,24 @@ async fn restore_from_remote(
             let wire = match client.download_chunk(&id).await {
                 Ok(wire) => wire,
                 Err(e) => {
+                    // #264: held there only as a difference.
+                    if let Some(held) = e.downcast_ref::<StoredAsDifference>() {
+                        let rebuilt =
+                            rebuild_from_differences(&client, &odb, repair, held.id, held.base_id);
+                        match rebuilt.await {
+                            Ok(true) => {}
+                            Ok(false) => done
+                                .errors
+                                .push(format!("{id}: rebuilt but could not be stored")),
+                            Err(e) => {
+                                note(&format!(
+                                    "Piece {id} could not be rebuilt from the server's differences: {e:#}"
+                                ));
+                                unfetched.extend([oid, id]);
+                            }
+                        }
+                        continue;
+                    }
                     let absent = e
                         .downcast_ref::<takewhale_protocol::http_error::HttpError>()
                         .is_some_and(|h| h.status == 404);

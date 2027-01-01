@@ -4279,6 +4279,27 @@ impl FsckRepair {
             .await
     }
 
+    /// #264: store `data`, the bytes of the piece `oid` rebuilt from the
+    /// differences a server holds, as a full piece where `oid` is missing or
+    /// only a kept difference. As [`Self::accept_piece`]: the bytes must hash
+    /// to `oid`, and they are written before the difference moves to
+    /// quarantine. `true`: `oid` reads back.
+    pub async fn accept_rebuilt_piece(&self, oid: &Oid, data: Vec<u8>) -> anyhow::Result<bool> {
+        let Some(odb) = &self.odb else {
+            return Ok(false);
+        };
+        let difference = self
+            .storage
+            .exists(&format!("chunk-deltas/{}.meta", oid.to_hex()))
+            .await?;
+        let no_piece = self.piece_keys(oid).await.is_empty();
+        if !(difference || no_piece) || Oid::hash(&data) != *oid {
+            return Ok(false);
+        }
+        self.replace_difference(odb, oid, Some(Source::Chunk(data)))
+            .await
+    }
+
     /// Write a ref's name and value to `.takewhale/quarantine/refs/<name>`
     /// (never overwriting: a repeat gets `~n`).
     async fn save_ref(&self, ref_name: &str, r: &Ref) -> anyhow::Result<PathBuf> {
@@ -4639,6 +4660,11 @@ async fn piece_reads(odb: &ObjectDatabase, oid: &Oid) -> bool {
     odb.invalidate_cache(oid).await;
     matches!(odb.get_chunk(oid).await, Ok(d) if Oid::hash(&d) == *oid)
 }
+
+/// #264: the most differences a repair follows down a server's chain to
+/// rebuild one piece: the cap local chain walks use, so a chain a local read
+/// accepts is not refused.
+pub const DIFFERENCE_CHAIN_CAP: usize = crate::odb::CHAIN_WALK_CAP;
 
 /// Where a good copy of a damaged object comes from.
 enum Source {

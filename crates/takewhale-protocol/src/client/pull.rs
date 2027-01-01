@@ -259,6 +259,80 @@ fn chunk_get_error(chunk_id: &Oid, status: reqwest::StatusCode) -> anyhow::Error
     e.into()
 }
 
+/// #264: the server holds a piece only as a difference over `base_id` (its
+/// 409 on `GET /chunks/<id>`). Fetch the difference with
+/// [`ProtocolClient::download_chunk_delta`] and rebuild it over the base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredAsDifference {
+    pub id: Oid,
+    pub base_id: Oid,
+}
+
+impl std::fmt::Display for StoredAsDifference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the server holds piece {} only as a difference over {}",
+            self.id, self.base_id
+        )
+    }
+}
+
+impl std::error::Error for StoredAsDifference {}
+
+/// #264: the error for a 409 on `GET /chunks/<id>`. Its small JSON body
+/// (`{"kind":"delta","base_id":"<hex>"}`) is read, at most 4 KiB of it; a
+/// body that does not name a base keeps the plain status error.
+async fn conflict_error(chunk_id: &Oid, mut response: reqwest::Response) -> anyhow::Error {
+    const MAX_BODY: usize = 4096;
+    let mut body = Vec::new();
+    while body.len() <= MAX_BODY {
+        match response.chunk().await {
+            Ok(Some(piece)) => body.extend_from_slice(&piece),
+            _ => break,
+        }
+    }
+    let base = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .filter(|v| v.get("kind").and_then(|k| k.as_str()) == Some("delta"))
+        .and_then(|v| Oid::from_hex(v.get("base_id")?.as_str()?).ok());
+    match base {
+        Some(base_id) => StoredAsDifference {
+            id: *chunk_id,
+            base_id,
+        }
+        .into(),
+        None => chunk_get_error(chunk_id, reqwest::StatusCode::CONFLICT),
+    }
+}
+
+/// `GET /chunk-deltas/<id>`: the stored difference payload, as sent.
+async fn get_chunk_delta(
+    client: &reqwest::Client,
+    base_url: &str,
+    chunk_id: &Oid,
+) -> Result<Vec<u8>> {
+    let url = format!("{}/chunk-deltas/{}", base_url, chunk_id.to_hex());
+    let response =
+        crate::client::send_control("GET /chunk-deltas", crate::client::Retry::Safe, || {
+            client.get(&url).send()
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to download chunk-delta {}: {}", chunk_id, e))?;
+    if !response.status().is_success() {
+        return Err(crate::http_error::fail(
+            "GET",
+            &format!("/chunk-deltas/{}", chunk_id),
+            response,
+        )
+        .await);
+    }
+    let data = crate::client::read_body(response)
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to read chunk-delta {}: {}", chunk_id, e))?;
+    Ok(data.to_vec())
+}
+
 /// Bounded retry for the proxy chunk-GET fallback.
 ///
 /// Without it, ONE transient failure aborts an entire multi-GB clone: campaign
@@ -1133,12 +1207,21 @@ impl ProtocolClient {
             .await
             .context(format!("Failed to GET /chunks/{}", chunk_id))?;
 
+        if response.status() == reqwest::StatusCode::CONFLICT {
+            return Err(conflict_error(chunk_id, response).await);
+        }
         if !response.status().is_success() {
             return Err(chunk_get_error(chunk_id, response.status()));
         }
 
         // #235: note progress as each piece arrives.
         Ok(crate::client::read_body(response).await?.to_vec())
+    }
+    /// #264: download the difference a piece is stored as on the server
+    /// (`GET /chunk-deltas/<id>`), as sent. Its base is the one the server's
+    /// 409 named ([`StoredAsDifference`]).
+    pub async fn download_chunk_delta(&self, chunk_id: &Oid) -> Result<Vec<u8>> {
+        get_chunk_delta(&self.client, &self.base_url, chunk_id).await
     }
     /// Download all chunks for chunked objects with parallel downloads
     ///
@@ -1773,44 +1856,14 @@ impl ProtocolClient {
                             let base_url = self.base_url.clone();
                             let delta_map = std::sync::Arc::clone(&delta_map);
                             async move {
-                                let url =
-                                    format!("{}/chunk-deltas/{}", base_url, chunk_id.to_hex());
-                                let response = crate::client::send_control(
-                                    "GET /chunk-deltas",
-                                    crate::client::Retry::Safe,
-                                    || client.get(&url).send(),
-                                )
-                                .await
-                                .map_err(|e| {
-                                    anyhow::anyhow!(
-                                        "Failed to download chunk-delta {}: {}",
-                                        chunk_id,
-                                        e
-                                    )
-                                })?;
-                                if !response.status().is_success() {
-                                    return Err(crate::http_error::fail(
-                                        "GET",
-                                        &format!("/chunk-deltas/{}", chunk_id),
-                                        response,
-                                    )
-                                    .await);
-                                }
-                                let data =
-                                    crate::client::read_body(response).await.map_err(|e| {
-                                        anyhow::anyhow!(
-                                            "Failed to read chunk-delta {}: {}",
-                                            chunk_id,
-                                            e
-                                        )
-                                    })?;
+                                let data = get_chunk_delta(&client, &base_url, &chunk_id).await?;
                                 let base = delta_map.get(&chunk_id).copied().ok_or_else(|| {
                                     anyhow::anyhow!(
                                         "Internal: chunk {} missing from delta_map",
                                         chunk_id
                                     )
                                 })?;
-                                Ok::<_, anyhow::Error>((chunk_id, base, data.to_vec()))
+                                Ok::<_, anyhow::Error>((chunk_id, base, data))
                             }
                         })
                         .buffer_unordered(concurrent_downloads);
@@ -2865,6 +2918,62 @@ mod resume_scan_tests {
                 assert_eq!(scan.damaged, [oid], "{damage}");
                 assert!(!storage.exists(&key).await.unwrap(), "{damage}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod stored_as_difference_tests {
+    use super::StoredAsDifference;
+    use takewhale_versioning::Oid;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Answers every request with `status` and `body`.
+    async fn answering(status: &'static str, body: String) -> String {
+        crate::ensure_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}/r", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let r = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(r.as_bytes()).await;
+                let _ = sock.flush().await;
+            }
+        });
+        url
+    }
+
+    /// #264: a 409 that names the base is a typed error carrying it; a 404
+    /// and a 409 that names no base keep the plain status error.
+    #[tokio::test]
+    async fn a_conflict_names_the_base_of_the_difference() {
+        let (id, base) = (Oid::hash(b"piece"), Oid::hash(b"base"));
+        let body = format!(r#"{{"kind":"delta","base_id":"{}"}}"#, base.to_hex());
+        let client = crate::ProtocolClient::new(answering("409 Conflict", body).await);
+        let e = client.download_chunk(&id).await.unwrap_err();
+        assert_eq!(
+            e.downcast_ref::<StoredAsDifference>(),
+            Some(&StoredAsDifference { id, base_id: base }),
+            "{e:#}"
+        );
+
+        for (status, body) in [
+            ("404 Not Found", String::new()),
+            ("409 Conflict", r#"{"kind":"other"}"#.to_string()),
+        ] {
+            let client = crate::ProtocolClient::new(answering(status, body).await);
+            let e = client.download_chunk(&id).await.unwrap_err();
+            assert!(e.downcast_ref::<StoredAsDifference>().is_none(), "{e:#}");
+            let http = e
+                .downcast_ref::<crate::http_error::HttpError>()
+                .expect("a status error");
+            assert_eq!(http.status, status[..3].parse::<u16>().unwrap());
         }
     }
 }
