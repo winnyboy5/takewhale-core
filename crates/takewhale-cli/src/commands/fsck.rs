@@ -476,16 +476,32 @@ async fn restore_from_remote(
             return;
         }
     };
-    let client = takewhale_protocol::ProtocolClient::new(url.clone()).with_credentials(
-        crate::repo::resolve_credentials(repo_path, &config, &name, &url),
-    );
+    let (mut credentials, source) =
+        crate::repo::resolve_credentials_tiered(repo_path, &config, &name, &url);
+    let build = |c| takewhale_protocol::ProtocolClient::new(url.clone()).with_credentials(c);
+    let mut client = build(credentials.clone());
+    // #269: the first call may meet an expired keychain sign-in. As fetch and
+    // pull do, that one is dropped and the next tier tried once (I11: an env
+    // or config secret is the user's own and is never retried or erased).
     let refs = match client.get_refs().await {
         Ok(r) => r.refs,
+        Err(e) if crate::repo::invalidate_on_unauthorized(&url, source, &e) => {
+            credentials = crate::repo::resolve_credentials(repo_path, &config, &name, &url);
+            client = build(credentials.clone());
+            match client.get_refs().await {
+                Ok(r) => r.refs,
+                Err(e) => {
+                    note(&describe_remote_error(&name, &e));
+                    return;
+                }
+            }
+        }
         Err(e) => {
             note(&describe_remote_error(&name, &e));
             return;
         }
     };
+    crate::repo::remember_credentials(&url, &credentials);
     if let Err(e) = crate::encryption::verify_remote_key_compatible(repo_path, &client).await {
         note(&format!("Remote '{name}' cannot be used: {e}"));
         return;
@@ -1304,6 +1320,74 @@ mod tests {
             let e = takewhale_protocol::http_error::http_error("GET", "/info/refs", status, "");
             assert!(text(anyhow::Error::new(e)).contains("refused the login"));
         }
+    }
+
+    /// #269: `fsck --repair` asks a stub server for its refs with an expired
+    /// keychain sign-in. Returns the sign-in headers of its `info/refs`
+    /// requests and what the keychain then holds for that server. The mock
+    /// keychain needs an OS store to start from, which Linux CI lacks.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[allow(clippy::await_holding_lock)] // the env lock is held for the whole run
+    async fn repair_with_a_stale_keychain_login(
+        reject: &'static str,
+    ) -> (Vec<String>, Option<String>) {
+        use crate::commands::download::full_url_download_tests::{Restore, repo, server};
+        use crate::commands::utils::test_support::REPO_ENV_LOCK;
+
+        takewhale_protocol::ensure_crypto_provider();
+        let _guard = REPO_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _keyring = Restore::of("TAKEWHALE_NO_KEYRING");
+        let _token = Restore::of("TAKEWHALE_TOKEN");
+        let _key = Restore::of("TAKEWHALE_API_KEY");
+        let _repo_var = Restore::of("TAKEWHALE_REPO");
+        takewhale_test_utils::remove_var("TAKEWHALE_NO_KEYRING");
+        // Start the OS store first, so that it cannot replace the mock.
+        keyring::Entry::store_status().as_ref().unwrap();
+        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+
+        let (base, seen) = server(reject).await;
+        let entry = || keyring::Entry::new("takewhale", &base).unwrap();
+        entry().set_password("bearer:old").unwrap();
+        // No config token: the keychain tier answers first.
+        let tmp = repo(&[("origin", format!("{base}/r"), None)]).await;
+        let takewhale_dir = tmp.path().join(".takewhale");
+        let storage: std::sync::Arc<dyn takewhale_storage::StorageBackend> = std::sync::Arc::new(
+            takewhale_storage::LocalBackend::new(takewhale_dir.join("objects"))
+                .await
+                .unwrap(),
+        );
+        let repair = FsckRepair::new(storage.clone());
+        let mut done = RepairOutcome::default();
+        restore_from_remote(tmp.path(), &takewhale_dir, &storage, &repair, &mut done).await;
+
+        let asked = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path.ends_with("/info/refs"))
+            .map(|(_, auth)| auth.clone())
+            .collect();
+        (asked, entry().get_password().ok())
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    async fn repair_signs_in_again_once_after_a_stale_keychain_login() {
+        let (asked, saved) = repair_with_a_stale_keychain_login("Bearer old").await;
+        assert_eq!(
+            asked,
+            ["Bearer old", ""],
+            "one retry, without the old login"
+        );
+        assert_eq!(saved, None, "the refused login is dropped");
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    async fn repair_stops_after_two_tries_when_the_second_login_is_refused_too() {
+        let (asked, saved) = repair_with_a_stale_keychain_login("*").await;
+        assert_eq!(asked, ["Bearer old", ""], "never a third try");
+        assert_eq!(saved, None, "the refused login is dropped");
     }
 
     #[test]

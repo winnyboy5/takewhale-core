@@ -857,3 +857,72 @@ async fn fsck_repair_stops_at_a_loop_of_differences_on_the_server() {
     assert!(text.contains("lead back"), "the loop is named: {text}");
     assert!(text.contains(&asked.to_string()), "{text}");
 }
+
+/// A server that answers 401 to everything and logs each request's
+/// (path, `Authorization` header).
+async fn refusing_server() -> (String, Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let auth = req
+            .headers()
+            .get("authorization")
+            .map(|v| v.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        log.lock()
+            .unwrap()
+            .push((req.uri().path().to_string(), auth));
+        async { axum::http::StatusCode::UNAUTHORIZED }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, seen)
+}
+
+/// #269 (I11): a refused env token is the user's own and is never retried
+/// without it: one `info/refs`, one plain line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fsck_repair_with_a_refused_env_token_asks_once() {
+    let repos = TempDir::new().unwrap();
+    let (base, server) = start_test_server(repos.path().to_path_buf()).await;
+    std::fs::create_dir_all(repos.path().join("r")).unwrap();
+    let work = TempDir::new().unwrap();
+    let repo = work.path();
+    pushed_and_damaged(
+        repo,
+        &format!("{base}/r"),
+        "photo.bin",
+        64 * 1024,
+        only_object,
+    );
+    server.abort();
+    let (refusing, seen) = refusing_server().await;
+    run(
+        repo,
+        &["remote", "set-url", "origin", &format!("{refusing}/r")],
+    );
+
+    let out = takewhale()
+        .args(["fsck", "--repair"])
+        .env("TAKEWHALE_TOKEN", "bad")
+        .env("TAKEWHALE_NO_KEYRING", "1")
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "nothing could restore it: {text}");
+    assert_eq!(text.matches("refused the login").count(), 1, "{text}");
+    let asked: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path.ends_with("/info/refs"))
+        .map(|(_, auth)| auth.clone())
+        .collect();
+    assert_eq!(asked, ["Bearer bad"], "asked once, with the user's token");
+}
