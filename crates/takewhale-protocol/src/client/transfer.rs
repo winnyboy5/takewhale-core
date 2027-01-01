@@ -25,10 +25,13 @@ impl ProtocolClient {
             return Err(crate::http_error::fail("POST", "/chunks/check", response).await);
         }
 
-        response
-            .json::<Vec<String>>()
-            .await
-            .context("Failed to parse chunks check response")
+        read_json::<Vec<String>>(
+            response,
+            per_id_cap(chunk_ids.len(), PER_ID_JSON_BYTES),
+            "the missing piece list",
+        )
+        .await
+        .context("Failed to parse chunks check response")
     }
 
     /// Request presigned PUT URLs for a batch of chunk IDs.
@@ -61,9 +64,13 @@ impl ProtocolClient {
             if !resp.status().is_success() {
                 return Err(crate::http_error::fail("POST", "/chunks/upload-urls", resp).await);
             }
-            resp.json::<std::collections::HashMap<String, Option<PresignedPutInfo>>>()
-                .await
-                .context("parse /chunks/upload-urls")
+            read_json::<std::collections::HashMap<String, Option<PresignedPutInfo>>>(
+                resp,
+                per_id_cap(chunk_ids.len(), PER_URL_JSON_BYTES),
+                "the piece upload URLs",
+            )
+            .await
+            .context("parse /chunks/upload-urls")
         }
         .await;
 
@@ -125,9 +132,13 @@ impl ProtocolClient {
                     if !resp.status().is_success() {
                         return Err(crate::http_error::fail("POST", "/chunks/download-urls", resp).await);
                     }
-                    resp.json::<std::collections::HashMap<String, Option<PresignedGetInfo>>>()
-                        .await
-                        .context("parse /chunks/download-urls")
+                    read_json::<std::collections::HashMap<String, Option<PresignedGetInfo>>>(
+                        resp,
+                        per_id_cap(batch.len(), PER_URL_JSON_BYTES),
+                        "the piece download URLs",
+                    )
+                    .await
+                    .context("parse /chunks/download-urls")
                 }
                 .await;
                 match result {
@@ -170,10 +181,13 @@ impl ProtocolClient {
         if !resp.status().is_success() {
             return Err(crate::http_error::fail("POST", "/chunks/complete", resp).await);
         }
-        let r = resp
-            .json::<Resp>()
-            .await
-            .context("parse /chunks/complete")?;
+        let r = read_json::<Resp>(
+            resp,
+            per_id_cap(chunk_ids.len(), PER_ID_JSON_BYTES),
+            "the upload check",
+        )
+        .await
+        .context("parse /chunks/complete")?;
         Ok(r.missing)
     }
 
@@ -223,10 +237,13 @@ impl ProtocolClient {
                     crate::http_error::fail("POST", "/chunks/verify-integrity", resp).await,
                 );
             }
-            let r = resp
-                .json::<Resp>()
-                .await
-                .context("parse /chunks/verify-integrity")?;
+            let r = read_json::<Resp>(
+                resp,
+                per_id_cap(batch.len(), PER_ID_JSON_BYTES),
+                "the piece check",
+            )
+            .await
+            .context("parse /chunks/verify-integrity")?;
             invalid.extend(r.invalid);
         }
         Ok(invalid)
@@ -274,10 +291,13 @@ impl ProtocolClient {
                     crate::http_error::fail("POST", "/objects/verify-integrity", resp).await,
                 );
             }
-            let r = resp
-                .json::<Resp>()
-                .await
-                .context("parse /objects/verify-integrity")?;
+            let r = read_json::<Resp>(
+                resp,
+                per_id_cap(batch.len(), PER_ID_JSON_BYTES),
+                "the object check",
+            )
+            .await
+            .context("parse /objects/verify-integrity")?;
             invalid.extend(r.invalid);
         }
         Ok(invalid)
@@ -355,7 +375,13 @@ impl ProtocolClient {
             return empty;
         }
 
-        let map: std::collections::HashMap<String, String> = match response.json().await {
+        let map: std::collections::HashMap<String, String> = match read_json(
+            response,
+            per_id_cap(chunk_ids.len(), PER_ID_JSON_BYTES),
+            "the piece difference list",
+        )
+        .await
+        {
             Ok(m) => m,
             Err(e) => {
                 tracing::warn!(error = %e, "chunk-deltas/check response parse failed (treating as no deltas)");

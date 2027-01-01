@@ -67,10 +67,13 @@ impl ProtocolClient {
                 )
                 .await);
             }
-            response
-                .json::<TreeListing>()
-                .await
-                .context("Invalid tree listing response")
+            crate::client::read_json::<TreeListing>(
+                response,
+                crate::client::LIST_JSON_BYTES,
+                "the folder listing",
+            )
+            .await
+            .context("Invalid tree listing response")
         })
         .await
     }
@@ -163,10 +166,21 @@ impl ProtocolClient {
             let expected = response.content_length();
             let mut total: u64 = 0;
             progress(0, expected);
+            // #268: streamed to `out`, never held. A file is any size, so the
+            // only bound is the length the server named, when it named one.
             let mut stream = response.bytes_stream();
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.context("Error while streaming file download")?;
                 crate::client::note_progress();
+                if let Some(max) = expected
+                    && total + chunk.len() as u64 > max
+                {
+                    return Err(crate::client::BodyTooLarge {
+                        what: format!("file '{file_path}'"),
+                        max,
+                    }
+                    .into());
+                }
                 out.write_all(&chunk)
                     .await
                     .context("Failed to write downloaded file to disk")?;

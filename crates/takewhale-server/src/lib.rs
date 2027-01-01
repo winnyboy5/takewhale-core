@@ -143,19 +143,14 @@ pub fn apply_cors_layer(router: Router, origins: Option<&[String]>) -> Router {
 
 /// #184: a single chunk or chunk delta is at most one pack entry (the largest
 /// chunk plus codec and encryption overhead), so its upload body is capped
-/// there rather than at the 2 GiB request limit.
-pub const MAX_CHUNK_BODY: usize = handlers::MAX_PACK_ENTRY_BYTES as usize;
+/// there rather than at the 2 GiB request limit. Shared with the client
+/// (#268): `takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES`.
+pub const MAX_CHUNK_BODY: usize = takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES as usize;
 /// #184: a manifest lists a file's chunks (about 100 bytes each); 256 MiB
-/// covers files of several terabytes.
-pub const MAX_MANIFEST_BODY: usize = 256 * 1024 * 1024;
-/// The largest pack a client can build: its writer seals a pack once the byte
-/// cap is reached, so the entries are at most the highest cap
-/// (`TAKEWHALE_PACK_BYTES`) plus one more entry, followed by 44 index bytes per
-/// chunk and 57 bytes of header, count and trailer.
-const LARGEST_PACK_BYTES: u64 = takewhale_versioning::MAX_PACK_BYTES
-    + handlers::MAX_PACK_ENTRY_BYTES as u64
-    + 44 * takewhale_versioning::MAX_PACK_CHUNKS as u64
-    + 57;
+/// covers files of several terabytes. Shared with the client (#268).
+pub const MAX_MANIFEST_BODY: usize = takewhale_versioning::limits::MAX_MANIFEST_BYTES as usize;
+/// The largest pack a client can build (#268: shared with the client).
+const LARGEST_PACK_BYTES: u64 = takewhale_versioning::limits::LARGEST_PACK_BYTES;
 
 /// I3: 1 MiB request body cap for endpoints that only ever carry small JSON
 /// payloads (ref updates, lock records) — as opposed to the 2 GiB default

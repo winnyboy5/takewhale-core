@@ -69,6 +69,7 @@ pub mod fsck;
 mod index;
 pub mod lazy_refs;
 mod lca;
+pub mod limits;
 mod merge;
 mod metrics;
 mod object;

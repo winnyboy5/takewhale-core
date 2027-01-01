@@ -1399,9 +1399,11 @@ fn is_hex_str(s: &str) -> bool {
 
 /// The largest pack entry the server accepts or reads, in bytes (#114): the
 /// 5-byte entry header, the largest chunk the client ever makes
-/// (`MAX_CHUNK_BYTES`), and 64 KiB for codec and encryption overhead.
+/// (`MAX_CHUNK_BYTES`), and 64 KiB for codec and encryption overhead. The
+/// value lives in `takewhale_versioning::limits` so the client reads with the
+/// same cap (#268).
 pub(crate) const MAX_PACK_ENTRY_BYTES: u32 =
-    (5 + takewhale_versioning::chunking::MAX_CHUNK_BYTES + 64 * 1024) as u32;
+    takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES as u32;
 
 /// The one rule for "does this chunk match its claimed id": decompress
 /// `compressed` and compare BLAKE3(decompressed) to `chunk_id_hex`.

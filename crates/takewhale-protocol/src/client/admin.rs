@@ -60,7 +60,7 @@ impl ProtocolClient {
         if !resp.status().is_success() {
             return Err(crate::http_error::fail("GET", "/admin/repos", resp).await);
         }
-        resp.json()
+        crate::client::read_json(resp, crate::client::LIST_JSON_BYTES, "the repository list")
             .await
             .context("Failed to parse /admin/repos response")
     }
@@ -79,7 +79,7 @@ impl ProtocolClient {
         if !resp.status().is_success() {
             return Err(crate::http_error::fail("POST", "/admin/repos", resp).await);
         }
-        resp.json()
+        crate::client::read_json(resp, crate::client::SMALL_JSON_BYTES, "the new repository")
             .await
             .context("Failed to parse create-repo response")
     }
@@ -102,7 +102,7 @@ impl ProtocolClient {
                 crate::http_error::fail("DELETE", &format!("/admin/repos/{}", name), resp).await,
             );
         }
-        resp.json()
+        crate::client::read_json(resp, crate::client::SMALL_JSON_BYTES, "the delete result")
             .await
             .context("Failed to parse delete-repo response")
     }
@@ -125,7 +125,9 @@ impl ProtocolClient {
             )
             .await);
         }
-        resp.json().await.context("Failed to parse user grants")
+        crate::client::read_json(resp, crate::client::LIST_JSON_BYTES, "the user's grants")
+            .await
+            .context("Failed to parse user grants")
     }
 
     /// GET /admin/repos/{name}/grants — who has access to a repo (admin only).
@@ -146,6 +148,12 @@ impl ProtocolClient {
             )
             .await);
         }
-        resp.json().await.context("Failed to parse repo grants")
+        crate::client::read_json(
+            resp,
+            crate::client::LIST_JSON_BYTES,
+            "the repository's grants",
+        )
+        .await
+        .context("Failed to parse repo grants")
     }
 }

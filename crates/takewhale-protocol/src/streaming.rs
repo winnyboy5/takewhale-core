@@ -452,7 +452,14 @@ impl StreamingDownloader {
                     if response.status().is_success()
                         || response.status() == StatusCode::PARTIAL_CONTENT =>
                 {
-                    let data = response.bytes().await?.to_vec();
+                    // #268: at most the range asked for (`end` is inclusive).
+                    let data = crate::client::read_body(
+                        response,
+                        end.saturating_sub(start).saturating_add(1),
+                        "a file range",
+                    )
+                    .await?
+                    .to_vec();
                     debug!(
                         start = start,
                         end = end,

@@ -117,10 +117,11 @@ pub fn http_error(method: &str, path: &str, status: u16, body: &str) -> HttpErro
 }
 
 /// [`http_error`] for a live response: reads the body, returns an `anyhow`
-/// error that downcasts to [`HttpError`].
+/// error that downcasts to [`HttpError`]. #268: reads at most
+/// [`crate::client::ERROR_BODY_BYTES`] of the body; the rest is dropped.
 pub async fn fail(method: &str, path: &str, resp: reqwest::Response) -> anyhow::Error {
     let status = resp.status().as_u16();
-    let body = resp.text().await.unwrap_or_default();
+    let body = crate::client::read_error_text(resp, crate::client::ERROR_BODY_BYTES).await;
     http_error(method, path, status, &body).into()
 }
 

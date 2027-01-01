@@ -770,10 +770,13 @@ async fn fetch_and_print_whoami(
     if !resp.status().is_success() {
         return Err(http_fail(resp).await);
     }
-    let who: WhoAmI = resp
-        .json()
-        .await
-        .context("failed to parse /auth/whoami response")?;
+    let who: WhoAmI = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::SMALL_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse /auth/whoami response")?;
     print_whoami_body(&who);
     Ok(Some(who))
 }
@@ -990,10 +993,13 @@ async fn login(opts: &LoginOpts) -> Result<()> {
     if !resp.status().is_success() {
         return Err(http_fail(resp).await.context("login failed"));
     }
-    let auth: AuthResponse = resp
-        .json()
-        .await
-        .context("failed to parse login response")?;
+    let auth: AuthResponse = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::SMALL_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse login response")?;
     let creds = Credentials::Bearer(auth.tokens.access_token.clone());
     let saved = target.remember(&creds);
 
@@ -1105,10 +1111,13 @@ async fn register(opts: &RegisterOpts) -> Result<()> {
     if !resp.status().is_success() {
         return Err(http_fail(resp).await.context("registration failed"));
     }
-    let auth: AuthResponse = resp
-        .json()
-        .await
-        .context("failed to parse registration response")?;
+    let auth: AuthResponse = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::SMALL_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse registration response")?;
     let creds = Credentials::Bearer(auth.tokens.access_token.clone());
     let saved = target.remember(&creds);
 
@@ -1200,10 +1209,13 @@ async fn status(opts: &ServerOpts) -> Result<()> {
     if !resp.status().is_success() {
         return Err(http_fail(resp).await);
     }
-    let who: WhoAmI = resp
-        .json()
-        .await
-        .context("failed to parse /auth/whoami response")?;
+    let who: WhoAmI = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::SMALL_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse /auth/whoami response")?;
     print_whoami_body(&who);
     if output::machine_mode() {
         return output::emit_ok(&AuthReport {
@@ -1353,10 +1365,13 @@ async fn passwd(opts: &ServerOpts) -> Result<()> {
     if !resp.status().is_success() {
         return Err(http_fail(resp).await.context("password change failed"));
     }
-    let body: Resp = resp
-        .json()
-        .await
-        .context("failed to parse password-change response")?;
+    let body: Resp = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::SMALL_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse password-change response")?;
     if output::machine_mode() {
         return output::emit_ok(&AuthOpReport {
             note: Some(body.note),
@@ -1412,10 +1427,13 @@ async fn key_create(opts: &KeyCreateOpts) -> Result<()> {
     if !resp.status().is_success() {
         return Err(http_fail(resp).await.context("key creation failed"));
     }
-    let body: Resp = resp
-        .json()
-        .await
-        .context("failed to parse key-creation response")?;
+    let body: Resp = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::SMALL_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse key-creation response")?;
 
     if output::machine_mode() {
         return output::emit_ok(&AuthOpReport {
@@ -1457,10 +1475,13 @@ async fn key_list(opts: &ServerOpts) -> Result<()> {
     if !resp.status().is_success() {
         return Err(http_fail(resp).await);
     }
-    let keys: Vec<KeyInfo> = resp
-        .json()
-        .await
-        .context("failed to parse key list response")?;
+    let keys: Vec<KeyInfo> = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::LIST_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse key list response")?;
     if output::machine_mode() {
         return output::emit_ok(&AuthOpReport {
             keys: keys
@@ -1575,9 +1596,13 @@ async fn fetch_users(
     if !resp.status().is_success() {
         return Err(http_fail(resp).await);
     }
-    resp.json()
-        .await
-        .context("failed to parse user list response")
+    takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::LIST_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse user list response")
 }
 
 async fn admin_list_users(opts: &ServerOpts) -> Result<()> {
@@ -1643,10 +1668,13 @@ async fn admin_set_role(opts: &SetRoleOpts) -> Result<()> {
     if !resp.status().is_success() {
         return Err(http_fail(resp).await.context("role change failed"));
     }
-    let body: Resp = resp
-        .json()
-        .await
-        .context("failed to parse role-change response")?;
+    let body: Resp = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::SMALL_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse role-change response")?;
     if output::machine_mode() {
         return output::emit_ok(&AuthOpReport {
             id: Some(id),
@@ -1712,10 +1740,13 @@ async fn admin_create_user(opts: &CreateUserOpts) -> Result<()> {
     if !resp.status().is_success() {
         return Err(http_fail(resp).await.context("user creation failed"));
     }
-    let body: Resp = resp
-        .json()
-        .await
-        .context("failed to parse user-creation response")?;
+    let body: Resp = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::SMALL_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse user-creation response")?;
     if output::machine_mode() {
         return output::emit_ok(&AuthOpReport {
             id: Some(body.id),
@@ -1812,10 +1843,13 @@ async fn admin_list_grants(opts: &UserOpts) -> Result<()> {
     if !resp.status().is_success() {
         return Err(http_fail(resp).await.context("listing grants failed"));
     }
-    let grants: Vec<Grant> = resp
-        .json()
-        .await
-        .context("failed to parse grants response")?;
+    let grants: Vec<Grant> = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::LIST_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse grants response")?;
     if output::machine_mode() {
         return output::emit_ok(&AuthOpReport {
             id: Some(id),
@@ -1862,10 +1896,13 @@ async fn admin_repo_access(opts: &RepoAccessOpts) -> Result<()> {
     if !resp.status().is_success() {
         return Err(http_fail(resp).await.context("listing repo access failed"));
     }
-    let access: Vec<Access> = resp
-        .json()
-        .await
-        .context("failed to parse repo access response")?;
+    let access: Vec<Access> = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::LIST_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse repo access response")?;
     if output::machine_mode() {
         return output::emit_ok(&AuthOpReport {
             repo: Some(opts.repo.clone()),
@@ -1922,10 +1959,13 @@ async fn admin_set_disabled(server: &Option<String>, user: &str, disabled: bool)
     if !resp.status().is_success() {
         return Err(http_fail(resp).await.context("account change failed"));
     }
-    let body: Resp = resp
-        .json()
-        .await
-        .context("failed to parse disable-user response")?;
+    let body: Resp = takewhale_protocol::client::read_json(
+        resp,
+        takewhale_protocol::client::SMALL_JSON_BYTES,
+        "the server's answer",
+    )
+    .await
+    .context("failed to parse disable-user response")?;
     if output::machine_mode() {
         return output::emit_ok(&AuthOpReport {
             id: Some(id),

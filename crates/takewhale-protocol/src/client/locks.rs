@@ -58,10 +58,13 @@ impl ProtocolClient {
         .context("Failed to POST /locks")?;
 
         if resp.status().as_u16() == 409 {
-            let conflict: Conflict = resp
-                .json()
-                .await
-                .context("Failed to parse lock conflict response")?;
+            let conflict: Conflict = crate::client::read_json(
+                resp,
+                crate::client::ERROR_BODY_BYTES,
+                "the lock conflict",
+            )
+            .await
+            .context("Failed to parse lock conflict response")?;
             anyhow::bail!(
                 "'{}' is already locked by {} (lock {})",
                 path,
@@ -72,7 +75,7 @@ impl ProtocolClient {
         if !resp.status().is_success() {
             return Err(crate::http_error::fail("POST", "/locks", resp).await);
         }
-        resp.json::<LockInfo>()
+        crate::client::read_json::<LockInfo>(resp, crate::client::SMALL_JSON_BYTES, "the lock")
             .await
             .context("Failed to parse lock response")
     }
@@ -93,11 +96,12 @@ impl ProtocolClient {
         if !resp.status().is_success() {
             return Err(crate::http_error::fail("GET", "/locks", resp).await);
         }
-        Ok(resp
-            .json::<Resp>()
-            .await
-            .context("Failed to parse /locks response")?
-            .locks)
+        Ok(
+            crate::client::read_json::<Resp>(resp, crate::client::LIST_JSON_BYTES, "the lock list")
+                .await
+                .context("Failed to parse /locks response")?
+                .locks,
+        )
     }
 
     /// DELETE /:repo/locks/:lock_id?force=1 — release a lock.

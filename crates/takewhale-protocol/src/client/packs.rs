@@ -403,6 +403,17 @@ impl ProtocolClient {
             compressed_hash: Option<String>,
         }
 
+        // #268: room for every asked id; a full-repo answer lists every
+        // piece the server holds, which the client cannot count in advance,
+        // so it gets a fixed cap (some four million locations) when that is
+        // larger.
+        const FULL_REPO_LOCATE_BYTES: u64 = 1024 * 1024 * 1024;
+        let asked = crate::client::per_id_cap(chunk_ids.len(), crate::client::PER_ID_JSON_BYTES);
+        let cap = if wants_full_repo {
+            asked.max(FULL_REPO_LOCATE_BYTES)
+        } else {
+            asked
+        };
         let url = format!("{}/chunks/locate", self.base_url);
         // idempotent: read-only.
         let resp = send_control("POST /chunks/locate", Retry::Safe, || {
@@ -420,7 +431,9 @@ impl ProtocolClient {
             return Err(crate::http_error::fail("POST", "/chunks/locate", resp).await);
         }
         let map: std::collections::HashMap<String, LocEntry> =
-            resp.json().await.context("parse /chunks/locate")?;
+            crate::client::read_json(resp, cap, "the piece locations")
+                .await
+                .context("parse /chunks/locate")?;
         Ok(map
             .into_iter()
             .map(|(oid, e)| {
@@ -466,8 +479,12 @@ impl ProtocolClient {
                 );
             }
             let slots = batch_get_slots(resp.headers());
-            let map = resp
-                .json::<std::collections::HashMap<String, Option<PresignedGetInfo>>>()
+            let map: std::collections::HashMap<String, Option<PresignedGetInfo>> =
+                crate::client::read_json(
+                    resp,
+                    crate::client::per_id_cap(pack_ids.len(), crate::client::PER_URL_JSON_BYTES),
+                    "the pack download URLs",
+                )
                 .await
                 .context("parse /packs/presign-download-urls")?;
             Ok((map, slots))
@@ -1052,7 +1069,9 @@ async fn fetch_pack_slices_presigned(
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     if !range_status_trusted(status, range_start) {
-                        let text = resp.text().await.unwrap_or_default();
+                        let text =
+                            crate::client::read_error_text(resp, crate::client::ERROR_BODY_BYTES)
+                                .await;
                         match crate::error_class::classify_auto_get(status, url, "", "", &text) {
                             crate::error_class::TransferOutcome::Transient => {
                                 format!("status {status} (want 206)")
@@ -1067,13 +1086,25 @@ async fn fetch_pack_slices_presigned(
                             ),
                         }
                     } else {
-                        match crate::client::read_body(resp)
-                            .await
-                            .map_err(crate::http_error::redact)
-                        {
+                        // #268: a 206 carries at most the range asked for; a
+                        // 200 (only trusted from offset 0) is the whole pack,
+                        // at most the largest one a client builds.
+                        let cap = if status == 206 {
+                            expected_len as u64
+                        } else {
+                            takewhale_versioning::limits::LARGEST_PACK_BYTES
+                        };
+                        match crate::client::read_body(resp, cap, "a pack range").await {
                             Ok(b) if b.len() >= expected_len => break b,
                             Ok(b) => {
                                 format!("short body: got {} of {} bytes", b.len(), expected_len)
+                            }
+                            // The server's answer: asking again gets the same,
+                            // so the range falls back to per-chunk at once.
+                            Err(e) if e.is::<crate::client::BodyTooLarge>() => {
+                                return Err(e.context(format!(
+                                    "Range-GET for pack {pack_oid} range {hdr}"
+                                )));
                             }
                             Err(e) => format!("read body: {e}"),
                         }
@@ -1253,7 +1284,14 @@ async fn fetch_pack_slices_batch(
     }
 
     *last_ok.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-    let body = crate::client::read_body(resp)
+    // #268: one frame per requested slice at most: 32-byte id, 4-byte
+    // length, then the slice (the server sends it without its 5-byte entry
+    // header, or nothing for a miss).
+    let cap = chunks
+        .iter()
+        .map(|(_, _, len)| 36 + u64::from(*len))
+        .sum::<u64>();
+    let body = crate::client::read_body(resp, cap, "a batch of pack slices")
         .await
         .context("read batch-get body")?;
     let frames = parse_batch_get_frames(&body, pack_oid);
@@ -2453,5 +2491,109 @@ mod tests {
             }
         });
         (format!("http://{addr}/pack"), hits, handle)
+    }
+
+    /// #268: a `batch-get` answer may hold at most one frame per requested
+    /// slice (36 bytes of id and length plus the slice); a server that keeps
+    /// sending is cut off there.
+    #[tokio::test]
+    async fn a_batch_get_body_stops_at_the_sum_of_its_slices() {
+        use crate::client::body_cap_support::*;
+        let (url, _) = endless_body_server("200 OK", PAST).await;
+        let (_tmp, odb) = test_odb().await;
+        let mut sink = PackChunkSink::new(&odb, None);
+        let chunks = vec![("ab".repeat(32), 100u64, 50u32)];
+        let last_ok = std::sync::Mutex::new(None);
+        let err = within(
+            30,
+            fetch_pack_slices_batch(
+                &reqwest::Client::new(),
+                &url,
+                "packtest",
+                &chunks,
+                &Default::default(),
+                &mut sink,
+                &last_ok,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("sent more than"), "{err:#}");
+    }
+
+    /// #268 guard: a `batch-get` answer of exactly the sum of its slices
+    /// (each frame carrying the whole requested length) is read.
+    #[tokio::test]
+    async fn a_batch_get_body_of_exactly_its_slices_passes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::ensure_crypto_provider();
+        let data = vec![7u8; 50];
+        let oid = Oid::hash(&data);
+        let body = frame(&oid, &data);
+        assert_eq!(body.len(), 36 + 50);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 64 * 1024];
+                let _ = sock.read(&mut buf).await;
+                let mut resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                resp.extend_from_slice(&body);
+                let _ = sock.write_all(&resp).await;
+                let _ = sock.flush().await;
+            }
+        });
+        let (_tmp, odb) = test_odb().await;
+        let mut sink = PackChunkSink::new(&odb, None);
+        let hex = oid.to_hex();
+        let chunks = vec![(hex.clone(), 100u64, 50u32)];
+        let comp: std::collections::HashMap<String, String> =
+            [(hex, oid.to_hex())].into_iter().collect();
+        let last_ok = std::sync::Mutex::new(None);
+        fetch_pack_slices_batch(
+            &reqwest::Client::new(),
+            &url,
+            "packtest",
+            &chunks,
+            &comp,
+            &mut sink,
+            &last_ok,
+        )
+        .await
+        .expect("a body of exactly the cap is read");
+        assert_eq!(sink.written, vec![oid]);
+    }
+
+    /// #268: a range GET answer may be at most the range it asked for; past
+    /// that it is refused at once (no retry: the server answered).
+    #[tokio::test]
+    async fn a_range_get_stops_at_the_range_length() {
+        use crate::client::body_cap_support::*;
+        let (url, seen) = endless_body_server("206 Partial Content", PAST).await;
+        let (_tmp, odb) = test_odb().await;
+        let mut sink = PackChunkSink::new(&odb, None);
+        let chunks = vec![("ab".repeat(32), 100u64, 50u32)];
+        let err = within(
+            30,
+            fetch_pack_slices_presigned(
+                &reqwest::Client::new(),
+                &url,
+                "packtest",
+                &chunks,
+                0,
+                1 << 20,
+                &Default::default(),
+                None,
+                &mut sink,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("sent more than"), "{err:#}");
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

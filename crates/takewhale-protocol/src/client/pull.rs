@@ -327,9 +327,14 @@ async fn get_chunk_delta(
         )
         .await);
     }
-    let data = crate::client::read_body(response)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to read chunk-delta {}: {}", chunk_id, e))?;
+    // #268: a stored difference is at most one pack entry.
+    let data = crate::client::read_body(
+        response,
+        takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES,
+        "a piece difference",
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("Failed to read chunk-delta {}: {:#}", chunk_id, e))?;
     Ok(data.to_vec())
 }
 
@@ -493,18 +498,26 @@ async fn read_chunk_body_with_retry(
     let mut response = first;
     let mut attempt = 0u32;
     loop {
-        match crate::client::read_body(response)
-            .await
-            .map_err(crate::http_error::redact)
+        match crate::client::read_body(
+            response,
+            takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES,
+            "a piece",
+        )
+        .await
         {
             Ok(b) => return Ok(b),
+            // #268: the server's answer, not weather: asking again gets the
+            // same, so it is final.
+            Err(e) if e.is::<crate::client::BodyTooLarge>() => {
+                return Err(e.context(format!("Failed to read body of chunk {chunk_id}")));
+            }
             Err(e) => {
                 if attempt >= max {
                     return Err(anyhow::anyhow!(
                         "Failed to read body of chunk {} after {} retries: {}",
                         chunk_id,
                         attempt,
-                        error_chain(&e)
+                        error_chain(e.as_ref())
                     ));
                 }
                 attempt += 1;
@@ -513,7 +526,7 @@ async fn read_chunk_body_with_retry(
                     chunk = %chunk_id.to_hex(),
                     attempt,
                     backoff_ms,
-                    cause = %error_chain(&e),
+                    cause = %error_chain(e.as_ref()),
                     "chunk body read failed mid-stream; re-fetching"
                 );
                 tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
@@ -579,11 +592,34 @@ async fn stream_chunk_body_to_file_with_retry(
             .map_err(|e| anyhow::anyhow!("B4 temp create: {}", e))?;
         let mut written = 0u64;
         let mut failure: Option<reqwest::Error> = None;
+        // #268: a stored piece is at most one pack entry; past that the
+        // answer is refused (from its length when it says one), not retried,
+        // and the partial file removed.
+        const CAP: u64 = takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES;
+        let too_large = |bytes_in: u64| {
+            anyhow::Error::new(crate::client::BodyTooLarge {
+                what: "a piece".into(),
+                max: CAP,
+            })
+            .context(format!(
+                "Failed to stream body of chunk {chunk_id} ({bytes_in} bytes in)"
+            ))
+        };
+        if response.content_length().is_some_and(|len| len > CAP) {
+            drop(f);
+            let _ = tokio::fs::remove_file(temp_path).await;
+            return Err(too_large(0));
+        }
         let mut byte_stream = response.bytes_stream();
         while let Some(ch) = byte_stream.next().await {
             match ch {
                 Ok(b) => {
                     crate::client::note_progress();
+                    if written + b.len() as u64 > CAP {
+                        drop(f);
+                        let _ = tokio::fs::remove_file(temp_path).await;
+                        return Err(too_large(written));
+                    }
                     f.write_all(&b)
                         .await
                         .map_err(|e| anyhow::anyhow!("Write temp chunk: {}", e))?;
@@ -698,9 +734,14 @@ impl ProtocolClient {
         // insert sweeps it, admin delete_repo answers 409 repo_busy (server state.rs mentions_repo has no expiry check).
         let response = self.request_pack(&want_url, &want_req).await?;
 
-        let body = crate::client::read_body(response)
-            .await
-            .context("Failed to read pack data")?;
+        // #268: one pack at most, the largest a client builds.
+        let body = crate::client::read_body(
+            response,
+            takewhale_versioning::limits::LARGEST_PACK_BYTES,
+            "a pack",
+        )
+        .await
+        .context("Failed to read pack data")?;
         let mut pack = &body[..];
         let chunked_oids = read_chunked_prefix(&mut pack).await?;
 
@@ -752,10 +793,13 @@ impl ProtocolClient {
                 return Err(crate::http_error::fail("POST", "/objects/want", response).await);
             }
 
-            let want_response: WantResponse = response
-                .json()
-                .await
-                .context("Failed to parse want response")?;
+            let want_response: WantResponse = crate::client::read_json(
+                response,
+                crate::client::SMALL_JSON_BYTES,
+                "the want answer",
+            )
+            .await
+            .context("Failed to parse want response")?;
 
             // No URL: the base URL may carry a password.
             tracing::debug!(
@@ -1192,7 +1236,13 @@ impl ProtocolClient {
             );
         }
 
-        let data = crate::client::read_body(response).await?;
+        // #268: a manifest is at most the size the server accepts.
+        let data = crate::client::read_body(
+            response,
+            takewhale_versioning::limits::MAX_MANIFEST_BYTES,
+            "a manifest",
+        )
+        .await?;
         takewhale_versioning::ChunkManifest::from_bytes(&data)
             .context("Failed to deserialize manifest")
     }
@@ -1214,8 +1264,15 @@ impl ProtocolClient {
             return Err(chunk_get_error(chunk_id, response.status()));
         }
 
-        // #235: note progress as each piece arrives.
-        Ok(crate::client::read_body(response).await?.to_vec())
+        // #235: note progress as each piece arrives. #268: a stored piece is
+        // at most one pack entry.
+        Ok(crate::client::read_body(
+            response,
+            takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES,
+            "a piece",
+        )
+        .await?
+        .to_vec())
     }
     /// #264: download the difference a piece is stored as on the server
     /// (`GET /chunk-deltas/<id>`), as sent. Its base is the one the server's
@@ -1389,7 +1446,12 @@ impl ProtocolClient {
                             )
                             .await);
                         }
-                        let data = crate::client::read_body(resp).await?;
+                        let data = crate::client::read_body(
+                            resp,
+                            takewhale_versioning::limits::MAX_MANIFEST_BYTES,
+                            "a manifest",
+                        )
+                        .await?;
                         let manifest = ChunkManifest::from_bytes(&data)
                             .context("Failed to deserialize manifest")?;
 
@@ -1747,8 +1809,13 @@ impl ProtocolClient {
                                 // silently and we ended up in the wrong (full-chunk) pass.
                                 // Re-route: download via /chunk-deltas/<id> and store as delta.
                                 if response.status() == reqwest::StatusCode::CONFLICT {
-                                    let body: serde_json::Value =
-                                        response.json().await.unwrap_or_default();
+                                    let body: serde_json::Value = crate::client::read_json(
+                                        response,
+                                        crate::client::ERROR_BODY_BYTES,
+                                        "a conflict answer",
+                                    )
+                                    .await
+                                    .unwrap_or_default();
                                     let base_hex =
                                         body.get("base_id").and_then(|v| v.as_str()).unwrap_or("");
                                     if let Ok(base_id) = Oid::from_hex(base_hex) {
@@ -1762,7 +1829,13 @@ impl ProtocolClient {
                                         .await
                                         {
                                             Ok(dr) if dr.status().is_success() => {
-                                                let delta_bytes = crate::client::read_body(dr).await?.to_vec();
+                                                let delta_bytes = crate::client::read_body(
+                                                    dr,
+                                                    takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES,
+                                                    "a piece difference",
+                                                )
+                                                .await?
+                                                .to_vec();
                                                 let net = delta_bytes.len() as u64;
                                                 if odb
                                                     .write_chunk_delta(
@@ -2975,5 +3048,52 @@ mod stored_as_difference_tests {
                 .expect("a status error");
             assert_eq!(http.status, status[..3].parse::<u16>().unwrap());
         }
+    }
+}
+
+/// #268: a piece body over its cap is an answer, not weather: it is not
+/// fetched again, in memory or on disk.
+#[cfg(test)]
+mod body_cap_retry_tests {
+    use super::{read_chunk_body_with_retry, stream_chunk_body_to_file_with_retry};
+    use crate::client::body_cap_support::*;
+    use std::sync::atomic::Ordering;
+    use takewhale_versioning::Oid;
+
+    fn id() -> Oid {
+        Oid::from_hex(&"cd".repeat(32)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_piece_body_over_its_cap_is_not_fetched_again() {
+        let (url, seen) = endless_body_server("200 OK", PIECE_CAP + PAST).await;
+        let client = reqwest::Client::new();
+        let first = client.get(&url).send().await.unwrap();
+        let err = within(
+            60,
+            read_chunk_body_with_retry(&client, &url, &id(), first, 3),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("sent more than"), "{err:#}");
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "asked once, not retried");
+    }
+
+    #[tokio::test]
+    async fn a_piece_streamed_to_disk_stops_at_its_cap() {
+        let (url, seen) = endless_body_server("200 OK", PIECE_CAP + PAST).await;
+        let client = reqwest::Client::new();
+        let first = client.get(&url).send().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("piece");
+        let err = within(
+            60,
+            stream_chunk_body_to_file_with_retry(&client, &url, &id(), first, &path, 3),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("sent more than"), "{err:#}");
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "asked once, not retried");
+        assert!(!path.exists(), "the partial file is removed");
     }
 }

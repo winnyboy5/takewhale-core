@@ -347,28 +347,134 @@ pub(crate) fn note_progress() {
     let _ = TRANSFER_PROGRESS.try_with(|p| p.note());
 }
 
-/// Read a whole response body, noting progress as each piece arrives (#235).
-/// Same result and errors as `Response::bytes`, which notes nothing until the
-/// last byte, so a large body on a slow line would look idle.
-pub(crate) async fn read_body(mut response: reqwest::Response) -> reqwest::Result<bytes::Bytes> {
-    // Kept as received and joined once at the end, as `bytes()` does: one
-    // exact allocation, none at all for a body that came in one piece, and
-    // no trust in a `Content-Length` the server sent.
+/// #268: the largest small JSON answer (a status, a start of an upload, a
+/// result with a few fields).
+pub const SMALL_JSON_BYTES: u64 = 1024 * 1024;
+/// #268: the largest list answer with no bound the client knows in advance
+/// (refs, locks, users and grants): about 150 bytes a ref, so 64 MiB holds
+/// some 400,000 of them.
+pub const LIST_JSON_BYTES: u64 = 64 * 1024 * 1024;
+/// #268: how much of an error answer is read; the rest is dropped, never
+/// waited for.
+pub const ERROR_BODY_BYTES: u64 = 64 * 1024;
+/// #268: room per requested id in an answer keyed by id (an id, where a
+/// pack holds it and its hash: about 260 bytes today).
+pub(crate) const PER_ID_JSON_BYTES: u64 = 1024;
+/// #268: room per requested id in an answer of signed storage URLs (a URL
+/// with a session token and its headers: about 2 KiB on the largest
+/// stores).
+pub(crate) const PER_URL_JSON_BYTES: u64 = 16 * 1024;
+
+/// #268: the cap for an answer about `count` requested ids, `per` bytes each,
+/// on top of [`SMALL_JSON_BYTES`].
+pub(crate) fn per_id_cap(count: usize, per: u64) -> u64 {
+    SMALL_JSON_BYTES.saturating_add((count as u64).saturating_mul(per))
+}
+
+/// #268: a response body longer than its reader allows. Reading stopped at
+/// the cap (or before, from the `Content-Length`); the body is dropped.
+/// Downcast to tell it from a transfer error: it is the server's answer, so
+/// asking again gets the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyTooLarge {
+    /// What was read ("a manifest", "a piece", ...).
+    pub what: String,
+    /// The cap, in bytes.
+    pub max: u64,
+}
+
+impl std::fmt::Display for BodyTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the server sent more than {} bytes for {}, which is more than any valid answer; \
+             the download was stopped",
+            self.max, self.what
+        )
+    }
+}
+
+impl std::error::Error for BodyTooLarge {}
+
+/// Read a whole response body of at most `max` bytes, noting progress as each
+/// piece arrives (#235). `what` names the body in the error.
+///
+/// #268: a `Content-Length` over `max` is refused before any byte is read;
+/// otherwise the read stops as soon as the running total passes `max`, so a
+/// server that never stops sending costs at most `max` plus one network
+/// piece. A body of exactly `max` bytes is read. The error for either is
+/// [`BodyTooLarge`]; a transfer error is the `reqwest::Error`, its URL
+/// without query (it can hold a signature).
+///
+/// Pieces are kept as received and joined once at the end, as `bytes()`
+/// does: one exact allocation, none at all for a body that came in one piece.
+pub async fn read_body(
+    mut response: reqwest::Response,
+    max: u64,
+    what: &str,
+) -> anyhow::Result<bytes::Bytes> {
+    let too_large = || {
+        anyhow::Error::new(BodyTooLarge {
+            what: what.to_owned(),
+            max,
+        })
+    };
+    if response.content_length().is_some_and(|len| len > max) {
+        return Err(too_large());
+    }
     let mut pieces = Vec::new();
-    let mut total = 0usize;
-    while let Some(piece) = response.chunk().await? {
+    let mut total = 0u64;
+    while let Some(piece) = response.chunk().await.map_err(crate::http_error::redact)? {
         note_progress();
-        total += piece.len();
+        total += piece.len() as u64;
+        if total > max {
+            return Err(too_large());
+        }
         pieces.push(piece);
     }
     if pieces.len() <= 1 {
         return Ok(pieces.pop().unwrap_or_default());
     }
-    let mut body = bytes::BytesMut::with_capacity(total);
+    let mut body = bytes::BytesMut::with_capacity(total as usize);
     for piece in pieces {
         body.extend_from_slice(&piece);
     }
     Ok(body.freeze())
+}
+
+/// #268: [`read_body`] of at most `max` bytes, parsed as JSON. The parse
+/// error keeps its `serde_json` cause; callers add what was parsed.
+pub async fn read_json<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+    max: u64,
+    what: &str,
+) -> anyhow::Result<T> {
+    let body = read_body(response, max, what).await?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+/// #268: the start of an error answer: at most `max` bytes, the rest
+/// dropped unread. Never fails: a body that cannot be read counts as empty,
+/// as `bytes().await.unwrap_or_default()` did.
+pub async fn read_error_bytes(mut response: reqwest::Response, max: u64) -> Vec<u8> {
+    let mut body = Vec::new();
+    while (body.len() as u64) < max {
+        match response.chunk().await {
+            Ok(Some(piece)) => {
+                note_progress();
+                let room = (max - body.len() as u64) as usize;
+                body.extend_from_slice(&piece[..piece.len().min(room)]);
+            }
+            _ => break,
+        }
+    }
+    body
+}
+
+/// #268: [`read_error_bytes`] as text (invalid UTF-8 replaced), as
+/// `text().await.unwrap_or_default()` gave.
+pub async fn read_error_text(response: reqwest::Response, max: u64) -> String {
+    String::from_utf8_lossy(&read_error_bytes(response, max).await).into_owned()
 }
 
 /// Set `data` as the body of an upload, noting progress as it is sent (#235).
@@ -1423,8 +1529,7 @@ impl ProtocolClient {
             return Err(crate::http_error::fail("GET", "/info/refs", response).await);
         }
 
-        response
-            .json::<RefsResponse>()
+        read_json::<RefsResponse>(response, LIST_JSON_BYTES, "the ref list")
             .await
             .context("Failed to parse refs response")
     }
@@ -1452,8 +1557,7 @@ impl ProtocolClient {
             return Err(crate::http_error::fail("GET", "/info/refs", response).await);
         }
 
-        response
-            .json::<RefsResponse>()
+        read_json::<RefsResponse>(response, LIST_JSON_BYTES, "the ref list")
             .await
             .context("Failed to parse refs response")
     }
@@ -1474,8 +1578,7 @@ impl ProtocolClient {
             return Err(crate::http_error::fail("POST", "/refs/update", response).await);
         }
 
-        response
-            .json::<RefUpdateResponse>()
+        read_json::<RefUpdateResponse>(response, LIST_JSON_BYTES, "the ref update results")
             .await
             .context("Failed to parse ref update response")
     }
@@ -1612,7 +1715,7 @@ pub(crate) async fn download_chunk_direct(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_text(resp, ERROR_BODY_BYTES).await;
         let outcome = crate::error_class::classify_auto_get(status, url, &ct, &hc, &body);
         if let crate::error_class::TransferOutcome::PermanentChunkAfterDelay(delay) = outcome {
             tokio::time::sleep(delay).await;
@@ -1625,17 +1728,16 @@ pub(crate) async fn download_chunk_direct(
     // Note: chunk ID = BLAKE3(uncompressed data), but storage holds compressed bytes.
     // We cannot verify the hash here without decompressing; TLS + ETag guarantee
     // transport integrity. Application-layer integrity is verified on read (decompress).
-    use futures::StreamExt;
-    let mut stream = resp.bytes_stream();
-    let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(crate::http_error::redact)?;
-        // #235: a direct download from cloud storage counts as progress
-        // too, or a healthy slow one is cut at the no-progress limit.
-        note_progress();
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
+    // #235: `read_body` notes progress as each piece arrives, so a healthy
+    // slow download from cloud storage is not cut at the no-progress limit.
+    // #268: a stored piece is at most one pack entry.
+    Ok(read_body(
+        resp,
+        takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES,
+        "a piece",
+    )
+    .await?
+    .to_vec())
 }
 
 /// Fan out N parallel `Range:` GETs and reassemble in order.
@@ -1683,6 +1785,15 @@ pub(crate) async fn download_chunk_ranged(
         }
     };
 
+    // #268: the size comes from the server and sizes the buffer below, so
+    // one over the largest piece is refused here.
+    if actual_size > takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES {
+        anyhow::bail!(
+            "range probe names {actual_size} bytes, more than the largest piece ({}); \
+             falling back to single-stream",
+            takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES
+        );
+    }
     let stripe = actual_size / n_ranges as u64;
     let futs: Vec<_> = (0..n_ranges)
         .map(|i| {
@@ -1709,9 +1820,9 @@ pub(crate) async fn download_chunk_ranged(
                     resp.status()
                 );
                 // #235: `read_body` notes progress as each piece arrives.
-                let data = read_body(resp)
-                    .await
-                    .map_err(crate::http_error::redact)?
+                // #268: at most the range asked for.
+                let data = read_body(resp, end - start + 1, "a range of a piece")
+                    .await?
                     .to_vec();
                 anyhow::Ok((i, data))
             }
@@ -1898,7 +2009,8 @@ pub(crate) async fn upload_object_mpu(
         return false;
     }
 
-    let mpu: StartResp = match resp.json().await {
+    let mpu: StartResp = match read_json(resp, SMALL_JSON_BYTES, "the multipart upload start").await
+    {
         Ok(m) => m,
         Err(e) => {
             tracing::debug!(chunk = %chunk_hex, err = %e, "MPU start parse error; using single-PUT");
@@ -2024,7 +2136,7 @@ pub(crate) async fn upload_object_mpu(
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("")
                         .to_string();
-                    let body_full = r.text().await.unwrap_or_default();
+                    let body_full = read_error_text(r, ERROR_BODY_BYTES).await;
                     let body_ref = if body_full.len() > 2048 {
                         &body_full[..2048]
                     } else {
@@ -3884,7 +3996,8 @@ mod pull_deadline_tests {
         let url = slow_body_server(Duration::from_millis(400)).await;
         let body = with_pull(1, async {
             let resp = reqwest::get(&url).await?;
-            Ok(read_body(resp).await?)
+            // #268: a body of exactly its cap is read whole.
+            read_body(resp, 12, "a test body").await
         })
         .await
         .unwrap();
@@ -4095,5 +4208,180 @@ mod pull_deadline_tests {
         assert!(large.is_empty(), "{large:?}");
         let promised = takewhale_versioning::partial::load_promised(tmp.path());
         assert_eq!(promised.into_iter().collect::<Vec<_>>(), [asked]);
+    }
+}
+
+/// #268: a server that never ends its answer, for the body-cap tests here, in
+/// `pull.rs` and in `packs.rs`.
+#[cfg(test)]
+pub(crate) mod body_cap_support {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Answers every request with `head` (status line and headers, no blank
+    /// line), then `send` zero bytes, then holds the connection open without
+    /// a word more. With no `Content-Length` in `head` the body only ends
+    /// when the server closes, which it never does, so a reader with no cap
+    /// waits for ever. `send` keeps a run with no cap from filling memory or
+    /// disk. Counts the requests.
+    pub(crate) async fn endless_body_server(
+        head: &'static str,
+        send: u64,
+    ) -> (String, Arc<AtomicUsize>) {
+        crate::ensure_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let answer = format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n");
+                    if sock.write_all(answer.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let zeros = vec![0u8; 256 * 1024];
+                    let mut left = send;
+                    while left > 0 {
+                        let n = left.min(zeros.len() as u64) as usize;
+                        if sock.write_all(&zeros[..n]).await.is_err() {
+                            return;
+                        }
+                        left -= n as u64;
+                    }
+                    let _ = sock.flush().await;
+                    // Hold the line open; the client hangs up when it stops.
+                    while sock.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    /// Runs `fut`, failing the test when it has not ended after `secs`: a
+    /// read with no cap never ends against [`endless_body_server`].
+    pub(crate) async fn within<T>(secs: u64, fut: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(secs), fut)
+            .await
+            .unwrap_or_else(|_| panic!("the read did not stop within {secs}s: no size cap"))
+    }
+
+    /// The full text of an error, every cause included.
+    pub(crate) fn text(e: &anyhow::Error) -> String {
+        format!("{e:#}")
+    }
+
+    /// The largest piece or piece difference (`MAX_CHUNK_BYTES` plus the
+    /// pack entry header and 64 KiB of codec and seal overhead).
+    pub(crate) const PIECE_CAP: u64 =
+        5 + takewhale_versioning::chunking::MAX_CHUNK_BYTES as u64 + 64 * 1024;
+    /// The largest manifest.
+    pub(crate) const MANIFEST_CAP: u64 = 256 * 1024 * 1024;
+    /// More than any cap, so a read with none keeps going.
+    pub(crate) const PAST: u64 = 8 * 1024 * 1024;
+}
+
+/// #268: every body read stops at its size cap.
+#[cfg(test)]
+mod body_cap_tests {
+    use super::body_cap_support::*;
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn id() -> Oid {
+        Oid::from_hex(&"ab".repeat(32)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_manifest_body_stops_at_its_cap() {
+        let (url, seen) = endless_body_server("200 OK", MANIFEST_CAP + PAST).await;
+        let err = within(60, ProtocolClient::new(url).download_manifest(&id()))
+            .await
+            .unwrap_err();
+        assert!(text(&err).contains("sent more than"), "{err:#}");
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_piece_body_stops_at_its_cap() {
+        let (url, _) = endless_body_server("200 OK", PIECE_CAP + PAST).await;
+        let err = within(30, ProtocolClient::new(url).download_chunk(&id()))
+            .await
+            .unwrap_err();
+        assert!(text(&err).contains("sent more than"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn a_chunk_delta_body_stops_at_its_cap() {
+        let (url, _) = endless_body_server("200 OK", PIECE_CAP + PAST).await;
+        let err = within(30, ProtocolClient::new(url).download_chunk_delta(&id()))
+            .await
+            .unwrap_err();
+        assert!(text(&err).contains("sent more than"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn a_direct_chunk_get_stops_at_its_cap() {
+        let (url, _) = endless_body_server("200 OK", PIECE_CAP + PAST).await;
+        let client = reqwest::Client::new();
+        let err = within(30, download_chunk_direct(&client, &url, &[], "", 0))
+            .await
+            .unwrap_err();
+        assert!(text(&err).contains("sent more than"), "{err:#}");
+    }
+
+    /// A ranged direct GET whose probe names a size over the piece cap is
+    /// refused before any range is asked for (the size also sized a buffer).
+    #[tokio::test]
+    async fn a_ranged_chunk_get_refuses_a_size_over_the_piece_cap() {
+        let (url, seen) = endless_body_server(
+            "206 Partial Content\r\nContent-Range: bytes 0-0/1099511627776",
+            PIECE_CAP + PAST,
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let err = within(30, download_chunk_ranged(&client, &url, &[], "", 0, 2))
+            .await
+            .unwrap_err();
+        assert!(text(&err).contains("more than"), "{err:#}");
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "only the probe was sent");
+    }
+
+    #[tokio::test]
+    async fn refs_json_stops_at_its_cap() {
+        let (url, _) = endless_body_server("200 OK", 64 * 1024 * 1024 + PAST).await;
+        let err = within(30, ProtocolClient::new(url).get_refs())
+            .await
+            .unwrap_err();
+        assert!(text(&err).contains("sent more than"), "{err:#}");
+    }
+
+    /// A `Content-Length` over the cap is refused from the headers: the
+    /// server sends no body at all, so waiting for one would hang.
+    #[tokio::test]
+    async fn content_length_over_the_cap_is_refused_before_reading() {
+        let (url, _) = endless_body_server("200 OK\r\nContent-Length: 268435457", 0).await;
+        let err = within(10, ProtocolClient::new(url).download_manifest(&id()))
+            .await
+            .unwrap_err();
+        assert!(text(&err).contains("sent more than"), "{err:#}");
+    }
+
+    /// An error answer that never ends still gives an error, with the start
+    /// of its text: error bodies are cut short, never waited out.
+    #[tokio::test]
+    async fn an_endless_error_body_is_cut_short() {
+        let (url, _) = endless_body_server("400 Bad Request", 64 * 1024 * 1024).await;
+        let err = within(30, ProtocolClient::new(url).get_refs())
+            .await
+            .unwrap_err();
+        let http = err
+            .downcast_ref::<crate::http_error::HttpError>()
+            .expect("typed");
+        assert_eq!(http.status, 400);
     }
 }

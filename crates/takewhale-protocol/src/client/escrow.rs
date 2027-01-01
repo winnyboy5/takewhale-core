@@ -83,10 +83,13 @@ impl ProtocolClient {
             );
         }
 
-        let payload: RepoKeyPayload = response
-            .json()
-            .await
-            .context("Failed to parse the escrowed key response")?;
+        let payload: RepoKeyPayload = crate::client::read_json(
+            response,
+            crate::client::SMALL_JSON_BYTES,
+            "the escrowed key",
+        )
+        .await
+        .context("Failed to parse the escrowed key response")?;
         let bytes = Zeroizing::new(
             hex::decode(payload.key.trim())
                 .context("the remote returned an encryption key that is not valid hex")?,
@@ -134,7 +137,8 @@ impl ProtocolClient {
             // The server says which check failed; an older one sends nothing,
             // and then only another key can be the reason.
             409 => {
-                let reason = response.text().await.unwrap_or_default();
+                let reason =
+                    crate::client::read_error_text(response, crate::client::ERROR_BODY_BYTES).await;
                 let hint = if reason.is_empty() || reason.contains("another key") {
                     "\n\nThis usually means the local repository was re-keyed, or two \
                      repositories of the same name are pushing to one remote."

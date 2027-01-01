@@ -1387,8 +1387,7 @@ impl ProtocolClient {
                                                 .and_then(|v| v.to_str().ok())
                                                 .unwrap_or("")
                                                 .to_owned();
-                                            let body_bytes =
-                                                r.bytes().await.unwrap_or_default();
+                                            let body_bytes = read_error_bytes(r, ERROR_BODY_BYTES).await;
                                             let body_str = std::str::from_utf8(
                                                 &body_bytes
                                                     [..body_bytes.len().min(2048)],
@@ -1453,11 +1452,10 @@ impl ProtocolClient {
                                                             .ok()
                                                             .filter(|r| r.status().is_success());
                                                         if let Some(r) = refreshed
-                                                            && let Ok(map) = r
-                                                                .json::<std::collections::HashMap<
+                                                            && let Ok(map) = read_json::<std::collections::HashMap<
                                                                     String,
                                                                     Option<PresignedPutInfo>,
-                                                                >>()
+                                                                >>(r, per_id_cap(1, PER_URL_JSON_BYTES), "a piece upload URL")
                                                                 .await
                                                                 && let Some(Some(np)) = map.get(&hex) {
                                                                     current_url = np.url.clone();
@@ -2270,8 +2268,7 @@ impl ProtocolClient {
                                                     .and_then(|v| v.to_str().ok())
                                                     .unwrap_or("")
                                                     .to_owned();
-                                                let body_bytes =
-                                                    r.bytes().await.unwrap_or_default();
+                                                let body_bytes = read_error_bytes(r, ERROR_BODY_BYTES).await;
                                                 let body_str = std::str::from_utf8(
                                                     &body_bytes
                                                         [..body_bytes.len().min(2048)],
@@ -2336,11 +2333,10 @@ impl ProtocolClient {
                                                                 .ok()
                                                                 .filter(|r| r.status().is_success());
                                                             if let Some(r) = refreshed
-                                                                && let Ok(map) = r
-                                                                    .json::<std::collections::HashMap<
+                                                                && let Ok(map) = read_json::<std::collections::HashMap<
                                                                         String,
                                                                         Option<PresignedPutInfo>,
-                                                                    >>()
+                                                                    >>(r, per_id_cap(1, PER_URL_JSON_BYTES), "a piece upload URL")
                                                                     .await
                                                                     && let Some(Some(np)) = map.get(&hex) {
                                                                         current_url = np.url.clone();
