@@ -3169,8 +3169,12 @@ impl FsckRepair {
         let copied: anyhow::Result<u64> = async {
             if let Some(list) = ids {
                 let sidecar = ids_file(&dest);
-                tokio::fs::write(&sidecar, list.as_bytes()).await?;
-                tokio::fs::File::open(&sidecar).await?.sync_all().await?;
+                // Written and flushed through one handle that can write: on
+                // Windows, flushing a handle opened only to read is refused
+                // with access denied (os error 5).
+                let mut side = tokio::fs::File::create(&sidecar).await?;
+                side.write_all(list.as_bytes()).await?;
+                side.sync_all().await?;
             }
             let mut stream = self.storage.get_streaming(key).await?;
             let mut total = 0u64;

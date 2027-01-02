@@ -875,26 +875,13 @@ impl StorageBackend for LocalBackend {
 
         let path = self.object_path_checked(key)?;
 
-        // Windows refuses a delete for a short time while a virus scanner or
-        // another reader holds the file without delete sharing (os error 5 or
-        // 32), as `put` already allows for. Wait and try again; if every try
-        // fails, the file stays and the caller gets the last error.
-        let mut pauses = [10u64, 30, 90, 270, 810].into_iter();
-        loop {
-            match fs::remove_file(&path).await {
-                Ok(()) => return Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // Idempotent: deleting non-existent object is success
-                    return Ok(());
-                }
-                Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5) | Some(32)) => {
-                    let Some(ms) = pauses.next() else {
-                        return Err(e.into());
-                    };
-                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                }
-                Err(e) => return Err(e.into()),
+        match fs::remove_file(&path).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Idempotent: deleting non-existent object is success
+                Ok(())
             }
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -1126,41 +1113,6 @@ mod tests {
 
         assert_eq!(fs::read(&dest).unwrap(), b"intact");
         assert_eq!(fs::read_dir(dest.parent().unwrap()).unwrap().count(), 1);
-    }
-
-    /// #262: a file a scanner holds for a moment is deleted once it is free;
-    /// one that stays held is kept and the error says so.
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn delete_waits_for_a_briefly_held_file() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let temp_dir = TempDir::new().unwrap();
-        let backend = LocalBackend::new(temp_dir.path()).await.unwrap();
-        backend.put("packs/held", b"bytes").await.unwrap();
-        let path = backend.object_path_checked("packs/held").unwrap();
-
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(&path)
-            .unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            drop(held);
-        });
-        backend.delete("packs/held").await.unwrap();
-        release.join().unwrap();
-        assert!(!path.exists());
-
-        backend.put("packs/kept", b"bytes").await.unwrap();
-        let path = backend.object_path_checked("packs/kept").unwrap();
-        let _held = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(&path)
-            .unwrap();
-        assert!(backend.delete("packs/kept").await.is_err());
-        assert!(path.exists());
     }
 
     /// N17: a target another program holds is not replaced, and the source
