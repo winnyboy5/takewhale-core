@@ -16,6 +16,7 @@ use tower::ServiceExt;
 async fn put(app: axum::Router, uri: &str, len: usize) -> StatusCode {
     let body = Body::from(bytes::Bytes::from(vec![0u8; len]));
     let req = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .method("PUT")
         .uri(uri)
         .header("x-takewhale-delta-base", "b".repeat(64))
@@ -87,6 +88,7 @@ async fn downloads_are_not_held_by_the_upload_budget() {
         Ok::<_, std::io::Error>(bytes::Bytes::new())
     }));
     let held = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .method("PUT")
         .uri(format!("/repo/chunks/{id}"))
         .header("content-length", 1024 * 1024)
@@ -111,6 +113,7 @@ async fn downloads_are_not_held_by_the_upload_budget() {
     for path in ["chunks", "chunk-deltas", "manifests"] {
         let app = takewhale_server::create_router(Arc::clone(&state));
         let req = Request::builder()
+            .header("x-takewhale-protocol", "1")
             .uri(format!("/repo/{path}/{id}"))
             .body(Body::empty())
             .unwrap();

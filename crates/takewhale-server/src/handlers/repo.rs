@@ -142,6 +142,9 @@ pub async fn get_refs(
     Ok(Json(RefsResponse {
         refs: ref_infos,
         capabilities,
+        // #140: the client refuses a ref list without its own number.
+        protocol_version: Some(takewhale_protocol::PROTOCOL_VERSION),
+        server_version: Some(env!("CARGO_PKG_VERSION").to_string()),
     }))
 }
 

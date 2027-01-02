@@ -69,9 +69,30 @@ fn refs_response_shape_is_frozen() {
         &RefsResponse {
             refs: vec![],
             capabilities: vec!["pack-v1".to_string()],
+            ..Default::default()
         },
         r#"{"refs":[],"capabilities":["pack-v1"]}"#,
     );
+}
+
+/// #140: a v1 server adds its protocol number and program version; a 0.9.x
+/// answer (no number) still parses, with both `None`, so the client can name
+/// the side to upgrade instead of failing to parse.
+#[test]
+fn refs_response_carries_the_protocol_version() {
+    assert_frozen(
+        "RefsResponse (v1 server)",
+        &RefsResponse {
+            refs: vec![],
+            capabilities: vec!["pack-v1".to_string()],
+            protocol_version: Some(1),
+            server_version: Some("1.0.0".to_string()),
+        },
+        r#"{"refs":[],"capabilities":["pack-v1"],"protocol_version":1,"server_version":"1.0.0"}"#,
+    );
+    let old: RefsResponse = serde_json::from_str(r#"{"refs":[],"capabilities":["pack-v1"]}"#)
+        .expect("a 0.9.x answer must still parse");
+    assert_eq!((old.protocol_version, old.server_version), (None, None));
 }
 
 #[test]

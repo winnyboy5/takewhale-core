@@ -90,6 +90,7 @@ async fn test_unauthenticated_request_fails_when_auth_enabled() {
 
     // Request without authentication header
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/info/refs")
         .body(Body::empty())
         .unwrap();
@@ -112,6 +113,7 @@ async fn test_authenticated_request_with_jwt_succeeds() {
 
     // Request with valid JWT token
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/info/refs")
         .header("Authorization", format!("Bearer {}", read_token))
         .body(Body::empty())
@@ -164,6 +166,7 @@ async fn test_authenticated_request_with_api_key_succeeds() {
 
     // Request with valid API key
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/info/refs")
         .header("X-API-Key", api_key)
         .body(Body::empty())
@@ -187,6 +190,7 @@ async fn test_insufficient_permissions_returns_forbidden() {
 
     // Request requiring write permission with only read permission token
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/refs/update")
         .method("POST")
         .header("Authorization", format!("Bearer {}", read_token))
@@ -212,6 +216,7 @@ async fn test_write_permission_allows_write_operations() {
 
     // Request requiring write permission with write permission token
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/refs/update")
         .method("POST")
         .header("Authorization", format!("Bearer {}", write_token))
@@ -237,6 +242,7 @@ async fn test_no_auth_mode_allows_all_requests() {
 
     // Request without authentication header (auth disabled)
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/info/refs")
         .body(Body::empty())
         .unwrap();
@@ -259,6 +265,7 @@ async fn test_invalid_jwt_token_returns_unauthorized() {
 
     // Request with invalid JWT token
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/info/refs")
         .header("Authorization", "Bearer invalid-token-here")
         .body(Body::empty())
@@ -282,6 +289,7 @@ async fn test_invalid_api_key_returns_unauthorized() {
 
     // Request with invalid API key
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/info/refs")
         .header("X-API-Key", "invalid-api-key")
         .body(Body::empty())
@@ -305,6 +313,7 @@ async fn test_read_permission_allows_get_refs() {
 
     // GET /info/refs with read permission
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/info/refs")
         .header("Authorization", format!("Bearer {}", read_token))
         .body(Body::empty())
@@ -339,6 +348,7 @@ async fn test_read_permission_allows_download_pack() {
 
     // GET /objects/pack with read permission and request ID header
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/objects/pack")
         .header("Authorization", format!("Bearer {}", read_token))
         .header("X-Request-ID", test_request_id)
@@ -363,6 +373,7 @@ async fn test_read_permission_denies_upload_pack() {
 
     // POST /objects/pack with only read permission
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/objects/pack")
         .method("POST")
         .header("Authorization", format!("Bearer {}", read_token))
@@ -387,6 +398,7 @@ async fn test_write_permission_allows_upload_pack() {
 
     // POST /objects/pack with write permission
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/objects/pack")
         .method("POST")
         .header("Authorization", format!("Bearer {}", write_token))
@@ -442,6 +454,7 @@ async fn test_mixed_auth_methods_jwt_preferred() {
 
     // Request with both JWT and API key (JWT should be checked first)
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri("/test-repo/info/refs")
         .header("Authorization", format!("Bearer {}", read_token))
         .header("X-API-Key", api_key)
@@ -488,6 +501,7 @@ async fn grant_on_one_repo_does_not_lock_users_out_of_others() {
     let resp = app
         .oneshot(
             Request::builder()
+                .header("x-takewhale-protocol", "1")
                 .uri("/ungranted-repo/info/refs")
                 .header("Authorization", format!("Bearer {}", write_token))
                 .body(Body::empty())
@@ -506,6 +520,7 @@ async fn grant_on_one_repo_does_not_lock_users_out_of_others() {
     let resp = app
         .oneshot(
             Request::builder()
+                .header("x-takewhale-protocol", "1")
                 .uri("/granted-repo/info/refs")
                 .header("Authorization", format!("Bearer {}", write_token))
                 .body(Body::empty())
@@ -538,6 +553,7 @@ async fn test_refs_update_rejects_traversal_ref_name() {
             r#"{{"updates":[{{"name":"{name}","old_oid":null,"new_oid":"{oid}"}}],"force":false}}"#
         );
         let request = Request::builder()
+            .header("x-takewhale-protocol", "1")
             .uri("/test-repo/refs/update")
             .method("POST")
             .header("Content-Type", "application/json")

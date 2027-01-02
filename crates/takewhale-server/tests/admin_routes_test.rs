@@ -83,7 +83,10 @@ async fn test_state_with_tokens() -> (Arc<AppState>, String, String) {
 }
 
 fn get(uri: &str, token: Option<&str>) -> Request<Body> {
-    let mut b = Request::builder().uri(uri).method("GET");
+    let mut b = Request::builder()
+        .header("x-takewhale-protocol", "1")
+        .uri(uri)
+        .method("GET");
     if let Some(t) = token {
         b = b.header("Authorization", format!("Bearer {}", t));
     }
@@ -91,7 +94,10 @@ fn get(uri: &str, token: Option<&str>) -> Request<Body> {
 }
 
 fn delete_req(uri: &str, token: Option<&str>, body: Option<&str>) -> Request<Body> {
-    let mut b = Request::builder().uri(uri).method("DELETE");
+    let mut b = Request::builder()
+        .header("x-takewhale-protocol", "1")
+        .uri(uri)
+        .method("DELETE");
     if let Some(t) = token {
         b = b.header("Authorization", format!("Bearer {}", t));
     }
@@ -107,6 +113,7 @@ fn delete_req(uri: &str, token: Option<&str>, body: Option<&str>) -> Request<Bod
 
 fn post_json(uri: &str, token: Option<&str>, body: &str) -> Request<Body> {
     let mut b = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri(uri)
         .method("POST")
         .header("Content-Type", "application/json");
@@ -118,6 +125,7 @@ fn post_json(uri: &str, token: Option<&str>, body: &str) -> Request<Body> {
 
 fn patch_json(uri: &str, token: Option<&str>, body: &str) -> Request<Body> {
     let mut b = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .uri(uri)
         .method("PATCH")
         .header("Content-Type", "application/json");
@@ -430,6 +438,7 @@ async fn revoke_key_removes_auth() {
         .clone()
         .oneshot(
             Request::builder()
+                .header("x-takewhale-protocol", "1")
                 .uri("/test-repo/info/refs")
                 .header("X-API-Key", plaintext_key.clone())
                 .body(Body::empty())
@@ -455,6 +464,7 @@ async fn revoke_key_removes_auth() {
     let resp = app
         .oneshot(
             Request::builder()
+                .header("x-takewhale-protocol", "1")
                 .uri("/test-repo/info/refs")
                 .header("X-API-Key", plaintext_key)
                 .body(Body::empty())

@@ -67,7 +67,10 @@ async fn fixture_with(default_storage: Option<takewhale_config::StorageConfig>) 
 }
 
 fn req(method: &str, uri: &str, token: Option<&str>, body: Option<&str>) -> Request<Body> {
-    let mut b = Request::builder().uri(uri).method(method);
+    let mut b = Request::builder()
+        .header("x-takewhale-protocol", "1")
+        .uri(uri)
+        .method(method);
     if let Some(t) = token {
         b = b.header("Authorization", format!("Bearer {t}"));
     }

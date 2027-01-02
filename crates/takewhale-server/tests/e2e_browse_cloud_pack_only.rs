@@ -149,7 +149,7 @@ async fn browse_download_serves_chunks_known_only_through_the_pack_index() {
 
     let (base_url, _handle) = start_test_server(server_repos.clone()).await;
     takewhale_protocol::ensure_crypto_provider();
-    let client = reqwest::Client::new();
+    let client = protocol_client();
     let done = client
         .post(format!("{base_url}/p115/packs/complete"))
         .json(&serde_json::json!({
@@ -197,4 +197,18 @@ async fn browse_download_serves_chunks_known_only_through_the_pack_index() {
         &expected[..],
         "cold-start download must return the exact bytes"
     );
+}
+
+/// #140: a raw client that names protocol 1 on every request, as the real
+/// client does (the server answers 426 otherwise).
+fn protocol_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-takewhale-protocol",
+        reqwest::header::HeaderValue::from_static("1"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }

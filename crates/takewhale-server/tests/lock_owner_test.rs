@@ -43,6 +43,7 @@ async fn delete(state: &Arc<AppState>, uri: &str) -> StatusCode {
     create_router(Arc::clone(state))
         .oneshot(
             Request::builder()
+                .header("x-takewhale-protocol", "1")
                 .uri(uri)
                 .method("DELETE")
                 .body(Body::empty())

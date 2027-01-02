@@ -789,7 +789,7 @@ pub(crate) mod full_url_download_tests {
             };
             let path = req.uri().path().to_string();
             let body = if path.ends_with("/info/refs") {
-                r#"{"refs":[{"name":"refs/heads/main","oid":"0","target":null}],"capabilities":[]}"#
+                r#"{"refs":[{"name":"refs/heads/main","oid":"0","target":null}],"capabilities":[],"protocol_version":1}"#
             } else {
                 "data"
             };

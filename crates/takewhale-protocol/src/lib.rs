@@ -50,6 +50,7 @@ pub use streaming::{
 };
 pub use types::{
     CAPABILITY_PARTIAL, CAPABILITY_STRUCTURE, FILTER_LARGE, FILTER_STRUCTURE,
-    HEADER_BATCH_GET_SLOTS, RefInfo, RefUpdate, RefUpdateRequest, RefUpdateResponse,
-    RefUpdateResult, RefsResponse, WantRequest, WantResponse,
+    HEADER_BATCH_GET_SLOTS, PROTOCOL_HEADER, PROTOCOL_MISMATCH, PROTOCOL_VERSION, RefInfo,
+    RefUpdate, RefUpdateRequest, RefUpdateResponse, RefUpdateResult, RefsResponse, WantRequest,
+    WantResponse,
 };

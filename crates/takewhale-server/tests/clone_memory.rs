@@ -30,6 +30,7 @@ async fn clone_peak(files: usize) -> usize {
     // refuses a store that holds data without one.
     let app = create_router(Arc::new(AppState::new(dir.path().to_path_buf())));
     let request = Request::get("/repoA/info/refs")
+        .header("x-takewhale-protocol", "1")
         .body(Body::empty())
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
@@ -57,6 +58,7 @@ async fn clone_peak(files: usize) -> usize {
     let start = ALLOC.reset();
     let want = serde_json::json!({"want": [tip.to_hex()], "have": []});
     let request = Request::post("/repoA/objects/want")
+        .header("x-takewhale-protocol", "1")
         .header("content-type", "application/json")
         .body(Body::from(want.to_string()))
         .unwrap();
@@ -66,6 +68,7 @@ async fn clone_peak(files: usize) -> usize {
         .unwrap();
     let answer: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let request = Request::get("/repoA/objects/pack")
+        .header("x-takewhale-protocol", "1")
         .header("X-Request-ID", answer["request_id"].as_str().unwrap())
         .body(Body::empty())
         .unwrap();

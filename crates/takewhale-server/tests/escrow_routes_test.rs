@@ -42,6 +42,7 @@ fn app_without_encryption(dir: &TempDir, repo: &str) -> axum::Router {
 
 fn put_key(repo: &str, key_hex: &str) -> Request<Body> {
     Request::builder()
+        .header("x-takewhale-protocol", "1")
         .method(Method::PUT)
         .uri(format!("/{repo}/encryption-key"))
         .header("content-type", "application/json")
@@ -51,6 +52,7 @@ fn put_key(repo: &str, key_hex: &str) -> Request<Body> {
 
 fn get_key(repo: &str) -> Request<Body> {
     Request::builder()
+        .header("x-takewhale-protocol", "1")
         .method(Method::GET)
         .uri(format!("/{repo}/encryption-key"))
         .body(Body::empty())

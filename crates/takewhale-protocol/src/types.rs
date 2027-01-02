@@ -15,13 +15,33 @@ pub struct RefInfo {
 }
 
 /// Response for GET /info/refs
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct RefsResponse {
     /// List of all references in the repository
     pub refs: Vec<RefInfo>,
     /// Protocol capabilities supported by the server
     pub capabilities: Vec<String>,
+    /// #140: the protocol the server speaks ([`PROTOCOL_VERSION`]). Absent
+    /// from a 0.9.x server, which a client refuses as too old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
+    /// #140: the server program's version, for messages only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_version: Option<String>,
 }
+
+/// #140: the protocol this build speaks. Client and server must send the same
+/// number, else the server answers 426 and the client refuses the server. It
+/// changes only for a break; additions are announced as capabilities.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// #140: request header that carries the client's [`PROTOCOL_VERSION`], and
+/// response header on every versioned route that carries the server's.
+pub const PROTOCOL_HEADER: &str = "x-takewhale-protocol";
+
+/// #140: error code of a protocol version mismatch (server 426 body, client
+/// refusal of an older server).
+pub const PROTOCOL_MISMATCH: &str = "protocol_mismatch";
 
 /// Capability a server advertises in `GET /info/refs` when it accepts
 /// [`WantRequest::filter`] (#154, partial clone). A client sends a filter
@@ -192,6 +212,7 @@ mod tests {
                 target: None,
             }],
             capabilities: vec!["pack-v1".to_string()],
+            ..Default::default()
         };
 
         let json = serde_json::to_string(&response).unwrap();

@@ -134,7 +134,7 @@ async fn missing_op_id_header_is_harmless() {
     // are async tests on the same process. Relying on that ordering is a flake
     // waiting for a slower machine. The helper is idempotent.
     takewhale_protocol::ensure_crypto_provider();
-    let response = reqwest::Client::new()
+    let response = protocol_client()
         .get(format!(
             "{base_url}/no-such-repo/chunks/1111111111111111111111111111111111111111111111111111111111111111"
         ))
@@ -146,4 +146,18 @@ async fn missing_op_id_header_is_harmless() {
     // doesn't exist, not some auth/validation failure caused by the missing
     // header.
     assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+/// #140: a raw client that names protocol 1 on every request, as the real
+/// client does (the server answers 426 otherwise).
+fn protocol_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-takewhale-protocol",
+        reqwest::header::HeaderValue::from_static("1"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }

@@ -201,7 +201,7 @@ async fn authless_server_works_with_no_credentials() {
 /// binary happened to build a `ProtocolClient` first.
 fn raw_client() -> reqwest::Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::new()
+    protocol_client()
 }
 
 /// A push refused for lack of permission must arrive as a readable 403.
@@ -257,4 +257,18 @@ async fn push_to_missing_repo_is_refused_with_a_status_not_a_connection_reset() 
         .expect("404 must come back as an HTTP response, not a transport error");
 
     assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+/// #140: a raw client that names protocol 1 on every request, as the real
+/// client does (the server answers 426 otherwise).
+fn protocol_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-takewhale-protocol",
+        reqwest::header::HeaderValue::from_static("1"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }

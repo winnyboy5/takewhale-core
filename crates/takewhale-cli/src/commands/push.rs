@@ -666,10 +666,7 @@ impl PushCmd {
                     && !self.force_with_lease
                     && broken_ref_is_one_of(&e, &refs_to_push) =>
             {
-                takewhale_protocol::RefsResponse {
-                    refs: Vec::new(),
-                    capabilities: Vec::new(),
-                }
+                takewhale_protocol::RefsResponse::default()
             }
             Err(e) => return Err(e),
         };

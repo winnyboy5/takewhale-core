@@ -13,7 +13,8 @@ use takewhale_versioning::{
 };
 
 use crate::types::{
-    RefUpdate, RefUpdateRequest, RefUpdateResponse, RefsResponse, WantRequest, WantResponse,
+    PROTOCOL_HEADER, PROTOCOL_VERSION, RefUpdate, RefUpdateRequest, RefUpdateResponse,
+    RefsResponse, WantRequest, WantResponse,
 };
 
 /// Presigned PUT URL info returned by the server for direct-to-bucket uploads.
@@ -247,10 +248,27 @@ fn build_control_plane_client(
             header_value,
         );
     }
-    if !headers.is_empty() {
-        builder = builder.default_headers(headers);
-    }
+    // #140: every request to our server names the protocol this build speaks;
+    // a server of another version answers 426. Presigned bucket requests use
+    // the data-plane builders and never carry it.
+    headers.insert(
+        reqwest::header::HeaderName::from_static(PROTOCOL_HEADER),
+        reqwest::header::HeaderValue::from(PROTOCOL_VERSION),
+    );
+    builder = builder.default_headers(headers);
     builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// #140: a ref list from a server of another protocol version (or none, a
+/// 0.9.x server) is refused before anything else is read or sent.
+fn same_protocol(refs: RefsResponse) -> Result<RefsResponse> {
+    if refs.protocol_version != Some(PROTOCOL_VERSION) {
+        return Err(crate::http_error::ProtocolMismatch {
+            server: refs.protocol_version,
+        }
+        .into());
+    }
+    Ok(refs)
 }
 
 /// HTTP client for the Takewhale protocol
@@ -1529,9 +1547,10 @@ impl ProtocolClient {
             return Err(crate::http_error::fail("GET", "/info/refs", response).await);
         }
 
-        read_json::<RefsResponse>(response, LIST_JSON_BYTES, "the ref list")
+        let refs = read_json::<RefsResponse>(response, LIST_JSON_BYTES, "the ref list")
             .await
-            .context("Failed to parse refs response")
+            .context("Failed to parse refs response")?;
+        same_protocol(refs)
     }
 
     /// Get all refs from the remote repository, treating 404 as an empty ref list.
@@ -1548,18 +1567,26 @@ impl ProtocolClient {
                 .context("Failed to send GET /info/refs")?;
 
         if response.status().as_u16() == 404 {
-            return Ok(RefsResponse {
-                refs: Vec::new(),
-                capabilities: Vec::new(),
-            });
+            // #140: a v1 server names its protocol on every answer of this
+            // route, 404 included; a 0.9.x server does not, and counts as too old.
+            let server = response
+                .headers()
+                .get(PROTOCOL_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u32>().ok());
+            if server != Some(PROTOCOL_VERSION) {
+                return Err(crate::http_error::ProtocolMismatch { server }.into());
+            }
+            return Ok(RefsResponse::default());
         }
         if !response.status().is_success() {
             return Err(crate::http_error::fail("GET", "/info/refs", response).await);
         }
 
-        read_json::<RefsResponse>(response, LIST_JSON_BYTES, "the ref list")
+        let refs = read_json::<RefsResponse>(response, LIST_JSON_BYTES, "the ref list")
             .await
-            .context("Failed to parse refs response")
+            .context("Failed to parse refs response")?;
+        same_protocol(refs)
     }
 
     /// Update remote refs
@@ -3511,7 +3538,11 @@ mod get_retry_tests {
 
     #[tokio::test]
     async fn get_refs_retries_a_dropped_connection() {
-        let (base, seen) = drop_then("200 OK", br#"{"refs":[],"capabilities":[]}"#).await;
+        let (base, seen) = drop_then(
+            "200 OK",
+            br#"{"refs":[],"capabilities":[],"protocol_version":1}"#,
+        )
+        .await;
         let refs = ProtocolClient::new(base).get_refs().await.expect("retried");
         assert!(refs.refs.is_empty());
         assert_eq!(seen.load(Ordering::SeqCst), 2);
@@ -4383,5 +4414,171 @@ mod body_cap_tests {
             .downcast_ref::<crate::http_error::HttpError>()
             .expect("typed");
         assert_eq!(http.status, 400);
+    }
+}
+
+/// #140: the client sends its protocol number on every control-plane request
+/// and refuses a server that does not answer with the same one.
+#[cfg(test)]
+mod protocol_version_tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Answers every request with `status`, `extra` headers and `body`, and
+    /// keeps each request's head (lower case).
+    async fn stub(
+        status: &'static str,
+        extra: &'static str,
+        body: &'static str,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        crate::ensure_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/r", listener.local_addr().unwrap());
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&heads);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16 * 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    seen.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                    let answer = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(answer.as_bytes()).await;
+                    let _ = sock.flush().await;
+                });
+            }
+        });
+        (base, heads)
+    }
+
+    fn mismatch(e: &anyhow::Error) -> Option<Option<u32>> {
+        e.chain()
+            .find_map(|c| c.downcast_ref::<crate::http_error::ProtocolMismatch>())
+            .map(|m| m.server)
+    }
+
+    #[tokio::test]
+    async fn a_server_without_a_number_is_refused() {
+        let (base, _) = stub("200 OK", "", r#"{"refs":[],"capabilities":[]}"#).await;
+        let e = ProtocolClient::new(base)
+            .get_refs()
+            .await
+            .expect_err("0.9.x server");
+        assert_eq!(mismatch(&e), Some(None), "{e:#}");
+        assert!(format!("{e:#}").contains("upgrade the server"), "{e:#}");
+    }
+
+    #[tokio::test]
+    async fn a_server_with_another_number_is_refused() {
+        let (base, _) = stub(
+            "200 OK",
+            "",
+            r#"{"refs":[],"capabilities":[],"protocol_version":2}"#,
+        )
+        .await;
+        let e = ProtocolClient::new(base.clone())
+            .get_refs_or_empty()
+            .await
+            .expect_err("v2");
+        assert_eq!(mismatch(&e), Some(Some(2)), "{e:#}");
+        assert!(format!("{e:#}").contains("upgrade this Takewhale"), "{e:#}");
+    }
+
+    #[tokio::test]
+    async fn the_same_number_is_accepted() {
+        let (base, _) = stub(
+            "200 OK",
+            "",
+            r#"{"refs":[],"capabilities":[],"protocol_version":1,"server_version":"1.0.0"}"#,
+        )
+        .await;
+        let refs = ProtocolClient::new(base).get_refs().await.expect("v1");
+        assert_eq!(refs.protocol_version, Some(crate::PROTOCOL_VERSION));
+    }
+
+    /// First push to a new repository: a v1 server's 404 carries its number,
+    /// a 0.9.x server's does not.
+    #[tokio::test]
+    async fn a_404_counts_only_with_the_server_number() {
+        let (v1, _) = stub("404 Not Found", "x-takewhale-protocol: 1\r\n", "").await;
+        let refs = ProtocolClient::new(v1)
+            .get_refs_or_empty()
+            .await
+            .expect("new repo");
+        assert!(refs.refs.is_empty());
+
+        let (old, _) = stub("404 Not Found", "", "").await;
+        let e = ProtocolClient::new(old)
+            .get_refs_or_empty()
+            .await
+            .expect_err("0.9.x");
+        assert_eq!(mismatch(&e), Some(None), "{e:#}");
+
+        let (v2, _) = stub("404 Not Found", "x-takewhale-protocol: 2\r\n", "").await;
+        let e = ProtocolClient::new(v2)
+            .get_refs_or_empty()
+            .await
+            .expect_err("v2");
+        assert_eq!(mismatch(&e), Some(Some(2)), "{e:#}");
+    }
+
+    #[tokio::test]
+    async fn a_426_keeps_the_server_code_and_is_not_retried() {
+        let (base, heads) = stub(
+            "426 Upgrade Required",
+            "x-takewhale-protocol: 1\r\n",
+            r#"{"code":"protocol_mismatch","message":"upgrade the client","server_protocol":1,"client_protocol":null,"upgrade":"client"}"#,
+        )
+        .await;
+        let e = ProtocolClient::new(base)
+            .list_locks()
+            .await
+            .expect_err("426");
+        let h = e
+            .chain()
+            .find_map(|c| c.downcast_ref::<crate::http_error::HttpError>())
+            .expect("typed");
+        assert_eq!(
+            (h.status, h.code.as_deref()),
+            (426, Some("protocol_mismatch"))
+        );
+        assert_eq!(heads.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn every_control_plane_request_carries_the_number() {
+        let (base, heads) = stub(
+            "200 OK",
+            "",
+            r#"{"refs":[],"capabilities":[],"protocol_version":1}"#,
+        )
+        .await;
+        let client = ProtocolClient::new(base).with_credentials(Credentials::ApiKey("k".into()));
+        let _ = client.get_refs().await;
+        let _ = client.get_refs_or_empty().await;
+        let _ = client.list_locks().await;
+        let _ = client.get_encryption_key().await;
+        let _ = client
+            .download_manifest(&takewhale_versioning::Oid::hash(b"m"))
+            .await;
+        let heads = heads.lock().unwrap();
+        assert!(heads.len() >= 5, "{}", heads.len());
+        for head in heads.iter() {
+            assert!(
+                head.contains(&format!(
+                    "{}: {}\r\n",
+                    crate::PROTOCOL_HEADER,
+                    crate::PROTOCOL_VERSION
+                )),
+                "{head}"
+            );
+        }
     }
 }

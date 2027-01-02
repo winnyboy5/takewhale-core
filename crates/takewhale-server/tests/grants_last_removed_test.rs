@@ -29,6 +29,7 @@ async fn status(
         .generate_token(user, vec!["repo:read".to_string()])
         .unwrap();
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .method(method)
         .uri(uri)
         .header("content-type", "application/json")

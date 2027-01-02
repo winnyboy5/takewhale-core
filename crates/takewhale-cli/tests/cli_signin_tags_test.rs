@@ -79,7 +79,7 @@ async fn serve(app: Router) -> String {
 }
 
 fn refs_route(refs: Value) -> Router {
-    let body = json!({ "refs": refs, "capabilities": [] }).to_string();
+    let body = json!({ "refs": refs, "capabilities": [], "protocol_version": 1 }).to_string();
     let answer = move || {
         let body = body.clone();
         async move { ([("content-type", "application/json")], body) }

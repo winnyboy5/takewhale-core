@@ -60,6 +60,7 @@ fn test_refs_response() {
             },
         ],
         capabilities: vec!["pack-v1".to_string()],
+        ..Default::default()
     };
 
     let json = serde_json::to_string(&refs_response).expect("Failed to serialize");

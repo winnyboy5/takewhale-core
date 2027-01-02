@@ -100,7 +100,7 @@ async fn fixture(name: &str) -> Fixture {
 }
 
 async fn put_delta(f: &Fixture, id: &Oid, base: &Oid, body: Vec<u8>) -> reqwest::StatusCode {
-    reqwest::Client::new()
+    protocol_client()
         .put(format!("{}/chunk-deltas/{}", f.url, id.to_hex()))
         .header("x-takewhale-delta-base", base.to_hex())
         .body(body)
@@ -252,4 +252,18 @@ async fn pushing_a_delta_chain_lands_every_link_as_a_delta() {
     for id in &ids[1..] {
         assert!(server_has_delta(&f, id).await, "{id} missing as a delta");
     }
+}
+
+/// #140: a raw client that names protocol 1 on every request, as the real
+/// client does (the server answers 426 otherwise).
+fn protocol_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-takewhale-protocol",
+        reqwest::header::HeaderValue::from_static("1"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }

@@ -1798,10 +1798,13 @@ mod tests {
         let bucket_saw_key = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let control_saw_key = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let bucket_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (bk, ck, bh) = (
+        // #140: the protocol header is for our server only, never a bucket.
+        let bucket_saw_protocol = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (bk, ck, bh, bp) = (
             bucket_saw_key.clone(),
             control_saw_key.clone(),
             bucket_hits.clone(),
+            bucket_saw_protocol.clone(),
         );
 
         let hex_srv = hex.clone();
@@ -1811,7 +1814,7 @@ mod tests {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     return;
                 };
-                let (bk, ck, bh) = (bk.clone(), ck.clone(), bh.clone());
+                let (bk, ck, bh, bp) = (bk.clone(), ck.clone(), bh.clone(), bp.clone());
                 let hex_srv = hex_srv.clone();
                 let base_srv = base_srv.clone();
                 let pack = pack.clone();
@@ -1856,6 +1859,9 @@ mod tests {
                         if has_key {
                             bk.store(true, std::sync::atomic::Ordering::SeqCst);
                         }
+                        if head.to_lowercase().contains(crate::PROTOCOL_HEADER) {
+                            bp.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
                         let mut r = format!(
                             "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             pack.len()
@@ -1892,6 +1898,10 @@ mod tests {
             control_saw_key.load(std::sync::atomic::Ordering::SeqCst),
             "the control plane did NOT receive x-api-key; the fixture is wrong, and a \
              'bucket saw no key' result would be vacuous"
+        );
+        assert!(
+            !bucket_saw_protocol.load(std::sync::atomic::Ordering::SeqCst),
+            "x-takewhale-protocol was sent to the BUCKET on a presigned Range-GET"
         );
         assert!(
             !bucket_saw_key.load(std::sync::atomic::Ordering::SeqCst),

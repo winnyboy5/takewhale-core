@@ -36,7 +36,6 @@
 //! - 3D Models: STL, GLB, USDZ
 
 use axum::http::StatusCode;
-use reqwest::Client;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use takewhale_protocol::{RefUpdateRequest, RefsResponse, WantRequest};
 use takewhale_server::{AppState, create_router};
@@ -290,7 +289,7 @@ fn generate_test_psd() -> Vec<u8> {
 async fn test_local_backend_complete_flow() {
     let server = TestServer::new_local().await;
     takewhale_protocol::ensure_crypto_provider();
-    let client = Client::new();
+    let client = protocol_client();
     let repo = "test-repo";
 
     // 1. Create repository directory
@@ -756,7 +755,7 @@ async fn test_local_backend_pack_roundtrip() {
 async fn test_path_validation() {
     let server = TestServer::new_local().await;
     takewhale_protocol::ensure_crypto_provider();
-    let client = Client::new();
+    let client = protocol_client();
 
     // Test path traversal protection
     let malicious_repos = vec![
@@ -783,4 +782,18 @@ async fn test_path_validation() {
             resp.status()
         );
     }
+}
+
+/// #140: a raw client that names protocol 1 on every request, as the real
+/// client does (the server answers 426 otherwise).
+fn protocol_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-takewhale-protocol",
+        reqwest::header::HeaderValue::from_static("1"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }

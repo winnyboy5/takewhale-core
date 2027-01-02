@@ -11,7 +11,7 @@
 //! shown goes through [`crate::output::scrub`], so no URL credential, token or
 //! query string reaches a person.
 
-use takewhale_protocol::http_error::{HttpError, HttpErrorKind};
+use takewhale_protocol::http_error::{HttpError, HttpErrorKind, ProtocolMismatch};
 
 /// What `main` prints for a failed command.
 #[derive(Debug, PartialEq, Eq)]
@@ -126,6 +126,15 @@ pub fn http_friendly(h: &HttpError) -> (&'static str, String) {
                 None => "The server hit a problem. Try again in a moment; if it keeps happening, tell the server admin.".into(),
             },
         ),
+        // #140: a 426 whose header named no other number (else the
+        // `ProtocolMismatch` above it in the chain speaks first).
+        HttpErrorKind::Other if h.status == 426 => (
+            "protocol_mismatch",
+            format!(
+                "This Takewhale and the server use different protocol versions. {}",
+                reason.unwrap_or("Upgrade the older of the two.")
+            ),
+        ),
         HttpErrorKind::Other if h.status == 413 => (
             "too_large",
             "The server refuses an upload this large, so trying again will not help. Ask the server admin to raise the upload limit.".into(),
@@ -135,6 +144,24 @@ pub fn http_friendly(h: &HttpError) -> (&'static str, String) {
             "The server could not complete the request. Try again in a moment.".into(),
         ),
     }
+}
+
+/// #140: this client and the server speak different protocol versions.
+fn protocol_friendly(m: &ProtocolMismatch) -> (&'static str, String) {
+    let ours = takewhale_protocol::PROTOCOL_VERSION;
+    let theirs = match m.server {
+        Some(n) => format!("protocol {n}"),
+        None => "an older protocol".to_owned(),
+    };
+    let side = if m.client_is_older() {
+        "Upgrade Takewhale on this computer."
+    } else {
+        "Upgrade the server."
+    };
+    (
+        "protocol_mismatch",
+        format!("This Takewhale speaks protocol {ours} and the server speaks {theirs}. {side}"),
+    )
 }
 
 /// `host:port` of the URL a failed request used, without credentials or query.
@@ -154,7 +181,12 @@ pub fn friendly(err: &anyhow::Error) -> Option<Friendly> {
     if crate::output::error_code(err) != "error" {
         return None;
     }
-    let found = err.chain().find_map(|c| {
+    // #140: `fail` attaches a 426's mismatch as anyhow context, which only
+    // anyhow's own downcast finds (the chain shows the context wrapper).
+    let mismatch = err
+        .downcast_ref::<ProtocolMismatch>()
+        .map(protocol_friendly);
+    let found = mismatch.or_else(|| err.chain().find_map(|c| {
         if let Some(h) = c.downcast_ref::<HttpError>() {
             return Some(http_friendly(h));
         }
@@ -184,7 +216,7 @@ pub fn friendly(err: &anyhow::Error) -> Option<Friendly> {
             });
         }
         None
-    });
+    }));
     let (code, message) = found.or_else(|| {
         takewhale_versioning::is_damaged_data(err).then(|| {
             (
