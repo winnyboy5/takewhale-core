@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Prompts with no terminal say what to do (#116).** The password, username,
+  config secret, recovery code and passphrase prompts used to fail with a bare
+  "not a terminal". They now stop with "Not a terminal" and name the flag,
+  variable or `--machine --secret-stdin` to use instead. Piped stdin into
+  `auth` still works.
+
 ## [v0.9.1-rc.1] - unreleased (release candidate)
 
 ### Fixed

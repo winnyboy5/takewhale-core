@@ -1267,6 +1267,7 @@ pub use rechunk::{RECHUNK_PREFIX, Rechunk, Rechunked, clean_stale_rechunk_dirs};
 pub(crate) mod locks;
 pub(crate) mod packs;
 pub(crate) mod pull;
+pub use pull::StoredAsDifference;
 pub(crate) mod push;
 pub(crate) mod transfer;
 

@@ -375,8 +375,11 @@ test('S-12 Remote files: browse, preview, download a small and a large file', as
   await rec.step('Version picker: look-dev', async () => { await page.locator('.field').filter({ has: page.locator('label', { hasText: /^Version$/ }) }).locator('.trigger').click(); await page.waitForTimeout(400); rec.note(`version options: ${JSON.stringify(await page.getByRole('option').allInnerTexts())}`); await page.getByRole('option', { name: /look-dev/ }).first().click(); await page.waitForTimeout(2500); await page.getByLabel('Folder path').getByRole('button').first().click().catch(() => {}); await page.waitForTimeout(1200); await page.getByRole('button', { name: 'Open folder art' }).click().catch(() => {}); await page.waitForTimeout(1500) })
   r = await rows()
   rec.check(r.some((x) => x.startsWith('look.ai')), 'on look-dev the file that only exists there is listed', JSON.stringify(r))
-  const dl = await rec.cli(out, ['download', 'art/photo.jpeg', '--remote', 'origin', '-C', k.repo], { env: NOKEY })
-  rec.note(`CLI download twin: exit ${dl.code} ${flat(dl.stdout + dl.stderr).slice(0, 300)} | files now ${walk(out, () => false).concat(walk(k.repo).filter((f) => /photo\.jpeg$/.test(f))).map((f) => f.split(/[\\/]/).slice(-2).join('/')).join(', ')}`)
+  // #272: the full server URL makes `download` ask the server (a repo path is served from local history).
+  const dlFile = join(out, 'photo.jpeg')
+  const dl = await rec.cli(out, ['download', `${s.url('files')}/art/photo.jpeg`, '-o', dlFile, '--force'], { env: NOKEY })
+  rec.note(`CLI download twin: exit ${dl.code} ${flat(dl.stdout + dl.stderr).slice(0, 300)}`)
+  rec.check(dl.code === 0 && existsSync(dlFile) && (await sha256(dlFile)) === (await corpus(P1)), 'the CLI downloads art/photo.jpeg from the server by URL, equal to the original by hash', flat(dl.stdout + dl.stderr).slice(-200))
 
   const big = ensureBig((s) => rec.note(s))
   const bigFiles = existsSync(join(big, '.takewhale')) ? walk(big).map((f) => ({ f, n: statSync(f).size })).filter((x) => x.n > 1e9).sort((x, y) => x.n - y.n) : []

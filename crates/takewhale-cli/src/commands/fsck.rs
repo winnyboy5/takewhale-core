@@ -8,9 +8,11 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use console::style;
 use serde::Serialize;
+use takewhale_protocol::client::StoredAsDifference;
+use takewhale_versioning::fsck::DIFFERENCE_CHAIN_CAP;
 use takewhale_versioning::{
-    FsckChecker, FsckOptions, FsckRepair, IssueSeverity, QuarantineStatus, RefDatabase,
-    RepairOutcome, list_quarantine, sweep_quarantine,
+    FsckChecker, FsckOptions, FsckRepair, IssueSeverity, ObjectDatabase, QuarantineStatus,
+    RefDatabase, RepairOutcome, list_quarantine, sweep_quarantine,
 };
 
 use crate::output;
@@ -178,6 +180,8 @@ pub struct FsckIssueReport {
     pub oid: Option<String>,
     pub ref_name: Option<String>,
     pub repairable: bool,
+    /// `piece` or `object`: what `oid` is a copy of (#263).
+    pub role: Option<String>,
 }
 
 /// Emit the machine report for `fsck` / `verify`; exits 1 when unhealthy.
@@ -216,6 +220,7 @@ pub(super) fn emit_integrity(
                 oid: i.oid.map(|o| o.to_hex()),
                 ref_name: i.ref_name.clone(),
                 repairable: i.repairable,
+                role: i.role.map(|r| format!("{r:?}").to_lowercase()),
             })
             .collect(),
     })?;
@@ -261,6 +266,84 @@ fn describe_remote_error(remote: &str, e: &anyhow::Error) -> String {
     }
 }
 
+/// #265: name the files that need a missing or damaged object or piece,
+/// from any commit, and give `takewhale add --verify` for those in the
+/// working folder: it stores them again if they are the saved versions.
+async fn print_verify_hint(
+    repair: &FsckRepair,
+    repo_path: &std::path::Path,
+    report: &takewhale_versioning::FsckReport,
+) {
+    let oids: Vec<_> = report
+        .issues_by_severity(IssueSeverity::Error)
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.category,
+                takewhale_versioning::IssueCategory::MissingObject
+                    | takewhale_versioning::IssueCategory::ChecksumMismatch
+            )
+        })
+        .filter_map(|i| i.oid.map(|o| (o, i.pack.is_none())))
+        .collect();
+    let all: Vec<_> = oids.iter().map(|(o, _)| *o).collect();
+    let Ok(found) = repair.paths_referencing(&all).await else {
+        return;
+    };
+    // #262: a damaged pack entry is mended by `fsck --repair` (the pack as a
+    // whole); `add --verify` would leave the pack damaged, so only ids with
+    // another issue suggest it.
+    let verify: std::collections::HashSet<_> =
+        oids.iter().filter(|(_, v)| *v).map(|(o, _)| *o).collect();
+    let mut paths = std::collections::BTreeSet::new();
+    let mut verify_paths = std::collections::BTreeSet::new();
+    for (oid, files) in found {
+        for f in files {
+            if verify.contains(&oid) {
+                verify_paths.insert(f.path.clone());
+            }
+            paths.insert(f.path);
+        }
+    }
+    if paths.is_empty() {
+        return;
+    }
+    println!();
+    println!("Files that need the missing or damaged data:");
+    for p in &paths {
+        println!("    {p}");
+    }
+    let here: Vec<String> = verify_paths
+        .iter()
+        .filter(|p| repo_path.join(p).is_file())
+        .map(|p| shell_word(p))
+        .collect();
+    if !here.is_empty() {
+        // A path like `-x` would read as an option: `--` ends them.
+        let end = if here.iter().any(|p| p.starts_with('-')) {
+            "-- "
+        } else {
+            ""
+        };
+        println!(
+            "{} If the files in the working folder are those versions, store them again with: {}",
+            style("💡").yellow(),
+            style(format!("takewhale add --verify {end}{}", here.join(" "))).cyan()
+        );
+    }
+}
+
+/// `p` as one word a POSIX shell reads back unchanged: as is when it holds
+/// only safe characters, else in single quotes (a `'` written `'\''`).
+fn shell_word(p: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "-_./+,:@%=".contains(c);
+    if !p.is_empty() && p.chars().all(safe) {
+        p.to_string()
+    } else {
+        format!("'{}'", p.replace('\'', "'\\''"))
+    }
+}
+
 /// A ref that repair removed (its commit was missing) comes back when the
 /// remote delivered that commit: the saved value under quarantine/refs is the
 /// pointer. The saved copy goes with it.
@@ -294,10 +377,59 @@ async fn restore_removed_refs(
         if refdb.write(&r).await.is_ok() {
             let _ = tokio::fs::remove_file(&saved).await;
             done.refs_removed.retain(|n| n != &name);
-            done.restored.push(oid);
+            done.restored
+                .push((takewhale_versioning::fsck::Role::Object, oid));
             note(&format!("Restored reference {name} from the remote."));
         }
     }
+}
+
+/// #264: the piece `id`, which the server holds only as a difference over
+/// `base_id`, rebuilt in memory and stored in full. Down the server's chain
+/// to a base that reads here or that the server holds whole (at most
+/// [`DIFFERENCE_CHAIN_CAP`] differences, none twice), then up again, one
+/// difference at a time, each result checked against its id. Only `id` is
+/// stored; the bases stay in memory. Holds at most one base, one difference
+/// and one result at a time.
+async fn rebuild_from_differences(
+    client: &takewhale_protocol::ProtocolClient,
+    odb: &ObjectDatabase,
+    repair: &FsckRepair,
+    id: takewhale_versioning::Oid,
+    base_id: takewhale_versioning::Oid,
+) -> Result<bool> {
+    let mut hops = vec![id];
+    let mut next = base_id;
+    let mut data = loop {
+        if hops.contains(&next) {
+            anyhow::bail!("the server's differences lead back to piece {next}");
+        }
+        if let Ok(d) = odb.get_chunk(&next).await
+            && takewhale_versioning::Oid::hash(&d) == next
+        {
+            break d;
+        }
+        match client.download_chunk(&next).await {
+            Ok(wire) => break odb.decode_wire_chunk(&next, wire).await?,
+            Err(e) => {
+                let Some(held) = e.downcast_ref::<StoredAsDifference>() else {
+                    return Err(e.context(format!("base {next} could not be fetched")));
+                };
+                if hops.len() >= DIFFERENCE_CHAIN_CAP {
+                    anyhow::bail!(
+                        "the server's chain of differences is longer than {DIFFERENCE_CHAIN_CAP}"
+                    );
+                }
+                hops.push(next);
+                next = held.base_id;
+            }
+        }
+    };
+    for hop in hops.iter().rev() {
+        let payload = client.download_chunk_delta(hop).await?;
+        data = odb.rebuild_chunk(hop, data, payload).await?;
+    }
+    repair.accept_rebuilt_piece(&id, data).await
 }
 
 /// Try to fetch what no local source could restore. Every failure is one
@@ -306,6 +438,7 @@ async fn restore_removed_refs(
 async fn restore_from_remote(
     repo_path: &std::path::Path,
     takewhale_dir: &std::path::Path,
+    storage: &std::sync::Arc<dyn takewhale_storage::StorageBackend>,
     repair: &FsckRepair,
     done: &mut RepairOutcome,
 ) {
@@ -364,12 +497,17 @@ async fn restore_from_remote(
         .await
         .ok()
         .and_then(|h| h.target);
-    let mut branches: Vec<String> = refs
+    // The server's id for each branch: the download asks for that id and
+    // records it as unfinished until it arrives whole (#260).
+    let mut branches: Vec<(String, takewhale_versioning::Oid)> = refs
         .iter()
         .filter(|r| r.name.starts_with("refs/heads/"))
-        .map(|r| r.name.clone())
+        .filter_map(|r| {
+            let oid = takewhale_versioning::Oid::from_hex(&r.oid).ok()?;
+            Some((r.name.clone(), oid))
+        })
         .collect();
-    branches.sort_by_key(|b| Some(b) != current.as_ref());
+    branches.sort_by_key(|(b, _)| Some(b) != current.as_ref());
 
     let Some(odb) = repair.odb() else { return };
     let refdb = RefDatabase::new(takewhale_dir);
@@ -383,8 +521,17 @@ async fn restore_from_remote(
     };
     // Then a quarantined piece was perhaps never asked for.
     let mut download_failed = false;
-    for branch in branches {
-        match client.pull_streaming(&odb, &branch, vec![]).await {
+    // The ids the server was asked for (#263): only of those can it be said
+    // that it did not have a good copy.
+    let mut asked: std::collections::HashSet<takewhale_versioning::Oid> =
+        std::collections::HashSet::new();
+    for (_, tip) in branches {
+        if let Err(e) = crate::repo::mark_incoming(repo_path, &[tip]) {
+            note(&format!("{e:#}"));
+            download_failed = true;
+            break;
+        }
+        match client.pull_streaming(&odb, &tip, vec![]).await {
             Ok(chunked) if !chunked.is_empty() => {
                 if let Err(e) = client
                     .download_chunked_objects(&odb, &chunked, |_, _, _| {})
@@ -402,6 +549,24 @@ async fn restore_from_remote(
                 break;
             }
         }
+        crate::repo::finish_incoming(repo_path, storage, &odb, &[tip]).await;
+        // A file the branch needs came with it, if the server had it.
+        asked.extend(done.lost.iter().map(|(_, oid, _)| *oid));
+        // A quarantined version, folder or manifest names no file: it was
+        // asked for when the branch reaches it. The walk keeps ids it could
+        // not read, so one the server did not send is found too.
+        let unasked: Vec<takewhale_versioning::Oid> = done
+            .quarantined
+            .iter()
+            .map(|(_, oid)| *oid)
+            .filter(|oid| !asked.contains(oid))
+            .collect();
+        if !unasked.is_empty()
+            && let Ok(reached) =
+                takewhale_versioning::walk_reachable(&odb, [tip], &Default::default()).await
+        {
+            asked.extend(unasked.into_iter().filter(|oid| reached.contains(oid)));
+        }
         repair.mark_healed(done).await;
         restore_removed_refs(&refdb, &odb, done).await;
         if done.lost_oids().is_empty() && done.refs_removed.is_empty() {
@@ -409,16 +574,48 @@ async fn restore_from_remote(
         }
     }
     // A difference kept in place gets its missing base, or is replaced by the
-    // piece itself, if the server has it.
+    // piece itself, if the server has it. A file difference asks for its
+    // base by id (#263).
     let mut unfetched = Vec::new();
-    for oid in done.kept.clone() {
-        for id in repair.wanted_pieces(done, &oid).await {
-            if repair.reads_back(done, &oid).await {
+    for target in done.kept.clone() {
+        let oid = target.1;
+        let bases = repair.wanted_objects(&target).await;
+        if !bases.is_empty() {
+            asked.extend(bases.iter().copied().chain([oid]));
+            if let Err(e) = client.fetch_missing_objects(&odb, &bases).await {
+                let why = describe_remote_error(&name, &e);
+                note(&format!("Objects could not be fetched: {why}"));
+                unfetched.push(oid);
+                unfetched.extend(bases);
+            }
+            continue;
+        }
+        for id in repair.wanted_pieces(&target).await {
+            if repair.reads_back(&target).await {
                 break;
             }
+            asked.extend([oid, id]);
             let wire = match client.download_chunk(&id).await {
                 Ok(wire) => wire,
                 Err(e) => {
+                    // #264: held there only as a difference.
+                    if let Some(held) = e.downcast_ref::<StoredAsDifference>() {
+                        let rebuilt =
+                            rebuild_from_differences(&client, &odb, repair, held.id, held.base_id);
+                        match rebuilt.await {
+                            Ok(true) => {}
+                            Ok(false) => done
+                                .errors
+                                .push(format!("{id}: rebuilt but could not be stored")),
+                            Err(e) => {
+                                note(&format!(
+                                    "Piece {id} could not be rebuilt from the server's differences: {e:#}"
+                                ));
+                                unfetched.extend([oid, id]);
+                            }
+                        }
+                        continue;
+                    }
                     let absent = e
                         .downcast_ref::<takewhale_protocol::http_error::HttpError>()
                         .is_some_and(|h| h.status == 404);
@@ -438,7 +635,7 @@ async fn restore_from_remote(
     }
     repair.mark_healed(done).await;
     let mut without = done.lost_oids();
-    without.retain(|o| !unfetched.contains(o));
+    without.retain(|o| asked.contains(o) && !unfetched.contains(o));
     if !without.is_empty() && !download_failed {
         note(&format!(
             "The server for '{name}' did not have a good copy of {} object(s).",
@@ -488,9 +685,12 @@ impl FsckCmd {
             FsckChecker::new_with_refdb(storage.clone(), Some(refdb)).with_repo_root(&repo_path);
 
         // BUG-006: a branch whose commit is now here is no longer "not
-        // downloaded yet". A dry run changes nothing.
+        // downloaded yet". #260: a download left unfinished is cleared only
+        // by a walk from its own tip (the check below starts from refs and
+        // never sees a cut tip). A dry run changes nothing.
         if !self.dry_run {
-            crate::repo::prune_lazy_refs(&repo_path, &checker.odb()).await;
+            crate::repo::finish_incoming(&repo_path, &storage, &checker.odb(), &[]).await;
+            crate::repo::prune_lazy_refs(&repo_path, &storage, &checker.odb()).await;
         }
 
         // Configure options
@@ -542,6 +742,9 @@ impl FsckCmd {
                 .repair(&report, self.dry_run)
                 .await
                 .context("Repair failed")?;
+            if !done.quarantined.is_empty() {
+                crate::repo::forget_held(&repo_path);
+            }
 
             // Last source before giving up: the remote.
             if !self.dry_run
@@ -550,10 +753,32 @@ impl FsckCmd {
                     || !done.kept.is_empty()
                     || !done.refs_removed.is_empty())
             {
-                restore_from_remote(&repo_path, &takewhale_dir, &repair, &mut done).await;
+                restore_from_remote(&repo_path, &takewhale_dir, &storage, &repair, &mut done).await;
             } else if self.dry_run && !done.unrestorable_files.is_empty() && !output::machine_mode()
             {
                 println!("(A configured remote would be tried before these are given up.)");
+            }
+            // #262: a damaged pack that waited for what the remote sent is
+            // mended now, in the same run.
+            let waiting = report
+                .repairable_issues()
+                .iter()
+                .filter_map(|i| i.pack.as_deref())
+                .any(|k| !done.packs_mended.iter().any(|m| m == k));
+            if !self.dry_run && waiting {
+                let again = FsckChecker::new_with_refdb(
+                    storage.clone(),
+                    Some(RefDatabase::new(&takewhale_dir)),
+                )
+                .with_repo_root(&repo_path)
+                .check(self.build_options())
+                .await
+                .context("Failed to re-check after the remote")?;
+                let later = repair
+                    .repair(&again, false)
+                    .await
+                    .context("Repair failed")?;
+                done.absorb(later);
             }
 
             // Never claim a repair the repository does not bear out: check
@@ -625,6 +850,13 @@ impl FsckCmd {
             }
         }
 
+        if report.has_errors() && !self.quiet() {
+            let paths = FsckRepair::new(storage.clone())
+                .with_odb(checker.odb())
+                .with_refdb(RefDatabase::new(&takewhale_dir));
+            print_verify_hint(&paths, &repo_path, &report).await;
+        }
+
         // Exit with error if critical issues found, or a file is lost
         let unrestorable = outcome
             .as_ref()
@@ -682,8 +914,11 @@ impl FsckCmd {
             return Ok(());
         }
 
-        // Name the files before the evidence goes.
-        let oids: Vec<_> = entries.iter().filter_map(|e| e.oid).collect();
+        // Name the files before the evidence goes (#262: a pack names its ids).
+        let oids: Vec<_> = entries
+            .iter()
+            .flat_map(|e| e.oid.into_iter().chain(e.ids.iter().copied()))
+            .collect();
         let repair = FsckRepair::new(storage)
             .with_odb(checker.odb())
             .with_refdb(RefDatabase::new(takewhale_dir));
@@ -747,6 +982,9 @@ impl FsckCmd {
             tokio::fs::remove_file(&e.path)
                 .await
                 .with_context(|| format!("deleting {}", e.path.display()))?;
+            if let Some(ids) = &e.ids_file {
+                let _ = tokio::fs::remove_file(ids).await;
+            }
         }
         // Only the listed (and confirmed) files were deleted. Folders go only
         // if now empty, deepest first; anything else in there stays.
@@ -1066,5 +1304,15 @@ mod tests {
             let e = takewhale_protocol::http_error::http_error("GET", "/info/refs", status, "");
             assert!(text(anyhow::Error::new(e)).contains("refused the login"));
         }
+    }
+
+    #[test]
+    fn hint_paths_read_back_as_one_word() {
+        assert_eq!(shell_word("dir/big.bin"), "dir/big.bin");
+        assert_eq!(shell_word("-x.bin"), "-x.bin");
+        assert_eq!(shell_word("a b.bin"), "'a b.bin'");
+        assert_eq!(shell_word("$HOME.bin"), "'$HOME.bin'");
+        assert_eq!(shell_word("it's \"x\".bin"), "'it'\\''s \"x\".bin'");
+        assert_eq!(shell_word("`x`"), "'`x`'");
     }
 }

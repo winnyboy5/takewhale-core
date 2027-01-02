@@ -451,7 +451,7 @@ pub async fn upload_manifest(
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
     body: Bytes,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, Response> {
     // Check write permission
     check_permission(
         auth_user.as_deref(),
@@ -459,11 +459,25 @@ pub async fn upload_manifest(
         state.is_auth_enabled(),
         &state.grants,
         &repo,
-    )?;
+    )
+    .map_err(IntoResponse::into_response)?;
 
     if !is_valid_hex_id(&oid) {
         tracing::warn!(repo = %repo, oid = %oid, "Rejecting upload_manifest: oid is not a 64-char hex id");
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
+
+    // #263: a manifest made by 0.9.x (`MGCM`, version 1, no checksum) is
+    // never stored: this version reads only the new format. Only the header
+    // is looked at; the wire carries plain manifests.
+    if body.len() > 4 && body[..4] == *b"MGCM" && body[4] == 1 {
+        tracing::warn!(repo = %repo, oid = %oid, "Rejecting upload_manifest: made by 0.9.x");
+        return Err((
+            StatusCode::BAD_REQUEST,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            r#"{"kind":"old_manifest_format","message":"this manifest was made by Takewhale 0.9.x; create the project again with this version"}"#,
+        )
+            .into_response());
     }
 
     tracing::debug!(
@@ -477,11 +491,13 @@ pub async fn upload_manifest(
     let repo_path = state.repos_dir.join(&repo);
     if !repo_path.exists() {
         tracing::warn!(repo = %repo, "Repository not found");
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into_response());
     }
 
     // Create storage backend
-    let storage = get_or_init_storage(&state, &repo_path).await?;
+    let storage = get_or_init_storage(&state, &repo_path)
+        .await
+        .map_err(IntoResponse::into_response)?;
 
     // Store manifest, sealed if this repository is encrypted.
     //
@@ -492,14 +508,15 @@ pub async fn upload_manifest(
     // in the clear on the server hands an attacker with the bucket the
     // filename and a confirmation oracle for content they can guess.
     let manifest_key = format!("manifests/{}", oid);
-    let compressor = crate::handlers::repo_compressor(&state, &repo_path)?;
+    let compressor = crate::handlers::repo_compressor(&state, &repo_path)
+        .map_err(IntoResponse::into_response)?;
     let to_store = compressor.seal_bytes(body.to_vec()).map_err(|e| {
         tracing::error!(oid = %oid, error = %e, "Failed to seal manifest");
-        StatusCode::INTERNAL_SERVER_ERROR
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
     })?;
     storage.put(&manifest_key, &to_store).await.map_err(|e| {
         tracing::error!(oid = %oid, error = %e, "Failed to store manifest");
-        StatusCode::INTERNAL_SERVER_ERROR
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
     })?;
 
     tracing::debug!(oid = %oid, "Manifest stored successfully");
@@ -2870,6 +2887,46 @@ mod j6_path_traversal_tests {
         .await;
 
         assert_eq!(result, Err(StatusCode::BAD_REQUEST));
+    }
+
+    /// #263: a manifest made by 0.9.x is refused with a code a client can
+    /// read, and nothing is stored; the new format is stored.
+    #[tokio::test]
+    async fn upload_manifest_refuses_the_old_format() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = "test-repo".to_string();
+        tokio::fs::create_dir_all(tmp.path().join(&repo))
+            .await
+            .unwrap();
+        let state = Arc::new(AppState::new(tmp.path().to_path_buf()));
+        let manifest = takewhale_versioning::ChunkManifest::from_chunks(Vec::new(), None);
+        let new = manifest.to_bytes().unwrap();
+        let mut old = new[..new.len() - 32].to_vec();
+        old[4] = 1;
+        let id = "ab".repeat(32);
+        for (bytes, stored) in [(old, false), (new, true)] {
+            let result = upload_manifest(
+                Path((repo.clone(), id.clone())),
+                State(Arc::clone(&state)),
+                None,
+                Bytes::from(bytes),
+            )
+            .await;
+            match result {
+                Ok(code) => assert!(stored && code == StatusCode::OK),
+                Err(resp) => {
+                    assert!(!stored);
+                    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+                    let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+                    assert!(String::from_utf8_lossy(&body).contains("old_manifest_format"));
+                }
+            }
+            let storage = get_or_init_storage(&state, &tmp.path().join(&repo))
+                .await
+                .unwrap();
+            let there = storage.exists(&format!("manifests/{id}")).await.unwrap();
+            assert_eq!(there, stored);
+        }
     }
 }
 

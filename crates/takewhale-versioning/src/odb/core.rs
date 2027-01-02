@@ -55,7 +55,7 @@ fn sealing_compressor_if_keyed() -> Option<Arc<SmartCompressor>> {
 
 /// Same durability as `LocalBackend::put` (write access: `sync_all` needs it
 /// on Windows).
-async fn sync_file(path: &std::path::Path) -> std::io::Result<()> {
+pub(super) async fn sync_file(path: &std::path::Path) -> std::io::Result<()> {
     tokio::fs::OpenOptions::new()
         .write(true)
         .open(path)
@@ -392,6 +392,22 @@ impl ObjectDatabase {
         }
     }
 
+    /// Whether a loose chunk's stored bytes may go into a pack: only bytes
+    /// that hash to the id. Damaged or in-doubt bytes stay loose (#263).
+    async fn chunk_packs(&self, chunk_id: &Oid, compressed: &[u8]) -> bool {
+        match self.chunk_hashes_to_id(chunk_id, compressed).await {
+            super::chunks::ChunkBytes::Good => true,
+            super::chunks::ChunkBytes::Bad => {
+                warn!(chunk_id = %chunk_id, "Loose chunk does not hash to its id; not packing");
+                false
+            }
+            super::chunks::ChunkBytes::InDoubt(e) => {
+                warn!(chunk_id = %chunk_id, error = %format!("{e:#}"), "Loose chunk could not be checked; not packing");
+                false
+            }
+        }
+    }
+
     /// The age of `key` is now renewed, or young enough that it need not be.
     async fn fresh(&self, key: &str) -> bool {
         if self.storage.touch(key).await {
@@ -426,7 +442,7 @@ impl ObjectDatabase {
             return Err(e);
         }
         if matches!(reuse, Reuse::Broken) {
-            self.storage.delete(&format!("deltas/{key}.meta")).await?;
+            self.drop_blob_difference(oid).await?;
         }
         Ok(())
     }
@@ -489,7 +505,23 @@ impl ObjectDatabase {
         let mut seen = HashSet::new();
         while seen.insert(current) {
             let hex = current.to_hex();
-            if self.storage.exists(&format!("manifests/{hex}")).await? {
+            let manifest_key = format!("manifests/{hex}");
+            if self.storage.exists(&manifest_key).await? {
+                // #265: a manifest is only as good as its pieces. Keys only:
+                // no piece bytes are read.
+                let bytes = self.storage.get(&manifest_key).await?;
+                let manifest =
+                    super::chunks::open_manifest(self.smart_compressor.as_deref(), &bytes)
+                        .and_then(|data| crate::chunking::ChunkManifest::from_bytes(&data));
+                let Ok(manifest) = manifest else {
+                    return Ok(false);
+                };
+                let mut seen = HashSet::new();
+                for chunk in &manifest.chunks {
+                    if seen.insert(chunk.id) && !self.chunk_readable(&chunk.id).await? {
+                        return Ok(false);
+                    }
+                }
                 return Ok(true);
             }
             let meta_key = format!("deltas/{hex}.meta");
@@ -612,6 +644,45 @@ impl ObjectDatabase {
         }
         self.invalidate_cache(&oid).await;
         Ok(oid)
+    }
+
+    /// #265, `add --verify`: store `data` again over a stored copy of it that
+    /// does not read back. Like [`Self::rewrite`], but the full copy must
+    /// read back before a difference filed under the id is removed, so
+    /// nothing that still serves leaves first. A loose copy is read before a
+    /// packed one, so this also covers a bad packed copy.
+    pub async fn store_again(&self, data: &[u8]) -> anyhow::Result<Oid> {
+        let oid = Oid::hash(data);
+        let stored = match &self.smart_compressor {
+            Some(smart) => smart.compress_typed(data, CompressionObjectType::Unknown)?,
+            None => self.compressor.compress(data)?,
+        };
+        self.storage.put(&oid.to_hex(), &stored).await?;
+        drop(stored);
+        self.invalidate_cache(&oid).await;
+        let back = self.read_stored(&oid).await?;
+        anyhow::ensure!(
+            Oid::hash(&back) == oid,
+            "{oid} was stored again but does not read back"
+        );
+        drop(back);
+        self.drop_blob_difference(&oid).await?;
+        self.invalidate_cache(&oid).await;
+        Ok(oid)
+    }
+
+    /// Remove the difference filed under `oid`, once a full copy is stored.
+    /// The `.meta` goes first, so a failed delete cannot leave one that
+    /// points at nothing; a payload left without it is not read, and `fsck`
+    /// reports it.
+    async fn drop_blob_difference(&self, oid: &Oid) -> anyhow::Result<()> {
+        let hex = oid.to_hex();
+        for key in [format!("deltas/{hex}.meta"), format!("deltas/{hex}")] {
+            if self.storage.exists(&key).await? {
+                self.storage.delete(&key).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Write an object with smart compression based on filename
@@ -1233,9 +1304,7 @@ impl ObjectDatabase {
         let mut legacy_packed_chunk_oids = Vec::new();
         for chunk_id in legacy_chunks_to_pack {
             match self.get_compressed_chunk(chunk_id).await {
-                Ok(compressed) if !self.chunk_hashes_to_id(chunk_id, &compressed).await => {
-                    warn!(chunk_id = %chunk_id, "Loose chunk does not hash to its id; not packing");
-                }
+                Ok(compressed) if !self.chunk_packs(chunk_id, &compressed).await => {}
                 Ok(compressed) => {
                     total_original_size += compressed.len() as u64;
                     pack_writer
@@ -1388,7 +1457,7 @@ impl ObjectDatabase {
     /// crashed run (older than an hour: a run still in progress is younger)
     /// are removed first from the store's own directory only: the system temp
     /// dir is shared with other repositories and programs.
-    async fn prepare_staging_dir(&self) -> anyhow::Result<std::path::PathBuf> {
+    pub(super) async fn prepare_staging_dir(&self) -> anyhow::Result<std::path::PathBuf> {
         let Some(dir) = self.storage.staging_dir() else {
             return Ok(std::env::temp_dir());
         };
@@ -1463,8 +1532,7 @@ impl ObjectDatabase {
                     continue;
                 }
             };
-            if !self.chunk_hashes_to_id(chunk_id, &compressed).await {
-                warn!(chunk_id = %chunk_id, "Loose chunk does not hash to its id; not packing");
+            if !self.chunk_packs(chunk_id, &compressed).await {
                 continue;
             }
 

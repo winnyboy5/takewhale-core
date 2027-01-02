@@ -315,7 +315,8 @@ impl PullCmd {
                     }
                 }
             }
-            crate::repo::write_tracking_refs(&refdb, &repo_root, &odb, &tracking_refs).await?;
+            crate::repo::write_tracking_refs(&refdb, &repo_root, &storage, &odb, &tracking_refs)
+                .await?;
 
             if !self.quiet() && tracking_refs_updated > 0 {
                 println!(
@@ -336,8 +337,11 @@ impl PullCmd {
                 // BUG-008 guard: matching OIDs are insufficient if the object
                 // isn't actually in the local ODB (can happen when a branch
                 // was fetched into a tracking ref but its objects were never
-                // downloaded — clone ships only default-branch objects).
-                let have_object = odb.exists(local).await.unwrap_or(false);
+                // downloaded — clone ships only default-branch objects). #260:
+                // nor when a cut download left it without its history.
+                let have_object = crate::repo::is_held(&repo_root, &storage, &odb, local)
+                    .await
+                    .unwrap_or(false);
                 if have_object {
                     // STEP 1 leaves the pulled branch's tracking ref to the
                     // post-download write (#95), which this early return skips.
@@ -398,7 +402,7 @@ impl PullCmd {
             // pull. Sending every local tip (branches, tags, remote tracking
             // refs) lets the server prune anything we already have from the
             // pack walk — not just the current branch's tip.
-            let local_have = collect_local_have(&refdb, &odb).await;
+            let local_have = collect_local_have(&refdb, &repo_root, &storage, &odb).await;
 
             // Pull using streaming protocol (memory-efficient for large files)
             // Pass local OIDs to avoid downloading objects we already have
@@ -409,7 +413,17 @@ impl PullCmd {
             // Shared `chunks.lock` from the first chunk-exists check to the last
             // manifest write; dropped before any auto-gc.
             let chunks_lock = crate::chunks_lock::shared(&repo_root).await?;
-            let chunked_oids = client.pull_streaming(&odb, &remote_ref, local_have).await?;
+            // One id for marker, request and tracking ref (#260): the one
+            // read at the top, not a second answer the server may have moved.
+            let wanted = remote_oid_check
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("Remote ref '{}' not found", remote_ref))
+                .and_then(|hex| {
+                    takewhale_versioning::Oid::from_hex(hex)
+                        .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))
+                })?;
+            crate::repo::mark_incoming(&repo_root, &[wanted])?;
+            let chunked_oids = client.pull_streaming(&odb, &wanted, local_have).await?;
 
             if !self.quiet() {
                 if chunked_oids.is_empty() {
@@ -475,6 +489,7 @@ impl PullCmd {
                 }
             }
             drop(chunks_lock);
+            crate::repo::finish_incoming(&repo_root, &storage, &odb, &[wanted]).await;
 
             // Reuse remote OID fetched at the top of the function (L180)
             // instead of making a second get_refs() HTTP call.
@@ -504,7 +519,7 @@ impl PullCmd {
                 );
                 refdb.write(&tracking_ref).await?;
                 // The branch is downloaded now: fsck is strict about it again.
-                crate::repo::prune_lazy_refs(&repo_root, &odb).await;
+                crate::repo::prune_lazy_refs(&repo_root, &storage, &odb).await;
 
                 if self.verbose() {
                     println!(

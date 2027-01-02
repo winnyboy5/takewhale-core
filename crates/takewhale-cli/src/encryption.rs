@@ -957,6 +957,13 @@ fn prompt_passphrase(confirm: bool) -> Result<SecretString> {
         return Ok(SecretString::from(line.to_string()));
     }
     crate::output::ensure_interactive("encryption passphrase")?;
+    // At `key init` a key file can stand in for the passphrase; a repository
+    // already wrapped with a passphrase can only be opened with it.
+    crate::output::require_prompt(&if confirm {
+        format!("set {KEYFILE_ENV} to a key file, or use --machine --secret-stdin")
+    } else {
+        "send the passphrase on stdin with --machine --secret-stdin".to_string()
+    })?;
     let mut prompt = dialoguer::Password::new().with_prompt("Encryption passphrase");
     if confirm {
         prompt = prompt.with_confirmation("Confirm passphrase", "Passphrases don't match");
@@ -1031,6 +1038,429 @@ fn render(stored: &StoredKey) -> Result<String> {
 /// ACL weakens a defence rather than exposing the key.
 fn restrict_permissions(path: &Path) {
     takewhale_security::fsperm::restrict_to_owner_or_warn(path);
+}
+
+// ---- #274: does the key open this repository's objects? -------------------
+//
+// The fingerprint in the key file only proves the file is whole: another
+// project's key file carries its own matching fingerprint. Nothing else ties a
+// key to a store, so the stored objects are asked. Without this, every sealed
+// object reads as damaged, `fsck --repair` moves healthy data out, and `add`,
+// `commit` or `pull` seal new objects under a second key.
+
+/// What the stored objects say about a repository key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCheck {
+    /// A sealed object opened: the key is this repository's.
+    Opens,
+    /// No sealed object was found to ask (an empty or unencrypted store).
+    NothingSealed,
+    /// `tried` sealed objects, none opened.
+    WrongKey { tried: usize },
+}
+
+/// Sealed objects that did not open, after the HEAD commit: in all, and per
+/// source.
+const KEY_SAMPLES: usize = 64;
+const KEY_SAMPLES_PER_SOURCE: usize = 32;
+/// Stored objects read after the HEAD commit, sealed or not, plus one per
+/// pack index. Objects that say nothing about the key (not sealed) cost a read
+/// too, so the slow path (HEAD missing or damaged) is bounded in every store.
+const KEY_READS: usize = 128;
+/// Pack trailer: index offset (u64 LE) + checksum. Index: count (u32 LE),
+/// then (oid 32, offset u64, length u32) per entry. See `pack.rs`.
+const PACK_TRAILER: u64 = 8 + 32;
+const PACK_INDEX_RECORD: usize = 32 + 8 + 4;
+/// `pack::PACK_HEADER_SIZE` (private there), and the smallest entry: type u8
+/// + size u32. Together they bound how many records a pack of a size can hold.
+const PACK_HEADER: u64 = 13;
+const PACK_ENTRY_MIN: u64 = 5;
+/// Index records read at a time when looking for the HEAD commit.
+const PACK_INDEX_SLICE: u64 = 1024;
+/// Loose objects sit at the top of the store under their hex id, with no
+/// folder of their own: listed one first character at a time. `c` and `d`
+/// last, as their listings also hold `chunks/`, `chunk-deltas/`, `deltas/`.
+const LOOSE_PREFIXES: [&str; 16] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "e", "f", "c", "d",
+];
+
+/// Set once this process has seen its key open the store.
+static KEY_OPENS_STORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+enum Probe {
+    Opened,
+    Broken,
+    /// Not sealed, or failed for a reason that says nothing about the key.
+    NoEvidence,
+}
+
+fn probe(key: &EncryptionKey, bytes: &[u8]) -> Probe {
+    use takewhale_security::encryption::EncryptionError as E;
+    if !envelope::is_sealed(bytes) {
+        return Probe::NoEvidence;
+    }
+    match envelope::open(key, bytes) {
+        Ok(_) => Probe::Opened,
+        Err(E::DecryptionFailed(_) | E::InvalidCiphertext(_)) => Probe::Broken,
+        Err(_) => Probe::NoEvidence,
+    }
+}
+
+/// The samples after the HEAD commit: `broken` sealed objects that did not
+/// open, `asked` of them in the current source, `reads` in all.
+struct Sampler<'k> {
+    key: &'k EncryptionKey,
+    broken: usize,
+    asked: usize,
+    reads: usize,
+}
+
+impl Sampler<'_> {
+    /// Nothing more to read: enough broken samples, or the read budget spent.
+    fn done(&self) -> bool {
+        self.broken >= KEY_SAMPLES || self.reads >= KEY_READS
+    }
+
+    /// Nothing more to read from the current source.
+    fn full(&self) -> bool {
+        self.done() || self.asked >= KEY_SAMPLES_PER_SOURCE
+    }
+
+    /// Objects the current source may still be read for.
+    fn left(&self) -> usize {
+        (KEY_SAMPLES_PER_SOURCE.saturating_sub(self.asked))
+            .min(KEY_SAMPLES.saturating_sub(self.broken))
+            .min(KEY_READS.saturating_sub(self.reads))
+    }
+
+    /// One read spent; did its bytes open? A sealed object that did not is
+    /// counted.
+    fn ask(&mut self, bytes: Option<Vec<u8>>) -> bool {
+        self.reads += 1;
+        match bytes.as_deref().map(|b| probe(self.key, b)) {
+            Some(Probe::Opened) => return true,
+            Some(Probe::Broken) => {
+                self.broken += 1;
+                self.asked += 1;
+            }
+            Some(Probe::NoEvidence) | None => {}
+        }
+        false
+    }
+
+    /// Ask the objects at `keys` until one opens or the source is full.
+    async fn ask_keys(
+        &mut self,
+        storage: &dyn takewhale_storage::StorageBackend,
+        keys: impl IntoIterator<Item = String>,
+    ) -> bool {
+        for k in keys {
+            if self.full() {
+                break;
+            }
+            if self.ask(storage.get(&k).await.ok()) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Pack keys, object packs (`packs/pack-*`) first; sidecars left out.
+async fn pack_keys(storage: &dyn takewhale_storage::StorageBackend) -> Result<Vec<String>> {
+    let mut keys: Vec<String> = storage
+        .list_objects("packs/")
+        .await
+        .context("listing packs to check the encryption key")?
+        .into_iter()
+        .filter(|k| !k.ends_with(".jsonl"))
+        .collect();
+    keys.sort_by_key(|k| !k.starts_with("packs/pack-"));
+    Ok(keys)
+}
+
+/// A pack's index: (offset of its first record, record count). The bytes come
+/// from the store, so a damaged trailer must not make a reader take the whole
+/// pack: the index must end exactly at the trailer, and hold no more records
+/// than the entries before it could fill. `None` for anything else.
+async fn pack_index(
+    storage: &dyn takewhale_storage::StorageBackend,
+    pack: &str,
+) -> Option<(u64, u64)> {
+    let size = storage.head(pack).await.ok()??;
+    let end = size.checked_sub(PACK_TRAILER)?;
+    let off = storage.get_range(pack, end, 8).await.ok()?;
+    let off = u64::from_le_bytes(off.get(..8)?.try_into().ok()?);
+    if off < PACK_HEADER || off.checked_add(4)? > end {
+        return None;
+    }
+    let count = storage.get_range(pack, off, 4).await.ok()?;
+    let count = u64::from(u32::from_le_bytes(count.get(..4)?.try_into().ok()?));
+    let records = count.checked_mul(PACK_INDEX_RECORD as u64)?;
+    (end - off - 4 == records && count <= (off - PACK_HEADER) / PACK_ENTRY_MIN)
+        .then_some((off + 4, count))
+}
+
+/// Up to `n` index records of `pack`, starting at record `from`.
+async fn index_records(
+    storage: &dyn takewhale_storage::StorageBackend,
+    pack: &str,
+    first: u64,
+    from: u64,
+    n: u64,
+) -> Option<Vec<u8>> {
+    let rec = PACK_INDEX_RECORD as u64;
+    storage
+        .get_range(pack, first + from * rec, n * rec)
+        .await
+        .ok()
+}
+
+/// (oid, offset, length) of one index record.
+fn index_record(r: &[u8]) -> Option<(&[u8], u64, u32)> {
+    let offset = u64::from_le_bytes(r.get(32..40)?.try_into().ok()?);
+    let len = u32::from_le_bytes(r.get(40..44)?.try_into().ok()?);
+    Some((r.get(..32)?, offset, len))
+}
+
+/// The stored bytes of a packed entry, without its header: what is sealed.
+async fn packed_payload(
+    storage: &dyn takewhale_storage::StorageBackend,
+    pack: &str,
+    offset: u64,
+    len: u32,
+) -> Option<Vec<u8>> {
+    let mut entry = storage.get_range(pack, offset, len as u64).await.ok()?;
+    let header = if entry.starts_with(b"DELTA") {
+        5 + 32
+    } else {
+        5
+    };
+    (entry.len() > header).then(|| {
+        entry.drain(..header);
+        entry
+    })
+}
+
+/// The HEAD commit's stored bytes, loose or packed. Only the error path
+/// (not loose) lists packs; one slice of one index is held at a time.
+async fn head_commit_bytes(
+    storage: &dyn takewhale_storage::StorageBackend,
+    head: &takewhale_versioning::Oid,
+    packs: &mut Option<Vec<String>>,
+) -> Result<Option<Vec<u8>>> {
+    if let Ok(bytes) = storage.get(&head.to_hex()).await {
+        return Ok(Some(bytes));
+    }
+    let keys = match packs {
+        Some(keys) => keys,
+        None => packs.insert(pack_keys(storage).await?),
+    };
+    for pack in keys.iter() {
+        let Some((first, count)) = pack_index(storage, pack).await else {
+            continue;
+        };
+        let mut from = 0;
+        while from < count {
+            let n = PACK_INDEX_SLICE.min(count - from);
+            let Some(slice) = index_records(storage, pack, first, from, n).await else {
+                break;
+            };
+            let found = slice
+                .chunks_exact(PACK_INDEX_RECORD)
+                .filter_map(index_record)
+                .find(|(oid, _, _)| *oid == &head.as_bytes()[..]);
+            if let Some((_, offset, len)) = found {
+                return Ok(packed_payload(storage, pack, offset, len).await);
+            }
+            from += n;
+        }
+    }
+    Ok(None)
+}
+
+/// Does `key` open this repository's stored objects?
+///
+/// The HEAD commit first: on the normal path one small read decides. When it
+/// is missing or does not open, other sealed objects: chunk manifests, the
+/// front of each pack index, `chunks/`, `deltas/`, `chunk-deltas/`, then loose
+/// objects. At most [`KEY_SAMPLES`] that do not open and [`KEY_READS`] reads
+/// in all; it stops at the first that opens (the key is right, and the HEAD
+/// commit is ordinary damage). Reads only; one object in memory at a time.
+pub async fn key_opens_store(
+    repo_root: &Path,
+    storage: &dyn takewhale_storage::StorageBackend,
+    key: &EncryptionKey,
+) -> Result<KeyCheck> {
+    let mut head_broken = 0usize;
+    let mut packs: Option<Vec<String>> = None;
+    let head = takewhale_versioning::RefDatabase::new(repo_root.join(".takewhale"))
+        .resolve("HEAD")
+        .await
+        .ok();
+    if let Some(head) = &head
+        && let Some(bytes) = head_commit_bytes(storage, head, &mut packs).await?
+    {
+        match probe(key, &bytes) {
+            Probe::Opened => return Ok(KeyCheck::Opens),
+            Probe::Broken => head_broken = 1,
+            Probe::NoEvidence => {}
+        }
+    }
+    let is_head = |oid: &[u8]| head.as_ref().is_some_and(|h| h.as_bytes()[..] == *oid);
+    let head_hex = head.as_ref().map(|h| h.to_hex());
+    let mut s = Sampler {
+        key,
+        broken: 0,
+        asked: 0,
+        reads: 0,
+    };
+    let opens = 'sample: {
+        // 1. Chunk manifests: loose, small, and their own listing.
+        if s.ask_keys(storage, storage.list_objects("manifests/").await?)
+            .await
+        {
+            break 'sample true;
+        }
+
+        // 2. Packed entries, from the front of each index: only as many
+        //    index records as are still wanted are read.
+        s.asked = 0;
+        if s.done() {
+            break 'sample false;
+        }
+        let keys = match packs {
+            Some(keys) => keys,
+            None => pack_keys(storage).await?,
+        };
+        for pack in &keys {
+            if s.full() {
+                break;
+            }
+            s.reads += 1;
+            let Some((first, count)) = pack_index(storage, pack).await else {
+                continue;
+            };
+            let want = count.min(s.left() as u64);
+            if want == 0 {
+                continue;
+            }
+            let Some(index) = index_records(storage, pack, first, 0, want).await else {
+                continue;
+            };
+            for (oid, offset, len) in index
+                .chunks_exact(PACK_INDEX_RECORD)
+                .filter_map(index_record)
+            {
+                if s.full() {
+                    break;
+                }
+                if !is_head(oid) && s.ask(packed_payload(storage, pack, offset, len).await) {
+                    break 'sample true;
+                }
+            }
+        }
+
+        // 3. The folders of objects sealed whole; `.meta` files are not.
+        for prefix in ["chunks/", "deltas/", "chunk-deltas/"] {
+            s.asked = 0;
+            if s.done() {
+                break 'sample false;
+            }
+            let keys = storage.list_objects(prefix).await?;
+            let keys = keys.into_iter().filter(|k| !k.ends_with(".meta"));
+            if s.ask_keys(storage, keys).await {
+                break 'sample true;
+            }
+        }
+
+        // 4. Loose objects, one listing per first hex digit, never the
+        //    whole store at once.
+        s.asked = 0;
+        let is_loose = |k: &String| {
+            k.len() == 64
+                && k.bytes().all(|b| b.is_ascii_hexdigit())
+                && Some(k.as_str()) != head_hex.as_deref()
+        };
+        for prefix in LOOSE_PREFIXES {
+            if s.full() {
+                break;
+            }
+            let keys = storage.list_objects(prefix).await?;
+            if s.ask_keys(storage, keys.into_iter().filter(is_loose)).await {
+                break 'sample true;
+            }
+        }
+        false
+    };
+    if opens {
+        return Ok(KeyCheck::Opens);
+    }
+    let tried = head_broken + s.broken;
+    tracing::debug!(tried, reads = s.reads, "#274: key check samples");
+    Ok(if tried == 0 {
+        KeyCheck::NothingSealed
+    } else {
+        KeyCheck::WrongKey { tried }
+    })
+}
+
+/// The words for [`KeyCheck::WrongKey`], shared by the gate and `key status`.
+pub fn wrong_key_message(repo_root: &Path, tried: usize) -> String {
+    format!(
+        "wrong key file: the key in {} opens none of the {tried} encrypted object(s) \
+         checked in this repository. Either the key file belongs to another repository \
+         (put this repository's own key file back), or every object checked is damaged. \
+         Nothing was changed.",
+        key_file_path(repo_root).display()
+    )
+}
+
+/// Stop when the installed key opens none of the sealed objects in `storage`.
+///
+/// Called by `repo::create_storage_backend`, where every command opens the
+/// store, before anything is written. Once per process: after the first
+/// success it costs nothing. A no-op when no key is installed.
+pub async fn ensure_key_opens_store(
+    repo_root: &Path,
+    storage: &dyn takewhale_storage::StorageBackend,
+) -> Result<()> {
+    use std::sync::atomic::Ordering;
+    let Some(key) = takewhale_compression::process_key() else {
+        return Ok(());
+    };
+    if KEY_OPENS_STORE.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let check = key_opens_store(repo_root, storage, key).await?;
+    tracing::debug!(?check, "#274: encryption key checked against the store");
+    if let KeyCheck::WrongKey { tried } = check {
+        return Err(crate::output::CodedError::new(
+            "wrong_key_file",
+            wrong_key_message(repo_root, tried),
+        )
+        .into());
+    }
+    KEY_OPENS_STORE.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// The same check for `key status`, which reports instead of stopping.
+///
+/// `None` when it cannot run without asking: no master key here, or a key
+/// wrapped under a passphrase (status never prompts). `key` commands do not
+/// arm the process key, so opening the store here runs no gate.
+pub async fn status_key_check(repo_root: &Path) -> Result<Option<KeyCheck>> {
+    if available_master_source(repo_root)?.is_none() || read_stored(repo_root)?.salt.is_some() {
+        return Ok(None);
+    }
+    let Some(key) = load_repo_key(repo_root)? else {
+        return Ok(None);
+    };
+    let storage = crate::repo::create_storage_backend(repo_root).await?;
+    key_opens_store(repo_root, storage.as_ref(), &key)
+        .await
+        .map(Some)
 }
 
 #[cfg(test)]
@@ -1199,5 +1629,305 @@ mod tests {
 
         // And round-trips back out without inventing the field.
         assert!(!render(&stored).unwrap().contains("recovery ="));
+    }
+
+    // ---- #274 ----
+
+    use takewhale_storage::StorageBackend;
+
+    /// A backend that counts every read and every listing.
+    #[derive(Default)]
+    struct Counting {
+        inner: takewhale_storage::mock::MockBackend,
+        reads: std::sync::atomic::AtomicUsize,
+        lists: std::sync::atomic::AtomicUsize,
+        /// Listings of the whole store (`""`).
+        whole: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl takewhale_storage::StorageBackend for Counting {
+        async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.get(key).await
+        }
+        async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.get_range(key, offset, len).await
+        }
+        async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+            self.inner.put(key, data).await
+        }
+        async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+            self.inner.exists(key).await
+        }
+        async fn delete(&self, key: &str) -> anyhow::Result<()> {
+            self.inner.delete(key).await
+        }
+        async fn list_objects(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+            self.lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if prefix.is_empty() {
+                self.whole.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            self.inner.list_objects(prefix).await
+        }
+        async fn head(&self, key: &str) -> anyhow::Result<Option<u64>> {
+            self.inner.head(key).await
+        }
+    }
+
+    impl std::fmt::Debug for Counting {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Counting")
+        }
+    }
+
+    impl Counting {
+        fn counts(&self) -> (usize, usize) {
+            use std::sync::atomic::Ordering::SeqCst;
+            (self.reads.load(SeqCst), self.lists.load(SeqCst))
+        }
+    }
+
+    fn repo_key(byte: u8) -> EncryptionKey {
+        EncryptionKey::from_bytes(vec![byte; 32]).unwrap()
+    }
+
+    /// A repository folder whose HEAD names `head`, or is unborn.
+    fn repo_with_head(head: Option<&takewhale_versioning::Oid>) -> tempfile::TempDir {
+        let dir = tempfile::TempDir::new().unwrap();
+        let control = dir.path().join(".takewhale");
+        std::fs::create_dir_all(control.join("refs/heads")).unwrap();
+        std::fs::write(control.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        if let Some(head) = head {
+            std::fs::write(
+                control.join("refs/heads/main"),
+                format!("{}\n", head.to_hex()),
+            )
+            .unwrap();
+        }
+        dir
+    }
+
+    fn sealed(key: &EncryptionKey, what: &[u8]) -> Vec<u8> {
+        envelope::seal(key, what).unwrap()
+    }
+
+    /// The normal path: the HEAD commit is loose and opens. One read, no
+    /// listing.
+    #[tokio::test]
+    async fn the_key_check_costs_one_read_when_the_head_commit_opens() {
+        let head = takewhale_versioning::Oid::hash(b"commit");
+        let dir = repo_with_head(Some(&head));
+        let storage = Counting::default();
+        let key = repo_key(1);
+        storage
+            .put(&head.to_hex(), &sealed(&key, b"commit"))
+            .await
+            .unwrap();
+        for i in 0..10u8 {
+            storage
+                .put(&format!("chunks/{i:064x}"), &sealed(&key, &[i]))
+                .await
+                .unwrap();
+        }
+        let check = key_opens_store(dir.path(), &storage, &key).await.unwrap();
+        assert_eq!(check, KeyCheck::Opens);
+        assert_eq!(storage.counts(), (1, 0), "(reads, listings)");
+    }
+
+    /// Another project's key opens nothing: the HEAD commit and every sample
+    /// fail, packed and loose alike.
+    #[tokio::test]
+    async fn another_projects_key_opens_nothing() {
+        let head = takewhale_versioning::Oid::hash(b"commit");
+        let (ours, theirs) = (repo_key(1), repo_key(2));
+        let storage = Counting::default();
+        storage
+            .put(&head.to_hex(), &sealed(&ours, b"commit"))
+            .await
+            .unwrap();
+        storage
+            .put("manifests/aa", &sealed(&ours, b"manifest"))
+            .await
+            .unwrap();
+        for i in 0..100u8 {
+            storage
+                .put(&format!("chunks/{i:064x}"), &sealed(&ours, &[i]))
+                .await
+                .unwrap();
+        }
+        let mut writer = takewhale_versioning::PackWriter::new();
+        for i in 0..40u8 {
+            let id = takewhale_versioning::Oid::hash(&[i, 1]);
+            writer.add_object(
+                id,
+                takewhale_versioning::ObjectType::Blob,
+                &sealed(&ours, &[i]),
+            );
+        }
+        storage
+            .put("packs/pack-1.pack", &writer.finalize())
+            .await
+            .unwrap();
+
+        let dir = repo_with_head(Some(&head));
+        let check = key_opens_store(dir.path(), &storage, &theirs)
+            .await
+            .unwrap();
+        // HEAD, 1 manifest, 32 packed, then loose up to 64 beyond HEAD.
+        assert_eq!(check, KeyCheck::WrongKey { tried: 65 });
+        let right = key_opens_store(dir.path(), &storage, &ours).await.unwrap();
+        assert_eq!(right, KeyCheck::Opens);
+
+        // An unborn HEAD (staged, never committed) is checked the same way.
+        let unborn = repo_with_head(None);
+        let check = key_opens_store(unborn.path(), &storage, &theirs)
+            .await
+            .unwrap();
+        assert!(matches!(check, KeyCheck::WrongKey { .. }), "{check:?}");
+    }
+
+    /// The HEAD commit in a pack (after `gc --repack`) is found there.
+    #[tokio::test]
+    async fn a_packed_head_commit_is_read_from_its_pack() {
+        let head = takewhale_versioning::Oid::hash(b"commit");
+        let (ours, theirs) = (repo_key(1), repo_key(2));
+        let storage = Counting::default();
+        let mut writer = takewhale_versioning::PackWriter::new();
+        writer.add_object(
+            takewhale_versioning::Oid::hash(b"tree"),
+            takewhale_versioning::ObjectType::Tree,
+            &sealed(&ours, b"tree"),
+        );
+        writer.add_object(
+            head,
+            takewhale_versioning::ObjectType::Commit,
+            &sealed(&ours, b"commit"),
+        );
+        storage
+            .put("packs/pack-1.pack", &writer.finalize())
+            .await
+            .unwrap();
+        let dir = repo_with_head(Some(&head));
+        assert_eq!(
+            key_opens_store(dir.path(), &storage, &ours).await.unwrap(),
+            KeyCheck::Opens
+        );
+        assert_eq!(
+            key_opens_store(dir.path(), &storage, &theirs)
+                .await
+                .unwrap(),
+            KeyCheck::WrongKey { tried: 2 }
+        );
+    }
+
+    /// The right key with a damaged HEAD commit: another object opens, so
+    /// this is ordinary damage and the check passes.
+    #[tokio::test]
+    async fn a_damaged_head_commit_with_the_right_key_is_ordinary_damage() {
+        let head = takewhale_versioning::Oid::hash(b"commit");
+        let key = repo_key(1);
+        let storage = Counting::default();
+        let mut bad = sealed(&key, b"commit");
+        *bad.last_mut().unwrap() ^= 0x55;
+        storage.put(&head.to_hex(), &bad).await.unwrap();
+        storage
+            .put(
+                &takewhale_versioning::Oid::hash(b"t").to_hex(),
+                &sealed(&key, b"t"),
+            )
+            .await
+            .unwrap();
+        let dir = repo_with_head(Some(&head));
+        assert_eq!(
+            key_opens_store(dir.path(), &storage, &key).await.unwrap(),
+            KeyCheck::Opens
+        );
+    }
+
+    /// A store with nothing sealed (unencrypted, or empty) is not judged.
+    #[tokio::test]
+    async fn a_store_with_nothing_sealed_is_not_judged() {
+        let head = takewhale_versioning::Oid::hash(b"commit");
+        let storage = Counting::default();
+        storage.put(&head.to_hex(), b"plain commit").await.unwrap();
+        storage.put("chunks/00", b"plain chunk").await.unwrap();
+        let dir = repo_with_head(Some(&head));
+        assert_eq!(
+            key_opens_store(dir.path(), &storage, &repo_key(1))
+                .await
+                .unwrap(),
+            KeyCheck::NothingSealed
+        );
+        let empty = Counting::default();
+        let unborn = repo_with_head(None);
+        assert_eq!(
+            key_opens_store(unborn.path(), &empty, &repo_key(1))
+                .await
+                .unwrap(),
+            KeyCheck::NothingSealed
+        );
+    }
+
+    /// HEAD missing, the right key, and a store of objects that say nothing
+    /// about the key: unsealed loose objects and `.meta` files. The check
+    /// reads at most [`KEY_READS`] of them, never a `.meta` (sealed here, so
+    /// one read would open), and never lists the whole store.
+    #[tokio::test]
+    async fn the_key_check_reads_a_bounded_number_of_objects() {
+        let key = repo_key(1);
+        let storage = Counting::default();
+        for i in 0..300u16 {
+            let id = takewhale_versioning::Oid::hash(&i.to_le_bytes());
+            storage.put(&id.to_hex(), b"plain object").await.unwrap();
+        }
+        for i in 0..50u8 {
+            let id = takewhale_versioning::Oid::hash(&[i, 7]).to_hex();
+            for folder in ["deltas", "chunk-deltas"] {
+                storage
+                    .put(&format!("{folder}/{id}.meta"), &sealed(&key, b"meta"))
+                    .await
+                    .unwrap();
+            }
+        }
+        let missing = takewhale_versioning::Oid::hash(b"commit");
+        let dir = repo_with_head(Some(&missing));
+        let check = key_opens_store(dir.path(), &storage, &key).await.unwrap();
+        assert_eq!(check, KeyCheck::NothingSealed);
+        let (reads, lists) = storage.counts();
+        // The HEAD commit's one read, then the budget.
+        assert_eq!(reads, 1 + KEY_READS, "reads");
+        assert!(lists <= 2 + 3 + LOOSE_PREFIXES.len(), "{lists} listings");
+        assert_eq!(storage.whole.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A damaged pack trailer that points the index at the front of the pack
+    /// is refused before the index is read (#274 review M2).
+    #[tokio::test]
+    async fn a_pack_index_that_does_not_fit_its_pack_is_not_read() {
+        let key = repo_key(1);
+        let mut writer = takewhale_versioning::PackWriter::new();
+        for i in 0..8u8 {
+            writer.add_object(
+                takewhale_versioning::Oid::hash(&[i]),
+                takewhale_versioning::ObjectType::Blob,
+                &sealed(&key, &[i; 64]),
+            );
+        }
+        let mut pack = writer.finalize();
+        let storage = Counting::default();
+        storage.put("packs/pack-1.pack", &pack).await.unwrap();
+        assert_eq!(
+            pack_index(&storage, "packs/pack-1.pack").await.map(|i| i.1),
+            Some(8)
+        );
+        let at = pack.len() - PACK_TRAILER as usize;
+        pack[at..at + 8].copy_from_slice(&PACK_HEADER.to_le_bytes());
+        storage.put("packs/pack-1.pack", &pack).await.unwrap();
+        let before = storage.counts().0;
+        assert_eq!(pack_index(&storage, "packs/pack-1.pack").await, None);
+        // The trailer and the count: two small reads, not the pack.
+        assert_eq!(storage.counts().0 - before, 2);
     }
 }

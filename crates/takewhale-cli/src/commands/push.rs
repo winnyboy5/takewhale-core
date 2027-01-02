@@ -284,7 +284,8 @@ impl PushCmd {
         let partial_haves = if partial.is_some() {
             // Only tips this clone holds: clone records every server branch
             // but downloads only one, and reading an absent tip would fetch
-            // that branch's whole history.
+            // that branch's whole history. #260: nor one a cut download left
+            // without its history (`is_held` never fetches).
             let probe = takewhale_versioning::ObjectDatabase::with_smart_compression(
                 Arc::clone(&storage),
                 16,
@@ -293,7 +294,9 @@ impl PushCmd {
             let mut haves = Vec::new();
             for name in refdb.list(&format!("remotes/{remote}")).await? {
                 if let Ok(oid) = refdb.resolve(&name).await
-                    && probe.exists(&oid).await.unwrap_or(false)
+                    && crate::repo::is_held(&repo_root, &storage, &probe, &oid)
+                        .await
+                        .unwrap_or(false)
                 {
                     haves.push(oid);
                 }

@@ -369,6 +369,10 @@ async fn refused_checkout_leaves_every_working_file_untouched() {
 
 /// A checkout that fails while writing (object missing) must not have deleted
 /// unrelated tracked files first. Any filesystem.
+///
+/// #275: `reset --hard` now keeps going past a missing object, so the
+/// stop-at-first-error checkout (merge, pull, rebase, ...) is checked through
+/// the library, and `reset --hard` ends at the target with the file listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checkout_failing_in_the_write_phase_keeps_unrelated_files() {
     let dir = repo_with(&[("a.txt", "alpha"), ("b.txt", "beta")]);
@@ -386,13 +390,31 @@ async fn checkout_failing_in_the_write_phase_keeps_unrelated_files() {
         false,
     )
     .await;
-    let (ok, text) = run(root, &["reset", "--hard", &target]);
+    {
+        let storage = takewhale_cli::repo::create_storage_backend(root)
+            .await
+            .unwrap();
+        let odb = takewhale_versioning::ObjectDatabase::with_smart_compression(storage, 100);
+        let oid = takewhale_versioning::Oid::from_hex(&target).unwrap();
+        let tracked = ["a.txt", "b.txt"].map(std::path::PathBuf::from);
+        let failed = takewhale_versioning::CheckoutManager::new(&odb, root)
+            .with_tracked_paths(tracked)
+            .checkout_commit(&oid)
+            .await;
+        assert!(failed.is_err(), "a missing object must fail the checkout");
+        assert_eq!(snapshot(root, &["a.txt", "b.txt"]), vec!["alpha", "beta"]);
+    }
+
+    let (ok, text) = run(root, &["--machine", "reset", "--hard", &target]);
     assert!(!ok, "reset with a missing object must fail: {text}");
-    assert_eq!(
-        snapshot(root, &["a.txt", "b.txt"]),
-        vec!["alpha", "beta"],
-        "{text}"
+    assert!(text.contains(r#""code":"files_damaged""#), "{text}");
+    assert!(text.contains("n.txt"), "{text}");
+    assert_eq!(read(root, "a.txt"), "alpha", "{text}");
+    assert!(
+        !root.join("b.txt").exists(),
+        "the target has no b.txt: {text}"
     );
+    assert!(!root.join("n.txt").exists(), "{text}");
 }
 
 /// Validation runs before the case-twin step too: a refused checkout must not

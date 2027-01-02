@@ -433,7 +433,7 @@ async fn chunk_delta_chain_contains_impl(
 /// the cap is reported via `truncated` and every caller treats that as "refuse
 /// the delta", which is the safe direction. `fsck`'s repair path deliberately
 /// does *not* use this helper — it must follow a chain of any length.
-const CHAIN_WALK_CAP: usize = (MAX_DELTA_DEPTH as usize) * 4;
+pub(crate) const CHAIN_WALK_CAP: usize = (MAX_DELTA_DEPTH as usize) * 4;
 
 /// Outcome of one `chunk-deltas/` chain traversal.
 #[derive(Debug)]

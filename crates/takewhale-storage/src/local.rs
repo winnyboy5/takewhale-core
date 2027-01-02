@@ -925,19 +925,35 @@ impl LocalBackend {
     /// part of every such key (`objects` itself is not); the shards below are
     /// not.
     fn may_hold(dir: &Path, prefix: &str) -> bool {
+        let parts: Vec<String> = dir
+            .components()
+            .map(|p| p.as_os_str().to_string_lossy().into_owned())
+            .collect();
         let mut shared = String::new();
-        for part in dir.components() {
-            let part = part.as_os_str().to_string_lossy();
+        let mut in_shard = false;
+        for (i, part) in parts.iter().enumerate() {
             if part == "objects" {
+                // A shard folder of the synthetic `objects` layer: one or two
+                // names of two characters each (`shard_pair`). A folder that is
+                // itself named `objects` (a namespace) never matches this.
+                let rest = &parts[i + 1..];
+                in_shard =
+                    (1..=2).contains(&rest.len()) && rest.iter().all(|r| r.chars().count() == 2);
                 break;
             }
-            shared.push_str(&part);
+            shared.push_str(part);
             shared.push('/');
-            if part == "packs" || Self::KNOWN_CATEGORIES.contains(&part.as_ref()) {
+            if part == "packs" || Self::KNOWN_CATEGORIES.contains(&part.as_str()) {
                 break;
             }
         }
-        shared.starts_with(prefix) || prefix.starts_with(&shared)
+        if shared.starts_with(prefix) {
+            return true;
+        }
+        // In a shard a key is `shared` plus one file name, so a prefix whose
+        // rest still holds a `/` (such as `packs/`) cannot match there: skip
+        // the shard instead of walking every one of them (#274).
+        prefix.starts_with(&shared) && !(in_shard && prefix[shared.len()..].contains('/'))
     }
 
     /// Iteratively walk the storage root and collect matching keys.
@@ -1787,6 +1803,57 @@ mod tests {
                 "mismatch for key {key:?}"
             );
         }
+    }
+
+    /// #274: a listing of `packs/` must not walk the loose-object shards,
+    /// whose keys are one file name under the repository prefix.
+    #[tokio::test]
+    async fn test_list_packs_skips_object_shards() {
+        let temp_dir = TempDir::new().unwrap();
+        let backend = LocalBackend::new(temp_dir.path()).await.unwrap();
+        let h1 = "1111111111111111111111111111111111111111111111111111111111111111";
+        let pack = format!("myrepo/packs/pack-{h1}.pack");
+        backend
+            .put(&format!("myrepo/{h1}"), b"loose")
+            .await
+            .unwrap();
+        backend.put(&pack, b"pack").await.unwrap();
+        assert_eq!(
+            backend.list_objects("myrepo/packs/").await.unwrap(),
+            vec![pack]
+        );
+        assert_eq!(backend.list_objects("myrepo/").await.unwrap().len(), 2);
+
+        let shard = Path::new("myrepo/objects/11");
+        assert!(!LocalBackend::may_hold(shard, "myrepo/packs/"));
+        assert!(LocalBackend::may_hold(shard, "myrepo/"));
+        assert!(LocalBackend::may_hold(shard, "myrepo/11"));
+        assert!(LocalBackend::may_hold(shard, ""));
+        // The `objects` layer itself is still walked, so its shards are seen.
+        assert!(LocalBackend::may_hold(
+            Path::new("myrepo/objects"),
+            "myrepo/packs/"
+        ));
+    }
+
+    /// A namespace named `objects` (a repository folder of that name) must
+    /// still list its loose objects and packs (#274 review).
+    #[tokio::test]
+    async fn test_list_namespace_named_objects() {
+        let temp_dir = TempDir::new().unwrap();
+        let backend = LocalBackend::new(temp_dir.path()).await.unwrap();
+        let h1 = "1111111111111111111111111111111111111111111111111111111111111111";
+        let loose = format!("objects/{h1}");
+        let pack = format!("objects/packs/pack-{h1}.pack");
+        backend.put(&loose, b"loose").await.unwrap();
+        backend.put(&pack, b"pack").await.unwrap();
+        assert_eq!(
+            backend.list_objects("objects/packs/").await.unwrap(),
+            vec![pack.clone()]
+        );
+        let mut all = backend.list_objects("objects/").await.unwrap();
+        all.sort();
+        assert_eq!(all, vec![loose, pack]);
     }
 
     #[tokio::test]

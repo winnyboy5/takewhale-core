@@ -54,7 +54,9 @@ Moves you to a branch and updates your files.
 |---|---|---|
 | `-c`, `--create` | Make the branch, then switch to it. | off |
 | `--track` | With `-c` and a name like `origin/feat-a`: make local `feat-a` from it and track it. | off |
-| `-f`, `--force` | Switch even with local changes. | off |
+| `-f`, `--force` | Switch even with local changes. On the branch's own version it also writes back files deleted from the folder. | off |
+
+A file whose stored data is damaged or missing does not stop the switch. Every other file is written and you are on the new branch; the command lists the files it could not write and exits with 1 (`--machine` code `files_damaged`, every file under `details`). Each keeps its old content, or is absent if it had none or its old file had to be removed to make room (a file whose name differs only in case, or a file where a folder must go). Run `takewhale fsck --repair`, then `takewhale reset --hard` to write them.
 
 ### delete (alias `rm`)
 
@@ -173,6 +175,7 @@ takewhale branch protect main
 | `Branch '<name>' is not here or on the server.` | Check the name. With `--machine` the code is `branch_not_found`. |
 | `This branch is no longer on the server.` | Someone deleted it on the server. |
 | `More than one remote has a branch called '<name>'` | Use `branch create --track` with the remote you want. |
+| `Switched to branch '<name>', but <n> file(s) could not be written ...` | Stored data of those files is damaged or missing. Run `takewhale fsck --repair`, then `takewhale reset --hard`. |
 
 ## See also
 

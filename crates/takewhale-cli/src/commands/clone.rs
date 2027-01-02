@@ -684,9 +684,9 @@ url = "{}"
                     )
                     .await?
             } else {
-                client
-                    .pull_streaming(&odb, &remote_ref_name, vec![])
-                    .await?
+                let want = takewhale_versioning::Oid::from_hex(&remote_ref.oid)
+                    .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
+                client.pull_streaming(&odb, &want, vec![]).await?
             };
             // #154: from here a partial clone downloads each large file the
             // checkout writes, in batches, from the remote it came from.
@@ -836,8 +836,12 @@ url = "{}"
                         );
                         refdb.write(&tracking_ref).await?;
 
-                        // Not downloaded: tell fsck this is on purpose.
-                        if !odb.exists(&tracking_oid).await? {
+                        // Not downloaded (or not all of it, #260): tell fsck
+                        // this is on purpose.
+                        if !crate::repo::is_held(&target_dir, &storage, &odb, &tracking_oid)
+                            .await
+                            .unwrap_or(false)
+                        {
                             lazy.insert(tracking_ref_name.clone(), tracking_oid);
                         }
 
@@ -864,6 +868,7 @@ url = "{}"
             let clone_have = vec![remote_oid.to_hex()];
             super::fetch::fetch_tags(
                 &refdb,
+                &storage,
                 &odb,
                 &storage_path,
                 &remote_refs.refs,
@@ -877,7 +882,7 @@ url = "{}"
             // that branch is then downloaded, not "not downloaded yet".
             takewhale_versioning::lazy_refs::save(&target_dir, &lazy)
                 .context("Could not record the branches that were not downloaded")?;
-            crate::repo::prune_lazy_refs(&target_dir, &odb).await;
+            crate::repo::prune_lazy_refs(&target_dir, &storage, &odb).await;
 
             // Show available branches to user
             if !other_branches.is_empty() && !self.quiet() {

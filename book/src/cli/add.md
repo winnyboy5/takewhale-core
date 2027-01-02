@@ -26,6 +26,7 @@ takewhale add [OPTIONS] [PATHS]...
 | `--dry-run` | Show what would be staged. Changes nothing. | off |
 | `-f`, `--force` | Add a file even if `.takewhaleignore` lists it. | off |
 | `--keep-markers` | Add a conflicted file that still holds conflict markers. | off |
+| `--verify` | Read back what is stored for the named files, also unchanged ones, and store again from the files whatever is missing or damaged. Slower: every named file is read in full. | off |
 | `--no-chunking` | Store large files whole instead of in chunks. | chunking on |
 | `--no-delta` | Do not store files as differences. | delta on |
 | `--no-parallel` | Process one file at a time. | parallel |
@@ -85,6 +86,14 @@ See what would be staged first:
 ```bash
 takewhale add --dry-run "*.psd"
 ```
+
+Store a file again after `fsck` reported a missing or damaged piece of it:
+
+```bash
+takewhale add --verify plate.exr
+```
+
+The file in your working folder must be the saved version: its content is what is stored again. Content equal to the last commit makes no new version. A damaged piece inside a pack file is stored again as a separate copy, which is read first; the pack itself is left as it is for `fsck --repair`.
 
 Use 4 worker threads:
 

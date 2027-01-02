@@ -268,6 +268,11 @@ pub struct AddCmd {
     #[arg(long)]
     pub keep_markers: bool,
 
+    /// Read back what is stored for these files and store again, from the
+    /// files, whatever is missing or damaged (also for unchanged files)
+    #[arg(long)]
+    pub verify: bool,
+
     /// Set by `commit --include`: below this many bytes, draw no progress bar.
     #[arg(skip)]
     bar_min_bytes: u64,
@@ -517,6 +522,7 @@ impl AddCmd {
         let env_delta_off = std::env::var("TAKEWHALE_DELTA_ENABLED").as_deref() == Ok("0")
             || std::env::var("TAKEWHALE_DELTA_ENABLED").as_deref() == Ok("false");
         let delta_enabled = !self.no_delta && !env_delta_off;
+        let verify = self.verify;
         let chunk_strategy = if self.no_chunking {
             None
         } else {
@@ -834,6 +840,7 @@ impl AddCmd {
                             &unresolved,
                             &stat,
                             delta_enabled,
+                            verify,
                             on_bytes,
                         )
                         .await;
@@ -909,6 +916,7 @@ impl AddCmd {
                         &unresolved,
                         &stat,
                         delta_enabled,
+                        self.verify,
                         on_bytes_seq.clone(),
                     )
                     .await;
@@ -1192,6 +1200,7 @@ impl AddCmd {
         unresolved: &HashSet<PathBuf>,
         stat: &std::sync::Mutex<takewhale_versioning::StatCache>,
         delta_enabled: bool,
+        verify: bool,
         on_bytes: Option<Arc<dyn Fn(u64) + Send + Sync>>,
     ) -> Result<(Option<FileResult>, u64)> {
         let metadata = tokio::fs::metadata(file_path).await.map_err(|e| {
@@ -1227,6 +1236,8 @@ impl AddCmd {
 
         // BUG-029: naming a conflicted path is the decision, even when its
         // bytes equal HEAD's, so it never takes the "unchanged" exits below.
+        // #265: a file whose stored copy `--verify` is to check is written
+        // too, but unchanged content is still not staged.
         let conflicted = unresolved.contains(&relative_path);
 
         // I4: no size+mtime shortcut here: whole-second mtime has no racy margin or
@@ -1237,6 +1248,7 @@ impl AddCmd {
         let rel_key = relative_path.to_string_lossy().into_owned();
         let sym_meta = tokio::fs::symlink_metadata(file_path).await.ok();
         if !conflicted
+            && !verify
             && let Some(m) = &sym_meta
             && let Some(cached) = stat.lock().unwrap().lookup(&rel_key, m)
             && staged_or_base(index_files, head_files, &relative_path) == Some(cached)
@@ -1319,13 +1331,27 @@ impl AddCmd {
             }
 
             // Check if unchanged from HEAD
-            if !conflicted
-                && staged_or_base(index_files, head_files, &relative_path) == Some(content_oid)
-            {
+            let unchanged = !conflicted
+                && staged_or_base(index_files, head_files, &relative_path) == Some(content_oid);
+            if unchanged && !verify {
                 if let Some(ref cb) = on_bytes {
                     cb(file_size);
                 }
                 return Ok((None, file_size));
+            }
+
+            // #265: drop bad stored pieces; the write below stores them again.
+            // Manifest only: a whole copy is not read into memory here; the
+            // manifest the write makes is read before a whole copy.
+            if verify {
+                odb.verify_stored(&content_oid, file_path, false)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "{}: the stored copy could not be checked",
+                            relative_path.display()
+                        )
+                    })?;
             }
 
             let oid = odb
@@ -1338,6 +1364,10 @@ impl AddCmd {
                 )
                 .await
                 .context("Failed to write chunked object (streaming)")?;
+            // #265: healed in storage, but nothing new to stage.
+            if unchanged {
+                return Ok((None, file_size));
+            }
 
             (content_oid, oid)
         } else {
@@ -1354,14 +1384,26 @@ impl AddCmd {
             }
 
             // Check if unchanged from HEAD
-            if !conflicted
-                && staged_or_base(index_files, head_files, &relative_path) == Some(content_oid)
-            {
+            let unchanged = !conflicted
+                && staged_or_base(index_files, head_files, &relative_path) == Some(content_oid);
+            if unchanged && !verify {
                 if let Some(ref cb) = on_bytes {
                     cb(file_size);
                 }
                 return Ok((None, file_size));
             }
+
+            // #265: a stored copy that reads as damaged is stored again whole.
+            let damaged = verify
+                && odb
+                    .verify_stored(&content_oid, file_path, true)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "{}: the stored copy could not be checked",
+                            relative_path.display()
+                        )
+                    })?;
 
             // P4a: pHash-guided delta-base nomination for images. Advisory
             // only — nominates which prior object to TRY first; the 80%
@@ -1370,7 +1412,8 @@ impl AddCmd {
             // delta candidates), so without this, images never even attempt
             // delta. TAKEWHALE_PHASH=0 restores that exact prior behavior.
             // Already stored: nothing to nominate or record, skip the decode.
-            let phash_lookup = if delta_enabled
+            let phash_lookup = if !damaged
+                && delta_enabled
                 && crate::phash_index::is_hashable_image(filename)
                 && !odb.exists(&content_oid).await.unwrap_or(false)
             {
@@ -1389,7 +1432,11 @@ impl AddCmd {
                 };
 
             // Use parallel chunking for large files, sequential for small
-            let oid = if let Some(delta_oid) = phash_delta_oid {
+            let oid = if damaged {
+                odb.store_again(&content)
+                    .await
+                    .context("Failed to store a damaged object again")?
+            } else if let Some(delta_oid) = phash_delta_oid {
                 delta_oid
             } else if Self::should_use_chunking(content.len(), filename) {
                 odb.write_chunked_parallel(ObjectType::Blob, &content, filename)
@@ -1414,6 +1461,10 @@ impl AddCmd {
             // Report bytes for non-streaming staged files (streaming path uses per-chunk callback)
             if let Some(ref cb) = on_bytes {
                 cb(file_size);
+            }
+            // #265: healed in storage, but nothing new to stage.
+            if unchanged {
+                return Ok((None, file_size));
             }
 
             (content_oid, oid)

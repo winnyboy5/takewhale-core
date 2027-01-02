@@ -826,6 +826,13 @@ impl PackReader {
         Ok((base_type, reconstructed))
     }
 
+    /// #262: the stored bytes of the entry at `offset` (`len` bytes, header
+    /// included), if they lie inside the pack.
+    pub fn entry_bytes(&self, offset: u64, len: u32) -> Option<&[u8]> {
+        let start = usize::try_from(offset).ok()?;
+        self.data.get(start..start.checked_add(len as usize)?)
+    }
+
     /// Get the index reference
     pub fn index(&self) -> &PackIndex {
         &self.index
@@ -877,6 +884,185 @@ impl PackReader {
             compression_ratio,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// #262: salvage. A damaged pack is read entry by entry with ranged reads;
+// nothing here trusts the trailer's checksum, and only the index records that
+// fit inside the pack are used.
+// ---------------------------------------------------------------------------
+
+/// Bytes of the trailer: index offset u64 + checksum.
+pub const PACK_TRAILER_SIZE: u64 = 8 + CHECKSUM_SIZE as u64;
+
+/// How far from the end a trailer pushed back by appended bytes is looked for.
+pub const TRAILER_SEARCH_BYTES: u64 = 64 * 1024;
+
+/// What one salvaged entry is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryState {
+    /// Decodes to bytes that hash to its id.
+    Good,
+    /// Read, and wrong (the reason): it cannot give its id back.
+    Bad(String),
+    /// Could not be judged (no key, a newer format, a failed read): it stays.
+    InDoubt(String),
+    /// A difference whose base in this pack is not good: its own bytes are
+    /// not judged until the base reads from elsewhere.
+    OnBase(Oid),
+}
+
+/// One entry of a salvaged pack.
+#[derive(Debug, Clone)]
+pub struct SalvagedEntry {
+    /// The id the index names (or, for a scanned entry, the hash it decodes to).
+    pub oid: Oid,
+    /// Entry start in the pack and its length (header included).
+    pub offset: u64,
+    /// Length of the whole entry.
+    pub len: u32,
+    /// The base, for a difference entry.
+    pub delta_base: Option<Oid>,
+    pub state: EntryState,
+}
+
+/// Where the salvaged ids came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexSource {
+    /// The index the trailer points at.
+    Trailer,
+    /// The index, found by the header's object count (trailer offset damaged
+    /// or pushed back by appended bytes).
+    Located,
+    /// No index: entries read forward from the header.
+    Scanned,
+}
+
+/// What a damaged pack still holds.
+#[derive(Debug, Clone)]
+pub struct PackSalvage {
+    /// The pack's kind (from its header, else from its key's form).
+    pub kind: PackKind,
+    /// The entries the index names (or the scan found).
+    pub entries: Vec<SalvagedEntry>,
+    /// Whole entries the index names wrong: they decode, through a codec
+    /// that accepts them, to another id. Damage can do that too, so repair
+    /// keeps one only when the repository needs its id.
+    pub found: Vec<SalvagedEntry>,
+    pub index: IndexSource,
+    /// `false`: the pack may hold ids that are not in `entries`.
+    pub complete: bool,
+}
+
+impl PackSalvage {
+    /// Ids whose bytes in this pack are bad.
+    pub fn bad(&self) -> Vec<Oid> {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.state, EntryState::Bad(_)))
+            .map(|e| e.oid)
+            .collect()
+    }
+
+    /// Every id the salvage knows of, good or not.
+    pub fn ids(&self) -> Vec<Oid> {
+        self.entries.iter().map(|e| e.oid).collect()
+    }
+}
+
+/// The kind a pack key's form says: chunk packs are `packs/<oid>` with no
+/// suffix, object packs `packs/pack-<id>.pack`.
+pub fn kind_from_key(key: &str) -> PackKind {
+    if key.ends_with(".pack") {
+        PackKind::Local
+    } else {
+        PackKind::CloudObject
+    }
+}
+
+/// The head of one entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryHead {
+    /// Type byte + payload size (the entry is `5 + size` bytes).
+    Whole(ObjectType, u32),
+    /// `DELTA` + base oid; the length is known only from the index.
+    Delta(Oid),
+    /// Neither.
+    Invalid,
+}
+
+/// Parse an entry head from its first bytes (5 for a whole entry, 37 for a
+/// difference).
+pub fn entry_head(bytes: &[u8]) -> EntryHead {
+    if bytes.len() >= DELTA_MAGIC.len() && &bytes[..DELTA_MAGIC.len()] == DELTA_MAGIC {
+        return match bytes.get(5..37).and_then(|b| <[u8; 32]>::try_from(b).ok()) {
+            Some(base) => EntryHead::Delta(Oid::from(base)),
+            None => EntryHead::Invalid,
+        };
+    }
+    match (
+        bytes.first().and_then(|b| ObjectType::from_u8(*b)),
+        bytes.get(1..5),
+    ) {
+        (Some(t), Some(size)) => {
+            EntryHead::Whole(t, u32::from_le_bytes(size.try_into().expect("4 bytes")))
+        }
+        _ => EntryHead::Invalid,
+    }
+}
+
+/// Index offsets that a trailer in `tail` (the pack's bytes from
+/// `tail_start` on) could point at for an index of `count` records: a u64 at
+/// position `t` equal to `t - 4 - 44 * count`. Nearest the end first.
+pub fn trailer_candidates(tail: &[u8], tail_start: u64, count: u32) -> Vec<u64> {
+    let index_len = 4 + CLOUD_INDEX_ENTRY_SIZE as u64 * u64::from(count);
+    let mut out = Vec::new();
+    for i in (0..tail.len().saturating_sub(7)).rev() {
+        let t = tail_start + i as u64;
+        let Some(idx_off) = t.checked_sub(index_len) else {
+            continue;
+        };
+        let value = u64::from_le_bytes(tail[i..i + 8].try_into().expect("8 bytes"));
+        if value == idx_off && idx_off >= PACK_HEADER_SIZE as u64 {
+            out.push(idx_off);
+        }
+    }
+    out
+}
+
+/// The records of an index read at `idx_off`, in offset order, or `None`
+/// when the bytes are no index of `count` records: a count that does not
+/// match, or a record that is empty, overlaps another or lies outside the
+/// object region `[PACK_HEADER_SIZE, idx_off)`. Records are read as stored
+/// (a repeated id stays repeated), so every entry an index names is checked.
+pub fn index_records(raw: &[u8], idx_off: u64, count: Option<u32>) -> Option<Vec<(Oid, u64, u32)>> {
+    let declared = u32::from_le_bytes(raw.get(..4)?.try_into().ok()?);
+    if count.is_some_and(|c| c != declared) {
+        return None;
+    }
+    let body = raw.get(4..)?;
+    if body.len() as u64 != CLOUD_INDEX_ENTRY_SIZE as u64 * u64::from(declared) {
+        return None;
+    }
+    let mut records: Vec<(Oid, u64, u32)> = body
+        .chunks_exact(CLOUD_INDEX_ENTRY_SIZE)
+        .map(|r| {
+            let oid = Oid::from(<[u8; 32]>::try_from(&r[..32]).expect("32 bytes"));
+            let off = u64::from_le_bytes(r[32..40].try_into().expect("8 bytes"));
+            let len = u32::from_le_bytes(r[40..44].try_into().expect("4 bytes"));
+            (oid, off, len)
+        })
+        .collect();
+    records.sort_by_key(|r| r.1);
+    let mut end = PACK_HEADER_SIZE as u64;
+    for (_, off, len) in &records {
+        let stop = off.checked_add(u64::from(*len))?;
+        if *off < end || *len == 0 || stop > idx_off {
+            return None;
+        }
+        end = stop;
+    }
+    Some(records)
 }
 
 #[cfg(test)]

@@ -424,3 +424,436 @@ async fn fsck_repair_follows_a_renamed_remote() {
         assert!(ok, "{name}: studio has a good copy: {text}");
     }
 }
+
+/// #263: "the server did not have a good copy" is said only of ids the
+/// server was asked for. A damaged object that no branch reaches is never
+/// asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fsck_repair_does_not_blame_the_server_for_ids_it_never_asked() {
+    let repos = TempDir::new().unwrap();
+    let (base, _server) = start_test_server(repos.path().to_path_buf()).await;
+    std::fs::create_dir_all(repos.path().join("r")).unwrap();
+    let work = TempDir::new().unwrap();
+    let repo = work.path();
+    run(repo, &["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), random_bytes(4096)).unwrap();
+    run(repo, &["add", "a.txt"]);
+    run(repo, &["commit", "-m", "c"]);
+    run(repo, &["remote", "add", "origin", &format!("{base}/r")]);
+    run(repo, &["push", "-u", "origin"]);
+
+    // An object no commit reaches, damaged.
+    let before = object_files(repo);
+    let storage = takewhale_cli::repo::create_storage_backend(repo)
+        .await
+        .unwrap();
+    ObjectDatabase::with_smart_compression(storage, 10)
+        .write(ObjectType::Blob, &random_bytes(5000))
+        .await
+        .unwrap();
+    let added: Vec<PathBuf> = object_files(repo).difference(&before).cloned().collect();
+    let victim = only_object(&added);
+    let mut bytes = std::fs::read(&victim).unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xFF;
+    std::fs::write(&victim, bytes).unwrap();
+
+    let (_, text) = fsck(repo, &["--repair"]);
+    assert!(text.contains("quarantine"), "fixture: {text}");
+    assert!(!text.contains("did not have a good copy"), "{text}");
+}
+
+/// #262: after `gc --repack` a file's only local copy is in a pack. With the
+/// working file gone and an entry of that pack damaged, `fsck --repair` moves
+/// the good entries to a new pack, takes the damaged one from the server, and
+/// only then moves the old pack to quarantine. Every version restores.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fsck_repair_mends_a_pack_whose_only_good_copy_is_on_the_server() {
+    for (name, size) in [("photo.bin", 64 * 1024), ("big.bin", 6 * 1024 * 1024)] {
+        let repos = TempDir::new().unwrap();
+        let (base, _server) = start_test_server(repos.path().to_path_buf()).await;
+        std::fs::create_dir_all(repos.path().join("r")).unwrap();
+        let work = TempDir::new().unwrap();
+        let repo = work.path();
+        run(repo, &["init", "-q"]);
+        let v1 = random_bytes(size);
+        std::fs::write(repo.join(name), &v1).unwrap();
+        run(repo, &["add", name]);
+        run(repo, &["commit", "-m", "one"]);
+        let mut v2 = v1.clone();
+        v2[size / 3] ^= 0x55;
+        std::fs::write(repo.join(name), &v2).unwrap();
+        run(repo, &["add", name]);
+        run(repo, &["commit", "-m", "two"]);
+        run(repo, &["remote", "add", "origin", &format!("{base}/r")]);
+        run(repo, &["push", "-u", "origin"]);
+        run(repo, &["gc", "--repack", "-y"]);
+
+        // The largest pack, damaged in the middle of its entries.
+        let packs: Vec<PathBuf> = files_under(&repo.join(".takewhale/objects"))
+            .into_iter()
+            .filter(|p| p.components().any(|c| c.as_os_str() == "packs"))
+            .filter(|p| p.extension().is_none_or(|e| e != "jsonl"))
+            .collect();
+        let victim = packs
+            .iter()
+            .max_by_key(|p| std::fs::metadata(p).unwrap().len())
+            .expect("fixture: gc --repack wrote a pack")
+            .clone();
+        let mut bytes = std::fs::read(&victim).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xFF;
+        std::fs::write(&victim, bytes).unwrap();
+        std::fs::remove_file(repo.join(name)).unwrap();
+
+        let (ok, text) = fsck(repo, &[]);
+        assert!(!ok && text.contains("Pack file corrupt"), "{text}");
+        let (ok, text) = fsck(repo, &["--repair"]);
+        assert!(ok, "{name}: the server has a good copy: {text}");
+        assert!(
+            !victim.exists(),
+            "{name}: the damaged pack is still there: {text}"
+        );
+        let (ok, text) = fsck(repo, &["--full"]);
+        assert!(ok, "{name}: {text}");
+        run(repo, &["reset", "--hard", "HEAD"]);
+        assert_eq!(std::fs::read(repo.join(name)).unwrap(), v2, "{name} v2");
+        run(repo, &["reset", "--hard", "HEAD~1"]);
+        assert_eq!(std::fs::read(repo.join(name)).unwrap(), v1, "{name} v1");
+    }
+}
+
+/// #264: `m.safetensors` in several versions, each stored as differences
+/// over the one before, pushed. The server keeps no branch, so only a
+/// request by id reaches a piece, and it holds each edited piece only as a
+/// difference (its `GET /chunks/<id>` answers 409).
+struct Chain {
+    _repos: TempDir,
+    _server: tokio::task::JoinHandle<()>,
+    work: TempDir,
+    server_dir: PathBuf,
+    /// The bytes of each version, oldest first.
+    versions: Vec<Vec<u8>>,
+    /// The longest local chain: a piece of the last version, the bases it
+    /// rests on, and last the full piece of the first version.
+    chain: Vec<Oid>,
+}
+
+fn safetensors(weights: &[u8]) -> Vec<u8> {
+    let header = format!(
+        r#"{{"w":{{"dtype":"F32","shape":[{}],"data_offsets":[0,{}]}}}}"#,
+        weights.len() / 4,
+        weights.len()
+    );
+    let mut out = (header.len() as u64).to_le_bytes().to_vec();
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(weights);
+    out
+}
+
+async fn chain_of_differences(n_versions: usize) -> Chain {
+    let repos = TempDir::new().unwrap();
+    let (base, handle) = start_test_server(repos.path().to_path_buf()).await;
+    let server_dir = repos.path().join("r");
+    std::fs::create_dir_all(&server_dir).unwrap();
+    let work = TempDir::new().unwrap();
+    let repo = work.path();
+    run(repo, &["init", "-q"]);
+    // Float weights with a few low bytes changed: each version is stored as
+    // differences over the one before.
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    let mut w = Vec::with_capacity(6 << 20);
+    for _ in 0..(6usize << 20) / 4 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let f = ((x >> 40) as f32 / 16_777_216.0) - 0.5;
+        w.extend_from_slice(&f.to_le_bytes());
+    }
+    let mut versions = Vec::new();
+    for v in 0..n_versions {
+        if v > 0 {
+            for i in (v..w.len() / 4).step_by(50) {
+                w[i * 4] ^= 0x5a;
+            }
+        }
+        let content = safetensors(&w);
+        std::fs::write(repo.join("m.safetensors"), &content).unwrap();
+        takewhale()
+            .env("TAKEWHALE_TENSOR_DELTA", "1")
+            .args(["add", "m.safetensors"])
+            .current_dir(repo)
+            .assert()
+            .success();
+        run(repo, &["commit", "-m", &format!("v{v}")]);
+        versions.push(content);
+        // Each version is pushed over the one before: the server keeps the
+        // edited pieces as differences.
+        if v == 0 {
+            run(repo, &["remote", "add", "origin", &format!("{base}/r")]);
+        }
+        run(repo, &["push", "origin", "--all"]);
+    }
+    std::fs::remove_dir_all(server_dir.join(".takewhale/refs/heads")).unwrap();
+
+    let storage = takewhale_cli::repo::create_storage_backend(repo)
+        .await
+        .unwrap();
+    let mut bases = std::collections::HashMap::new();
+    for key in storage.list_objects("chunk-deltas/").await.unwrap() {
+        let Some(hex) = key.strip_prefix("chunk-deltas/") else {
+            continue;
+        };
+        let Some(hex) = hex.strip_suffix(".meta") else {
+            continue;
+        };
+        let meta = String::from_utf8(storage.get(&key).await.unwrap()).unwrap();
+        let base = meta.trim().trim_start_matches("base:");
+        let base = Oid::from_hex(base.split(':').next().unwrap()).unwrap();
+        bases.insert(Oid::from_hex(hex).unwrap(), base);
+    }
+    let chain = bases
+        .keys()
+        .map(|top| {
+            let mut chain = vec![*top];
+            while let Some(b) = bases.get(chain.last().unwrap()) {
+                chain.push(*b);
+            }
+            chain
+        })
+        .max_by_key(Vec::len)
+        .expect("fixture: no piece is stored as a difference");
+    assert_eq!(
+        chain.len(),
+        n_versions,
+        "fixture: each version's piece rests on the one before"
+    );
+    let server = server_store(&server_dir).await;
+    for id in &chain[..n_versions - 1] {
+        let key = format!("chunk-deltas/{}.meta", id.to_hex());
+        assert!(
+            server.exists(&key).await.unwrap(),
+            "fixture: the server holds {id} as a difference"
+        );
+    }
+    Chain {
+        _repos: repos,
+        _server: handle,
+        work,
+        server_dir,
+        versions,
+        chain,
+    }
+}
+
+/// The server's store of the repository in `server_dir`.
+async fn server_store(server_dir: &Path) -> Arc<dyn takewhale_storage::StorageBackend> {
+    let inner: Arc<dyn takewhale_storage::StorageBackend> = Arc::new(
+        takewhale_storage::LocalBackend::new(server_dir.join(".takewhale"))
+            .await
+            .unwrap(),
+    );
+    let ns = takewhale_storage::sanitize_namespace("r");
+    Arc::new(takewhale_storage::NamespacedBackend::new(inner, ns).unwrap())
+}
+
+/// Remove the local copy of `ids` (differences, payload and `.meta`).
+async fn drop_local(repo: &Path, ids: &[Oid]) {
+    let storage = takewhale_cli::repo::create_storage_backend(repo)
+        .await
+        .unwrap();
+    for id in ids {
+        let key = format!("chunk-deltas/{}", id.to_hex());
+        storage.delete(&format!("{key}.meta")).await.unwrap();
+        storage.delete(&key).await.unwrap();
+        assert!(
+            !storage
+                .exists(&format!("chunks/{}", id.to_hex()))
+                .await
+                .unwrap()
+        );
+    }
+}
+
+/// A difference of `target` over `base`, as a server stores and sends it.
+fn difference(base: &[u8], target: &[u8]) -> Vec<u8> {
+    takewhale_compression::Compressor::compress(
+        &takewhale_compression::ZlibCompressor::default_level(),
+        &takewhale_versioning::DeltaEncoder::encode(base, target).to_bytes(),
+    )
+    .unwrap()
+}
+
+/// #264: the kept difference on top of the chain lost its base here; the
+/// server holds that base only as a difference, over `hops - 1` more pieces
+/// it holds only as differences, down to the full first piece. The asked base
+/// is rebuilt from the server's chain and stored in full; the file reads
+/// again.
+async fn rebuilds_from_the_servers_differences(hops: usize) {
+    let c = chain_of_differences(3).await;
+    let repo = c.work.path();
+    let (asked, first) = (c.chain[1], c.chain[2]);
+    if hops > 1 {
+        // Between the asked piece and the first, pieces that only the
+        // server holds, each a small edit of the one below.
+        let odb = ObjectDatabase::with_smart_compression(
+            takewhale_cli::repo::create_storage_backend(repo)
+                .await
+                .unwrap(),
+            10,
+        );
+        let mut below = odb.get_chunk(&first).await.unwrap();
+        let mut below_id = first;
+        let server = server_store(&c.server_dir).await;
+        for i in 1..hops {
+            let mut piece = below.clone();
+            piece[i * 997] ^= 0x5a;
+            let id = Oid::hash(&piece);
+            let key = format!("chunk-deltas/{}", id.to_hex());
+            server.put(&key, &difference(&below, &piece)).await.unwrap();
+            let meta = format!("base:{}", below_id.to_hex());
+            server
+                .put(&format!("{key}.meta"), meta.as_bytes())
+                .await
+                .unwrap();
+            (below, below_id) = (piece, id);
+        }
+        let key = format!("chunk-deltas/{}", asked.to_hex());
+        let asked_bytes = odb.get_chunk(&asked).await.unwrap();
+        server
+            .put(&key, &difference(&below, &asked_bytes))
+            .await
+            .unwrap();
+        let meta = format!("base:{}", below_id.to_hex());
+        server
+            .put(&format!("{key}.meta"), meta.as_bytes())
+            .await
+            .unwrap();
+    }
+    drop_local(repo, &[asked]).await;
+    std::fs::remove_file(repo.join("m.safetensors")).unwrap();
+
+    let (ok, text) = fsck(repo, &["--repair"]);
+    assert!(ok, "hops {hops}: the server holds the chain: {text}");
+    let (ok, text) = fsck(repo, &["--full"]);
+    assert!(ok, "hops {hops}: {text}");
+    let storage = takewhale_cli::repo::create_storage_backend(repo)
+        .await
+        .unwrap();
+    let full = format!("chunks/{}", asked.to_hex());
+    assert!(
+        storage.exists(&full).await.unwrap(),
+        "stored in full: {text}"
+    );
+    for (back, version) in c.versions.iter().rev().enumerate() {
+        let source = if back == 0 {
+            "HEAD".to_string()
+        } else {
+            format!("HEAD~{back}")
+        };
+        let restore = [
+            "restore",
+            "--yes",
+            "--source",
+            &source,
+            "--",
+            "m.safetensors",
+        ];
+        run(repo, &restore);
+        let read = std::fs::read(repo.join("m.safetensors")).unwrap();
+        assert!(
+            read == *version,
+            "hops {hops}: {source} restores other bytes"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fsck_repair_fetches_a_piece_the_server_holds_only_as_a_difference() {
+    rebuilds_from_the_servers_differences(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fsck_repair_follows_a_chain_of_three_differences_on_the_server() {
+    rebuilds_from_the_servers_differences(3).await;
+}
+
+/// #264: the server's difference names a base it does not rest on: nothing
+/// is stored, and the piece is named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fsck_repair_refuses_a_bad_base_from_the_server() {
+    let c = chain_of_differences(3).await;
+    let repo = c.work.path();
+    let asked = c.chain[1];
+    drop_local(repo, &[asked]).await;
+    // Another piece of the first version, which reads here.
+    let storage = takewhale_cli::repo::create_storage_backend(repo)
+        .await
+        .unwrap();
+    let other = storage
+        .list_objects("chunks/")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|k| Oid::from_hex(&k.replace("chunks/", "").replace('/', "")).unwrap())
+        .find(|id| *id != c.chain[2])
+        .expect("fixture: the first version has more than one piece");
+    let meta = format!("chunk-deltas/{}.meta", asked.to_hex());
+    let base = format!("base:{}", other.to_hex());
+    let server = server_store(&c.server_dir).await;
+    server.put(&meta, base.as_bytes()).await.unwrap();
+    std::fs::remove_file(repo.join("m.safetensors")).unwrap();
+    let before = object_files(repo);
+
+    let (ok, text) = fsck(repo, &["--repair"]);
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains(&asked.to_string()),
+        "the piece is named: {text}"
+    );
+    assert!(text.contains("could not be rebuilt"), "{text}");
+    assert!(
+        !storage
+            .exists(&format!("chunks/{}", asked.to_hex()))
+            .await
+            .unwrap(),
+        "nothing stored: {text}"
+    );
+    // The kept difference stays in place.
+    let top = format!("chunk-deltas/{}", c.chain[0].to_hex());
+    assert!(
+        storage.exists(&format!("{top}.meta")).await.unwrap(),
+        "{text}"
+    );
+    assert!(object_files(repo).is_subset(&before), "{text}");
+}
+
+/// #264: the server's differences lead back to each other: the walk stops
+/// and names the piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fsck_repair_stops_at_a_loop_of_differences_on_the_server() {
+    let c = chain_of_differences(3).await;
+    let repo = c.work.path();
+    let (top, asked) = (c.chain[0], c.chain[1]);
+    drop_local(repo, &[asked]).await;
+    let meta = format!("chunk-deltas/{}.meta", asked.to_hex());
+    let base = format!("base:{}", top.to_hex());
+    let server = server_store(&c.server_dir).await;
+    server.put(&meta, base.as_bytes()).await.unwrap();
+    std::fs::remove_file(repo.join("m.safetensors")).unwrap();
+
+    let out = takewhale()
+        .args(["fsck", "--repair"])
+        .current_dir(repo)
+        .timeout(std::time::Duration::from_secs(120))
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("lead back"), "the loop is named: {text}");
+    assert!(text.contains(&asked.to_string()), "{text}");
+}
