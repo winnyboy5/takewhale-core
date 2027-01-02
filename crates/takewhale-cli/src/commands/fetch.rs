@@ -473,40 +473,53 @@ impl FetchCmd {
             // another process clears an absent tip only while it is free.
             let chunks_lock = crate::chunks_lock::shared(&repo_root).await?;
             crate::repo::mark_incoming(&repo_root, &wanted)?;
-            let fetch_results: Vec<anyhow::Result<FetchResult>> = futures::stream::iter(pending)
-                .map(|p| {
-                    let client = Arc::new(client.with_download_cap(download_per_branch));
-                    let odb = Arc::clone(&odb);
-                    let local_have = local_have.clone();
-                    // Box::pin avoids large_futures lint; state machine lives on heap.
-                    Box::pin(async move {
-                        // One id for marker, request and tracking ref (#260).
-                        let remote_oid = takewhale_versioning::Oid::from_hex(&p.oid_str)
-                            .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
-                        let chunked_oids =
-                            client.pull_streaming(&odb, &remote_oid, local_have).await?;
-                        if !chunked_oids.is_empty() {
-                            client
-                                .download_chunked_objects(&odb, &chunked_oids, |_, _, _| {})
-                                .await?;
-                        }
-                        let oid_short = crate::output::short_id(&p.oid_str, false).to_owned();
-                        Ok::<FetchResult, anyhow::Error>(FetchResult {
-                            tracking_ref_name: p.tracking_ref_name,
-                            remote_oid,
-                            branch_name: p.branch_name,
-                            oid_short,
+            let fetched: Vec<anyhow::Result<(FetchResult, Vec<takewhale_versioning::Oid>)>> =
+                futures::stream::iter(pending)
+                    .map(|p| {
+                        let client = Arc::new(client.with_download_cap(download_per_branch));
+                        let odb = Arc::clone(&odb);
+                        let local_have = local_have.clone();
+                        // Box::pin avoids large_futures lint; state machine lives on heap.
+                        Box::pin(async move {
+                            // One id for marker, request and tracking ref (#260).
+                            let remote_oid = takewhale_versioning::Oid::from_hex(&p.oid_str)
+                                .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
+                            // #253: large files are downloaded after every
+                            // branch, in one call, so a piece two branches share
+                            // is fetched once.
+                            let chunked_oids =
+                                client.pull_streaming(&odb, &remote_oid, local_have).await?;
+                            let oid_short = crate::output::short_id(&p.oid_str, false).to_owned();
+                            Ok::<(FetchResult, Vec<takewhale_versioning::Oid>), anyhow::Error>((
+                                FetchResult {
+                                    tracking_ref_name: p.tracking_ref_name,
+                                    remote_oid,
+                                    branch_name: p.branch_name,
+                                    oid_short,
+                                },
+                                chunked_oids,
+                            ))
                         })
                     })
-                })
-                .buffer_unordered(branch_concurrency)
-                .collect()
-                .await;
+                    .buffer_unordered(branch_concurrency)
+                    .collect()
+                    .await;
 
+            let mut fetch_results: Vec<FetchResult> = Vec::with_capacity(fetched.len());
+            let mut all_chunked: Vec<takewhale_versioning::Oid> = Vec::new();
+            let mut listed = std::collections::HashSet::new();
+            for r in fetched {
+                let (f, chunked) = r?;
+                all_chunked.extend(chunked.into_iter().filter(|o| listed.insert(*o)));
+                fetch_results.push(f);
+            }
+            if !all_chunked.is_empty() {
+                client
+                    .download_chunked_objects(&odb, &all_chunked, |_, _, _| {})
+                    .await?;
+            }
             // Cleared only once every branch arrived: a branch still on its
             // way has no tip yet, and the re-test would clear it as absent.
-            let fetch_results: Vec<FetchResult> =
-                fetch_results.into_iter().collect::<Result<_>>()?;
             drop(chunks_lock);
             crate::repo::finish_incoming(&repo_root, &storage, &odb, &wanted).await;
             for f in fetch_results {

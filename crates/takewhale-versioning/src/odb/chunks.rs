@@ -5675,6 +5675,25 @@ impl ObjectDatabase {
         })?;
         Ok(Some((base_id, delta_bytes)))
     }
+
+    /// The base of a locally stored chunk-delta, read from its `.meta` only
+    /// (#253: a push plans every piece before it reads any payload).
+    ///
+    /// `Ok(None)` when the chunk is not stored as a delta here; `Err` when
+    /// the `.meta` is there but malformed, as in [`Self::get_local_chunk_delta_raw`].
+    pub async fn local_chunk_delta_base(&self, chunk_id: &Oid) -> anyhow::Result<Option<Oid>> {
+        let meta_key = format!("chunk-deltas/{}.meta", chunk_id.to_hex());
+        let Ok(meta_bytes) = self.storage.get(&meta_key).await else {
+            return Ok(None);
+        };
+        let base_hex = std::str::from_utf8(&meta_bytes)
+            .ok()
+            .and_then(|s| s.trim().strip_prefix("base:"))
+            .ok_or_else(|| anyhow::anyhow!("chunk-delta meta for {chunk_id} is malformed"))?;
+        Oid::from_hex(base_hex).map(Some).map_err(|e| {
+            anyhow::anyhow!("chunk-delta meta for {chunk_id} has invalid base hex: {e}")
+        })
+    }
 }
 
 /// Rename `tmp_path` into place at `path`. Tolerates a transient
@@ -6686,6 +6705,30 @@ mod tensor_xp_tests {
             odb.read_to_file(oid, &dest).await.unwrap();
             assert_eq!(&std::fs::read(&dest).unwrap(), expected, "version {i}");
         }
+    }
+
+    /// #253: the meta-only reader names the same base as the full reader.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn delta_base_reader_agrees_with_the_payload_reader() {
+        let (odb, storage) = new_odb();
+        let versions = write_versions(&odb, 3, true).await;
+        let mut seen = 0;
+        for (oid, _) in &versions {
+            let m = odb.get_chunk_manifest(oid).await.unwrap().unwrap();
+            for c in &m.chunks {
+                let raw = odb.get_local_chunk_delta_raw(&c.id).await.unwrap();
+                let base = odb.local_chunk_delta_base(&c.id).await.unwrap();
+                assert_eq!(raw.map(|(b, _)| b), base, "piece {}", c.id);
+                seen += usize::from(base.is_some());
+            }
+        }
+        assert!(seen > 0, "fixture: no deltas");
+        let id = Oid::hash(b"bad meta");
+        storage
+            .put(&format!("chunk-deltas/{}.meta", id.to_hex()), b"nope")
+            .await
+            .unwrap();
+        assert!(odb.local_chunk_delta_base(&id).await.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

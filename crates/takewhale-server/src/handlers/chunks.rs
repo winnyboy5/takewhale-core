@@ -40,74 +40,13 @@ pub async fn check_chunks_exist(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    // Create storage backend
-    let storage = get_or_init_storage(&state, &repo_path).await?;
-
-    // Lazy-load pack index from JSONL if not yet warm (mirrors locate_chunks).
-    ensure_pack_index(&state, &repo, &repo_path).await?;
-
-    // Build set of chunks stored in packs for this repo (pack-index-aware).
-    let in_pack_set = packed_chunks(&state, &repo).await;
-    let odb = get_or_init_odb(&state, &repo_path).await?;
-
-    // Check chunks concurrently — up to 50 in-flight existence checks.
-    // storage is Arc<dyn StorageBackend> (Send+Sync), cheap to clone.
-    //
-    // A chunk counts as "present" if any of:
-    //   - `chunks/<id>` exists in storage (full chunk)
-    //   - `chunk-deltas/<id>.meta` exists and its chain ends in a full chunk
-    //     that is there (else the push must send it again)
-    //   - chunk is recorded in the in-memory pack_index (pack-stored)
-    let missing: Vec<String> = futures::stream::iter(chunk_ids)
-        .map(|chunk_id_hex| {
-            let storage = Arc::clone(&storage);
-            let (in_pack_set, odb) = (&in_pack_set, &odb);
-            async move {
-                if in_pack_set.contains(&chunk_id_hex) {
-                    return None;
-                }
-                let chunk_key = format!("chunks/{}", chunk_id_hex);
-                let delta_meta_key = format!("chunk-deltas/{}.meta", chunk_id_hex);
-                let (full, delta) = futures::future::join(
-                    storage.exists(&chunk_key),
-                    storage.exists(&delta_meta_key),
-                )
-                .await;
-                let exists = match (&full, &delta) {
-                    (Ok(true), _) => true,
-                    // Only the `.meta` answers: look to the end of its chain.
-                    (_, Ok(true)) => match Oid::from_hex(&chunk_id_hex) {
-                        Ok(oid) => odb
-                            .chunk_readable_with(&oid, |id| in_pack_set.contains(&id.to_hex()))
-                            .await
-                            .unwrap_or_else(|e| {
-                                tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking delta chain");
-                                false
-                            }),
-                        Err(_) => false,
-                    },
-                    _ => false,
-                };
-                if exists {
-                    None
-                } else {
-                    // `{:#}` not `{}`: the storage layer attaches the real cause with
-                    // `.context()`, and plain Display prints only the outermost context —
-                    // "Failed after 5 retries; last error follows" with nothing following.
-                    if let Err(ref e) = full {
-                        tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking chunk (full)");
-                    }
-                    if let Err(ref e) = delta {
-                        tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking chunk (delta)");
-                    }
-                    Some(chunk_id_hex)
-                }
-            }
-        })
-        .buffer_unordered(50)
-        .filter_map(|x| async { x })
-        .collect()
-        .await;
+    // A piece storage could not answer for counts as missing here: the push
+    // then sends it again.
+    let missing: Vec<String> = missing_chunks(&state, &repo, &repo_path, chunk_ids)
+        .await?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
 
     tracing::debug!(
         repo = %repo,
@@ -116,6 +55,98 @@ pub async fn check_chunks_exist(
     );
 
     Ok(Json(missing))
+}
+
+/// The pieces of `chunk_ids` this repository cannot read (#253: shared by
+/// `check_chunks_exist` and the switched check in `upload_manifest`). Each
+/// comes with `true` when storage failed to answer for it, `false` when it
+/// is plainly not there. Asked in batches, up to 50 existence checks at once.
+///
+/// A piece counts as present if any of:
+///   - it is recorded in the in-memory pack index (pack-stored)
+///   - `chunks/<id>` exists in storage (full chunk)
+///   - `chunk-deltas/<id>.meta` exists and its chain ends in a full chunk
+///     that is there (else the push must send it again)
+pub(crate) async fn missing_chunks(
+    state: &AppState,
+    repo: &str,
+    repo_path: &std::path::Path,
+    chunk_ids: Vec<String>,
+) -> Result<Vec<(String, bool)>, StatusCode> {
+    const BATCH: usize = 10_000;
+    let storage = get_or_init_storage(state, repo_path).await?;
+    // Lazy-load pack index from JSONL if not yet warm (mirrors locate_chunks).
+    ensure_pack_index(state, repo, repo_path).await?;
+    let in_pack_set = packed_chunks(state, repo).await;
+    let odb = get_or_init_odb(state, repo_path).await?;
+
+    let mut missing = Vec::new();
+    let mut ids = chunk_ids.into_iter().peekable();
+    while ids.peek().is_some() {
+        let batch: Vec<String> = ids.by_ref().take(BATCH).collect();
+        let found: Vec<(String, bool)> = futures::stream::iter(batch)
+            .map(|chunk_id_hex| {
+                let storage = Arc::clone(&storage);
+                let (in_pack_set, odb) = (&in_pack_set, &odb);
+                async move {
+                    if in_pack_set.contains(&chunk_id_hex) {
+                        return None;
+                    }
+                    let chunk_key = format!("chunks/{}", chunk_id_hex);
+                    let delta_meta_key = format!("chunk-deltas/{}.meta", chunk_id_hex);
+                    let (full, delta) = futures::future::join(
+                        storage.exists(&chunk_key),
+                        storage.exists(&delta_meta_key),
+                    )
+                    .await;
+                    let mut failed = false;
+                    let exists = match (&full, &delta) {
+                        (Ok(true), _) => true,
+                        // Only the `.meta` answers: look to the end of its chain.
+                        (_, Ok(true)) => match Oid::from_hex(&chunk_id_hex) {
+                            Ok(oid) => odb
+                                .chunk_readable_with(&oid, |id| in_pack_set.contains(&id.to_hex()))
+                                .await
+                                .unwrap_or_else(|e| {
+                                    tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking delta chain");
+                                    failed = true;
+                                    false
+                                }),
+                            Err(_) => false,
+                        },
+                        _ => false,
+                    };
+                    if exists {
+                        return None;
+                    }
+                    // `{:#}` not `{}`: the storage layer attaches the real cause with
+                    // `.context()`, and plain Display prints only the outermost context —
+                    // "Failed after 5 retries; last error follows" with nothing following.
+                    if let Err(ref e) = full {
+                        tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking chunk (full)");
+                        failed = true;
+                    }
+                    if let Err(ref e) = delta {
+                        tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking chunk (delta)");
+                        failed = true;
+                    }
+                    Some((chunk_id_hex, failed))
+                }
+            })
+            .buffer_unordered(50)
+            .filter_map(|x| async { x })
+            .collect()
+            .await;
+        missing.extend(found);
+    }
+    Ok(missing)
+}
+
+/// `TAKEWHALE_CHECK_MANIFEST_PIECES=1`: `upload_manifest` refuses a manifest
+/// whose pieces are not all readable here (#253, P4). Off by default until
+/// its cost on cloud stores is measured; read per request.
+fn check_manifest_pieces() -> bool {
+    std::env::var("TAKEWHALE_CHECK_MANIFEST_PIECES").as_deref() == Ok("1")
 }
 
 /// PUT /:repo/chunks/:chunk_id - Upload a single chunk
@@ -492,6 +523,40 @@ pub async fn upload_manifest(
     if !repo_path.exists() {
         tracing::warn!(repo = %repo, "Repository not found");
         return Err(StatusCode::NOT_FOUND.into_response());
+    }
+
+    // #253 (P4, behind its switch): a manifest is stored only once every
+    // piece it lists can be read here. A piece storage could not answer for
+    // is not called missing: 503 with Retry-After, and the client asks again.
+    if check_manifest_pieces() {
+        let manifest = takewhale_versioning::chunking::ChunkManifest::from_bytes(&body)
+            .map_err(|e| {
+                tracing::warn!(repo = %repo, oid = %oid, error = %format!("{e:#}"), "Rejecting upload_manifest: not a manifest");
+                StatusCode::BAD_REQUEST.into_response()
+            })?;
+        let mut ids: Vec<String> = manifest.chunks.iter().map(|c| c.id.to_hex()).collect();
+        drop(manifest);
+        ids.sort_unstable();
+        ids.dedup();
+        let missing = missing_chunks(&state, &repo, &repo_path, ids)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if missing.iter().any(|(_, failed)| *failed) {
+            return Err(crate::handlers::unavailable_retry_later(
+                "storage could not say whether every piece of this manifest is stored",
+            ));
+        }
+        if let Some((first, _)) = missing.first() {
+            tracing::warn!(repo = %repo, oid = %oid, missing = missing.len(), first = %first, "Rejecting upload_manifest: pieces missing");
+            return Err((
+                StatusCode::FAILED_DEPENDENCY,
+                Json(serde_json::json!({
+                    "code": "pieces_missing",
+                    "message": format!("{} piece(s) of this manifest are not stored, for example {first}", missing.len()),
+                })),
+            )
+                .into_response());
+        }
     }
 
     // Create storage backend

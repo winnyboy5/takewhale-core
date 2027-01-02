@@ -1412,7 +1412,7 @@ impl ProtocolClient {
 
         let manifest_start = std::time::Instant::now();
 
-        let object_work: Vec<ObjectWork> = if pull_pipeline && n_objects > 1 {
+        let mut object_work: Vec<ObjectWork> = if pull_pipeline && n_objects > 1 {
             // Concurrent manifest fetch + chunk existence check.
             // buffer_unordered only requires Send (not 'static), so &ObjectDatabase
             // is safe to capture as long as ObjectDatabase: Sync.
@@ -1536,6 +1536,25 @@ impl ProtocolClient {
             work
         };
 
+        // #253: a piece shared by several versions is fetched once. Phase 2
+        // runs one version after another, so an earlier version has written
+        // (or set aside, see `waiting_ids`) a shared piece before a later
+        // version's manifest is stored.
+        {
+            let mut seen: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+            for w in &mut object_work {
+                w.missing_chunks.retain(|id| seen.insert(*id));
+            }
+        }
+        // One difference query for the whole download, in batches; an error
+        // fails the download rather than reading as "no differences".
+        let all_missing: Vec<Oid> = object_work
+            .iter()
+            .flat_map(|w| w.missing_chunks.iter().copied())
+            .collect();
+        let delta_map = std::sync::Arc::new(self.check_chunk_deltas(&all_missing).await?);
+        drop(all_missing);
+
         // Compute totals from collected manifests.
         let total_manifest_chunks: usize =
             object_work.iter().map(|w| w.manifest.chunks.len()).sum();
@@ -1599,10 +1618,8 @@ impl ProtocolClient {
                 );
 
             if !missing_chunks.is_empty() {
-                // Ask the server which of these chunks are stored as deltas.
-                // Best-effort: empty map on old servers / errors.
-                let delta_map = self.check_chunk_deltas(&missing_chunks).await;
-
+                // Which of these chunks the server stores as deltas: asked
+                // once for the whole download above.
                 // Split into "full chunks" and "delta chunks" based on what the
                 // server actually stores. A chunk that the server reports as a
                 // delta MUST be downloaded via `/chunk-deltas/<id>` — hitting
@@ -1919,7 +1936,7 @@ impl ProtocolClient {
 
                 // ── Pass B: delta chunks (bases are now local) ────────────────
                 if !delta_chunks.is_empty() {
-                    let delta_map = std::sync::Arc::new(delta_map);
+                    let delta_map = std::sync::Arc::clone(&delta_map);
                     let _dl_pass_b_t = std::time::Instant::now();
                     let mut _dl_pass_b_n = 0u64;
                     let mut _dl_pass_b_bytes = 0u64;

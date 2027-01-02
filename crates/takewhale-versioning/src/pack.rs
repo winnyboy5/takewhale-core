@@ -41,9 +41,9 @@ pub const DEFAULT_PACK_CHUNKS: u32 = 1024;
 /// Below this, per-pack overhead dominates and the repo drifts back toward
 /// one cloud object per chunk — the problem cloud packs exist to solve.
 const MIN_PACK_BYTES: u64 = 1024 * 1024;
-/// Each in-flight pack is held in RAM for upload and multiplied by
-/// `TAKEWHALE_PACK_UPLOAD_CONCURRENCY`, so a single pack above this size makes
-/// even a concurrency of 1 hostile to a typical container memory limit.
+/// An in-flight pack can be held in RAM for upload. Push uploads stay within a
+/// 128 MiB budget of packs at once, but a larger pack goes alone, so a single
+/// pack above this size is hostile to a typical container memory limit.
 pub const MAX_PACK_BYTES: u64 = 1024 * 1024 * 1024;
 
 const MIN_PACK_CHUNKS: u32 = 1;

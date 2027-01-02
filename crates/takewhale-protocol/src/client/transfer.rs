@@ -6,7 +6,9 @@ use super::*;
 impl ProtocolClient {
     /// Check which chunks exist on the remote server
     ///
-    /// Returns list of chunk IDs that are MISSING (need to be uploaded)
+    /// Returns list of chunk IDs that are MISSING (need to be uploaded).
+    /// #253: asked in batches of [`CHECK_BATCH`] ids, so a whole history
+    /// goes in bounded requests.
     pub(crate) async fn check_chunks_exist(&self, chunk_ids: &[String]) -> Result<Vec<String>> {
         let url = format!("{}/chunks/check", self.base_url);
         tracing::debug!(
@@ -14,24 +16,30 @@ impl ProtocolClient {
             "Checking chunk existence on remote"
         );
 
-        // idempotent: read-only.
-        let response = send_control("POST /chunks/check", Retry::Safe, || {
-            self.client.post(&url).json(&chunk_ids).send()
-        })
-        .await
-        .context("Failed to POST /chunks/check")?;
+        let mut missing = Vec::new();
+        for batch in chunk_ids.chunks(CHECK_BATCH) {
+            // idempotent: read-only.
+            let response = send_control("POST /chunks/check", Retry::Safe, || {
+                self.client.post(&url).json(&batch).send()
+            })
+            .await
+            .context("Failed to POST /chunks/check")?;
 
-        if !response.status().is_success() {
-            return Err(crate::http_error::fail("POST", "/chunks/check", response).await);
+            if !response.status().is_success() {
+                return Err(crate::http_error::fail("POST", "/chunks/check", response).await);
+            }
+
+            missing.extend(
+                read_json::<Vec<String>>(
+                    response,
+                    per_id_cap(batch.len(), PER_ID_JSON_BYTES),
+                    "the missing piece list",
+                )
+                .await
+                .context("Failed to parse chunks check response")?,
+            );
         }
-
-        read_json::<Vec<String>>(
-            response,
-            per_id_cap(chunk_ids.len(), PER_ID_JSON_BYTES),
-            "the missing piece list",
-        )
-        .await
-        .context("Failed to parse chunks check response")
+        Ok(missing)
     }
 
     /// Request presigned PUT URLs for a batch of chunk IDs.
@@ -307,96 +315,86 @@ impl ProtocolClient {
     /// Returns a map `chunk_id → base_chunk_id` (both as `Oid`). Chunks not
     /// in the response are stored as full chunks (use `download_chunk`).
     ///
-    /// On 404 (old server without the endpoint) or any error, returns an
-    /// empty map — the caller falls back to full-chunk downloads. This keeps
-    /// new clients compatible with old servers.
+    /// #253: asked in batches of [`CHECK_BATCH`] ids; a batch that fails
+    /// (transport, any non-2xx, 404 included, or an unreadable answer) is
+    /// asked again up to [`DELTA_CHECK_TRIES`] times, then the call fails.
+    /// An error is never read as "no differences": a clone would then fetch
+    /// every difference whole, or fail on a piece the server holds only as
+    /// a difference. Every server of this protocol has the endpoint (#140).
     pub(crate) async fn check_chunk_deltas(
         &self,
         chunk_ids: &[Oid],
-    ) -> std::collections::HashMap<Oid, Oid> {
-        const TIMEOUT_SECS: u64 = 5;
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(TIMEOUT_SECS),
-            self.check_chunk_deltas_inner(chunk_ids),
-        )
-        .await
-        {
-            Ok(map) => map,
-            Err(_elapsed) => {
-                tracing::debug!(
-                    chunks = chunk_ids.len(),
-                    timeout_secs = TIMEOUT_SECS,
-                    "chunk-deltas/check timed out; treating as no deltas"
-                );
-                std::collections::HashMap::new()
-            }
+    ) -> Result<std::collections::HashMap<Oid, Oid>> {
+        let mut map = std::collections::HashMap::new();
+        for batch in chunk_ids.chunks(CHECK_BATCH) {
+            let mut attempt = 0u32;
+            let answer = loop {
+                match self.check_chunk_deltas_once(batch).await {
+                    Ok(m) => break m,
+                    Err(e) if attempt + 1 < DELTA_CHECK_TRIES => {
+                        let wait = crate::client::pack_put_backoff_ms(attempt);
+                        tracing::warn!(
+                            error = %format!("{e:#}"),
+                            attempt = attempt + 1,
+                            wait_ms = wait,
+                            "chunk-deltas/check failed; asking again"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                        attempt += 1;
+                    }
+                    Err(e) => {
+                        return Err(e.context(format!(
+                            "the server did not say which of {} piece(s) it holds as differences",
+                            batch.len()
+                        )));
+                    }
+                }
+            };
+            map.extend(answer);
         }
+        Ok(map)
     }
 
-    async fn check_chunk_deltas_inner(
+    async fn check_chunk_deltas_once(
         &self,
         chunk_ids: &[Oid],
-    ) -> std::collections::HashMap<Oid, Oid> {
-        let mut empty = std::collections::HashMap::new();
-        if chunk_ids.is_empty() {
-            return empty;
-        }
-
+    ) -> Result<std::collections::HashMap<Oid, Oid>> {
         let url = format!("{}/chunk-deltas/check", self.base_url);
         let payload: Vec<String> = chunk_ids.iter().map(|o| o.to_hex()).collect();
 
         // idempotent: read-only.
-        let response = match send_control("POST /chunk-deltas/check", Retry::Safe, || {
+        let response = send_control("POST /chunk-deltas/check", Retry::Safe, || {
             self.client.post(&url).json(&payload).send()
         })
         .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                // Transport failure is unexpected — warn so production issues surface
-                // instead of silently routing all chunks through /chunks/<id> and 404ing.
-                tracing::warn!(error = %e, "chunk-deltas/check request failed (treating as no deltas)");
-                return empty;
-            }
-        };
-
+        .context("Failed to POST /chunk-deltas/check")?;
         if !response.status().is_success() {
-            if response.status().as_u16() == 404 {
-                // 404 means old server without this endpoint — expected, silently fall back.
-                tracing::debug!(status = %response.status(), "chunk-deltas/check 404 (old server); treating as no deltas");
-            } else {
-                // Non-404 failures (500/503/etc.) are unexpected — log at warn so
-                // production probe failures are visible rather than silently causing clone 404s.
-                tracing::warn!(
-                    status = %response.status(),
-                    "chunk-deltas/check non-success (treating as no deltas)"
-                );
-            }
-            return empty;
+            return Err(crate::http_error::fail("POST", "/chunk-deltas/check", response).await);
         }
-
-        let map: std::collections::HashMap<String, String> = match read_json(
+        let answer: std::collections::HashMap<String, String> = read_json(
             response,
             per_id_cap(chunk_ids.len(), PER_ID_JSON_BYTES),
             "the piece difference list",
         )
         .await
-        {
-            Ok(m) => m,
-            Err(e) => {
-                tracing::warn!(error = %e, "chunk-deltas/check response parse failed (treating as no deltas)");
-                return empty;
-            }
-        };
+        .context("parse the chunk-deltas/check answer")?;
 
-        for (id_hex, base_hex) in map {
+        let mut map = std::collections::HashMap::with_capacity(answer.len());
+        for (id_hex, base_hex) in answer {
             if let (Ok(id), Ok(base)) = (Oid::from_hex(&id_hex), Oid::from_hex(&base_hex)) {
-                empty.insert(id, base);
+                map.insert(id, base);
             }
         }
-        empty
+        Ok(map)
     }
 }
+
+/// Ids per `/chunks/check` or `/chunk-deltas/check` request (#253): about
+/// 660 KB of JSON, far below the server's body limit.
+pub(crate) const CHECK_BATCH: usize = 10_000;
+
+/// Tries per `/chunk-deltas/check` batch before the call fails (#253).
+const DELTA_CHECK_TRIES: u32 = 3;
 
 #[cfg(test)]
 mod tests {
@@ -426,5 +424,138 @@ mod tests {
             .unwrap_err();
         let typed = err.downcast_ref::<HttpError>().expect("typed error");
         assert_eq!(typed.kind, HttpErrorKind::Unauthorized);
+    }
+}
+
+/// #253: the difference query of a clone. An error is never read as "no
+/// differences" (that brings the full size back), a failed batch is asked
+/// again, and a long list goes in batches.
+#[cfg(test)]
+mod delta_check_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use takewhale_versioning::Oid;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    type Map = std::collections::HashMap<Oid, Oid>;
+
+    /// The answer as a `Result`, whatever the function returns.
+    trait IntoResult {
+        fn into_result(self) -> anyhow::Result<Map>;
+    }
+    impl IntoResult for Map {
+        fn into_result(self) -> anyhow::Result<Map> {
+            Ok(self)
+        }
+    }
+    impl IntoResult for anyhow::Result<Map> {
+        fn into_result(self) -> anyhow::Result<Map> {
+            self
+        }
+    }
+
+    /// A server that answers `POST /chunk-deltas/check`: the first `fail`
+    /// requests with 500, the rest with `body`. Counts the requests.
+    async fn stub(fail: usize, body: &'static str) -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let count = count.clone();
+                tokio::spawn(async move {
+                    // Read the head, then the whole body.
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 65536];
+                    let head_end = loop {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break i + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    while buf.len() < head_end + len {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let nth = count.fetch_add(1, Ordering::SeqCst);
+                    let reply = if nth < fail {
+                        "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
+                    } else {
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
+                    let _ = s.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}/repo"), seen)
+    }
+
+    fn ids(n: usize) -> Vec<Oid> {
+        (0..n).map(|i| Oid::hash(&i.to_le_bytes())).collect()
+    }
+
+    #[tokio::test]
+    async fn a_failed_difference_query_is_asked_again() {
+        let piece = Oid::hash(b"piece");
+        let base = Oid::hash(b"base");
+        let body: &'static str =
+            Box::leak(format!(r#"{{"{}":"{}"}}"#, piece.to_hex(), base.to_hex()).into_boxed_str());
+        let (url, seen) = stub(1, body).await;
+        let client = crate::ProtocolClient::new(url);
+        let map = client
+            .check_chunk_deltas(&[piece])
+            .await
+            .into_result()
+            .unwrap();
+        assert_eq!(map.get(&piece), Some(&base), "the second answer is used");
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_difference_query_that_keeps_failing_is_an_error_not_an_empty_answer() {
+        let (url, _) = stub(usize::MAX, "{}").await;
+        let client = crate::ProtocolClient::new(url);
+        let got = client.check_chunk_deltas(&ids(3)).await.into_result();
+        assert!(got.is_err(), "an error, never an empty map: {got:?}");
+    }
+
+    #[tokio::test]
+    async fn ten_thousand_and_one_ids_go_in_two_queries() {
+        let (url, seen) = stub(0, "{}").await;
+        let client = crate::ProtocolClient::new(url);
+        let map = client
+            .check_chunk_deltas(&ids(10_001))
+            .await
+            .into_result()
+            .unwrap();
+        assert!(map.is_empty());
+        assert_eq!(seen.load(Ordering::SeqCst), 2, "batches of 10,000");
+    }
+
+    #[tokio::test]
+    async fn ten_thousand_and_one_piece_checks_go_in_two_queries() {
+        let (url, seen) = stub(0, "[]").await;
+        let client = crate::ProtocolClient::new(url);
+        let hex: Vec<String> = ids(10_001).iter().map(Oid::to_hex).collect();
+        let missing = client.check_chunks_exist(&hex).await.unwrap();
+        assert!(missing.is_empty());
+        assert_eq!(seen.load(Ordering::SeqCst), 2, "batches of 10,000");
     }
 }

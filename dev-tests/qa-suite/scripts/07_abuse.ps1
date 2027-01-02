@@ -528,10 +528,8 @@ function Drill-A7-BackendOutage {
     # this one and be near-impossible to attribute.
     $a7SavedUpload = $env:TAKEWHALE_UPLOAD_CONCURRENCY
     $a7SavedPack   = $env:TAKEWHALE_PACK_UPLOAD_CONCURRENCY
-    $a7SavedObject = $env:TAKEWHALE_PUSH_OBJECT_CONCURRENCY
     $env:TAKEWHALE_UPLOAD_CONCURRENCY      = "1"
     $env:TAKEWHALE_PACK_UPLOAD_CONCURRENCY = "1"
-    $env:TAKEWHALE_PUSH_OBJECT_CONCURRENCY = "1"
 
     # ARM THE KILL BEFORE THE PUSH STARTS.
     #
@@ -638,7 +636,6 @@ function Drill-A7-BackendOutage {
     # clone below assert recovery and must not inherit the throttle.
     $env:TAKEWHALE_UPLOAD_CONCURRENCY      = $a7SavedUpload
     $env:TAKEWHALE_PACK_UPLOAD_CONCURRENCY = $a7SavedPack
-    $env:TAKEWHALE_PUSH_OBJECT_CONCURRENCY = $a7SavedObject
     # Read the code only once the process has really gone, and record whether it
     # could be read at all. "we could not read the exit code" must FAIL, not be
     # silently promoted into evidence of a clean refusal.
