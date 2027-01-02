@@ -60,6 +60,7 @@ async fn send(
     body: Vec<u8>,
 ) -> (StatusCode, Vec<u8>) {
     let mut request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .method(method)
         .uri(uri)
         .header("content-type", "application/json");

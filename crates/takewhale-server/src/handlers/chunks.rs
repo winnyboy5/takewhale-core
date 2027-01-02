@@ -40,74 +40,13 @@ pub async fn check_chunks_exist(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    // Create storage backend
-    let storage = get_or_init_storage(&state, &repo_path).await?;
-
-    // Lazy-load pack index from JSONL if not yet warm (mirrors locate_chunks).
-    ensure_pack_index(&state, &repo, &repo_path).await?;
-
-    // Build set of chunks stored in packs for this repo (pack-index-aware).
-    let in_pack_set = packed_chunks(&state, &repo).await;
-    let odb = get_or_init_odb(&state, &repo_path).await?;
-
-    // Check chunks concurrently — up to 50 in-flight existence checks.
-    // storage is Arc<dyn StorageBackend> (Send+Sync), cheap to clone.
-    //
-    // A chunk counts as "present" if any of:
-    //   - `chunks/<id>` exists in storage (full chunk)
-    //   - `chunk-deltas/<id>.meta` exists and its chain ends in a full chunk
-    //     that is there (else the push must send it again)
-    //   - chunk is recorded in the in-memory pack_index (pack-stored)
-    let missing: Vec<String> = futures::stream::iter(chunk_ids)
-        .map(|chunk_id_hex| {
-            let storage = Arc::clone(&storage);
-            let (in_pack_set, odb) = (&in_pack_set, &odb);
-            async move {
-                if in_pack_set.contains(&chunk_id_hex) {
-                    return None;
-                }
-                let chunk_key = format!("chunks/{}", chunk_id_hex);
-                let delta_meta_key = format!("chunk-deltas/{}.meta", chunk_id_hex);
-                let (full, delta) = futures::future::join(
-                    storage.exists(&chunk_key),
-                    storage.exists(&delta_meta_key),
-                )
-                .await;
-                let exists = match (&full, &delta) {
-                    (Ok(true), _) => true,
-                    // Only the `.meta` answers: look to the end of its chain.
-                    (_, Ok(true)) => match Oid::from_hex(&chunk_id_hex) {
-                        Ok(oid) => odb
-                            .chunk_readable_with(&oid, |id| in_pack_set.contains(&id.to_hex()))
-                            .await
-                            .unwrap_or_else(|e| {
-                                tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking delta chain");
-                                false
-                            }),
-                        Err(_) => false,
-                    },
-                    _ => false,
-                };
-                if exists {
-                    None
-                } else {
-                    // `{:#}` not `{}`: the storage layer attaches the real cause with
-                    // `.context()`, and plain Display prints only the outermost context —
-                    // "Failed after 5 retries; last error follows" with nothing following.
-                    if let Err(ref e) = full {
-                        tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking chunk (full)");
-                    }
-                    if let Err(ref e) = delta {
-                        tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking chunk (delta)");
-                    }
-                    Some(chunk_id_hex)
-                }
-            }
-        })
-        .buffer_unordered(50)
-        .filter_map(|x| async { x })
-        .collect()
-        .await;
+    // A piece storage could not answer for counts as missing here: the push
+    // then sends it again.
+    let missing: Vec<String> = missing_chunks(&state, &repo, &repo_path, chunk_ids)
+        .await?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
 
     tracing::debug!(
         repo = %repo,
@@ -116,6 +55,98 @@ pub async fn check_chunks_exist(
     );
 
     Ok(Json(missing))
+}
+
+/// The pieces of `chunk_ids` this repository cannot read (#253: shared by
+/// `check_chunks_exist` and the switched check in `upload_manifest`). Each
+/// comes with `true` when storage failed to answer for it, `false` when it
+/// is plainly not there. Asked in batches, up to 50 existence checks at once.
+///
+/// A piece counts as present if any of:
+///   - it is recorded in the in-memory pack index (pack-stored)
+///   - `chunks/<id>` exists in storage (full chunk)
+///   - `chunk-deltas/<id>.meta` exists and its chain ends in a full chunk
+///     that is there (else the push must send it again)
+pub(crate) async fn missing_chunks(
+    state: &AppState,
+    repo: &str,
+    repo_path: &std::path::Path,
+    chunk_ids: Vec<String>,
+) -> Result<Vec<(String, bool)>, StatusCode> {
+    const BATCH: usize = 10_000;
+    let storage = get_or_init_storage(state, repo_path).await?;
+    // Lazy-load pack index from JSONL if not yet warm (mirrors locate_chunks).
+    ensure_pack_index(state, repo, repo_path).await?;
+    let in_pack_set = packed_chunks(state, repo).await;
+    let odb = get_or_init_odb(state, repo_path).await?;
+
+    let mut missing = Vec::new();
+    let mut ids = chunk_ids.into_iter().peekable();
+    while ids.peek().is_some() {
+        let batch: Vec<String> = ids.by_ref().take(BATCH).collect();
+        let found: Vec<(String, bool)> = futures::stream::iter(batch)
+            .map(|chunk_id_hex| {
+                let storage = Arc::clone(&storage);
+                let (in_pack_set, odb) = (&in_pack_set, &odb);
+                async move {
+                    if in_pack_set.contains(&chunk_id_hex) {
+                        return None;
+                    }
+                    let chunk_key = format!("chunks/{}", chunk_id_hex);
+                    let delta_meta_key = format!("chunk-deltas/{}.meta", chunk_id_hex);
+                    let (full, delta) = futures::future::join(
+                        storage.exists(&chunk_key),
+                        storage.exists(&delta_meta_key),
+                    )
+                    .await;
+                    let mut failed = false;
+                    let exists = match (&full, &delta) {
+                        (Ok(true), _) => true,
+                        // Only the `.meta` answers: look to the end of its chain.
+                        (_, Ok(true)) => match Oid::from_hex(&chunk_id_hex) {
+                            Ok(oid) => odb
+                                .chunk_readable_with(&oid, |id| in_pack_set.contains(&id.to_hex()))
+                                .await
+                                .unwrap_or_else(|e| {
+                                    tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking delta chain");
+                                    failed = true;
+                                    false
+                                }),
+                            Err(_) => false,
+                        },
+                        _ => false,
+                    };
+                    if exists {
+                        return None;
+                    }
+                    // `{:#}` not `{}`: the storage layer attaches the real cause with
+                    // `.context()`, and plain Display prints only the outermost context —
+                    // "Failed after 5 retries; last error follows" with nothing following.
+                    if let Err(ref e) = full {
+                        tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking chunk (full)");
+                        failed = true;
+                    }
+                    if let Err(ref e) = delta {
+                        tracing::warn!(chunk = %chunk_id_hex, error = %format!("{e:#}"), "Error checking chunk (delta)");
+                        failed = true;
+                    }
+                    Some((chunk_id_hex, failed))
+                }
+            })
+            .buffer_unordered(50)
+            .filter_map(|x| async { x })
+            .collect()
+            .await;
+        missing.extend(found);
+    }
+    Ok(missing)
+}
+
+/// `TAKEWHALE_CHECK_MANIFEST_PIECES=1`: `upload_manifest` refuses a manifest
+/// whose pieces are not all readable here (#253, P4). Off by default until
+/// its cost on cloud stores is measured; read per request.
+fn check_manifest_pieces() -> bool {
+    std::env::var("TAKEWHALE_CHECK_MANIFEST_PIECES").as_deref() == Ok("1")
 }
 
 /// PUT /:repo/chunks/:chunk_id - Upload a single chunk
@@ -451,7 +482,7 @@ pub async fn upload_manifest(
     State(state): State<Arc<AppState>>,
     auth_user: Option<Extension<AuthUser>>,
     body: Bytes,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, Response> {
     // Check write permission
     check_permission(
         auth_user.as_deref(),
@@ -459,11 +490,25 @@ pub async fn upload_manifest(
         state.is_auth_enabled(),
         &state.grants,
         &repo,
-    )?;
+    )
+    .map_err(IntoResponse::into_response)?;
 
     if !is_valid_hex_id(&oid) {
         tracing::warn!(repo = %repo, oid = %oid, "Rejecting upload_manifest: oid is not a 64-char hex id");
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
+
+    // #263: a manifest made by 0.9.x (`MGCM`, version 1, no checksum) is
+    // never stored: this version reads only the new format. Only the header
+    // is looked at; the wire carries plain manifests.
+    if body.len() > 4 && body[..4] == *b"MGCM" && body[4] == 1 {
+        tracing::warn!(repo = %repo, oid = %oid, "Rejecting upload_manifest: made by 0.9.x");
+        return Err((
+            StatusCode::BAD_REQUEST,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            r#"{"kind":"old_manifest_format","message":"this manifest was made by Takewhale 0.9.x; create the project again with this version"}"#,
+        )
+            .into_response());
     }
 
     tracing::debug!(
@@ -477,11 +522,47 @@ pub async fn upload_manifest(
     let repo_path = state.repos_dir.join(&repo);
     if !repo_path.exists() {
         tracing::warn!(repo = %repo, "Repository not found");
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+
+    // #253 (P4, behind its switch): a manifest is stored only once every
+    // piece it lists can be read here. A piece storage could not answer for
+    // is not called missing: 503 with Retry-After, and the client asks again.
+    if check_manifest_pieces() {
+        let manifest = takewhale_versioning::chunking::ChunkManifest::from_bytes(&body)
+            .map_err(|e| {
+                tracing::warn!(repo = %repo, oid = %oid, error = %format!("{e:#}"), "Rejecting upload_manifest: not a manifest");
+                StatusCode::BAD_REQUEST.into_response()
+            })?;
+        let mut ids: Vec<String> = manifest.chunks.iter().map(|c| c.id.to_hex()).collect();
+        drop(manifest);
+        ids.sort_unstable();
+        ids.dedup();
+        let missing = missing_chunks(&state, &repo, &repo_path, ids)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if missing.iter().any(|(_, failed)| *failed) {
+            return Err(crate::handlers::unavailable_retry_later(
+                "storage could not say whether every piece of this manifest is stored",
+            ));
+        }
+        if let Some((first, _)) = missing.first() {
+            tracing::warn!(repo = %repo, oid = %oid, missing = missing.len(), first = %first, "Rejecting upload_manifest: pieces missing");
+            return Err((
+                StatusCode::FAILED_DEPENDENCY,
+                Json(serde_json::json!({
+                    "code": "pieces_missing",
+                    "message": format!("{} piece(s) of this manifest are not stored, for example {first}", missing.len()),
+                })),
+            )
+                .into_response());
+        }
     }
 
     // Create storage backend
-    let storage = get_or_init_storage(&state, &repo_path).await?;
+    let storage = get_or_init_storage(&state, &repo_path)
+        .await
+        .map_err(IntoResponse::into_response)?;
 
     // Store manifest, sealed if this repository is encrypted.
     //
@@ -492,14 +573,15 @@ pub async fn upload_manifest(
     // in the clear on the server hands an attacker with the bucket the
     // filename and a confirmation oracle for content they can guess.
     let manifest_key = format!("manifests/{}", oid);
-    let compressor = crate::handlers::repo_compressor(&state, &repo_path)?;
+    let compressor = crate::handlers::repo_compressor(&state, &repo_path)
+        .map_err(IntoResponse::into_response)?;
     let to_store = compressor.seal_bytes(body.to_vec()).map_err(|e| {
         tracing::error!(oid = %oid, error = %e, "Failed to seal manifest");
-        StatusCode::INTERNAL_SERVER_ERROR
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
     })?;
     storage.put(&manifest_key, &to_store).await.map_err(|e| {
         tracing::error!(oid = %oid, error = %e, "Failed to store manifest");
-        StatusCode::INTERNAL_SERVER_ERROR
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
     })?;
 
     tracing::debug!(oid = %oid, "Manifest stored successfully");
@@ -2870,6 +2952,46 @@ mod j6_path_traversal_tests {
         .await;
 
         assert_eq!(result, Err(StatusCode::BAD_REQUEST));
+    }
+
+    /// #263: a manifest made by 0.9.x is refused with a code a client can
+    /// read, and nothing is stored; the new format is stored.
+    #[tokio::test]
+    async fn upload_manifest_refuses_the_old_format() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = "test-repo".to_string();
+        tokio::fs::create_dir_all(tmp.path().join(&repo))
+            .await
+            .unwrap();
+        let state = Arc::new(AppState::new(tmp.path().to_path_buf()));
+        let manifest = takewhale_versioning::ChunkManifest::from_chunks(Vec::new(), None);
+        let new = manifest.to_bytes().unwrap();
+        let mut old = new[..new.len() - 32].to_vec();
+        old[4] = 1;
+        let id = "ab".repeat(32);
+        for (bytes, stored) in [(old, false), (new, true)] {
+            let result = upload_manifest(
+                Path((repo.clone(), id.clone())),
+                State(Arc::clone(&state)),
+                None,
+                Bytes::from(bytes),
+            )
+            .await;
+            match result {
+                Ok(code) => assert!(stored && code == StatusCode::OK),
+                Err(resp) => {
+                    assert!(!stored);
+                    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+                    let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+                    assert!(String::from_utf8_lossy(&body).contains("old_manifest_format"));
+                }
+            }
+            let storage = get_or_init_storage(&state, &tmp.path().join(&repo))
+                .await
+                .unwrap();
+            let there = storage.exists(&format!("manifests/{id}")).await.unwrap();
+            assert_eq!(there, stored);
+        }
     }
 }
 

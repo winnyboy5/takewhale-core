@@ -3,6 +3,9 @@
 
 //! #257: `fsck --repair` keeps its rules in every combination of one id that
 //! is a piece of `b.bin` and, maybe, the whole file `a.txt`.
+//! #263: each stored copy is judged and mended on its own, as a piece or as
+//! a file (`Role`): no limit is left for a loose file or a file difference.
+//! #262: a damaged pack is mended too: no known limit is left.
 
 use futures::StreamExt;
 use std::collections::BTreeMap;
@@ -11,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use takewhale_compression::{Compressor, ZlibCompressor};
 use takewhale_storage::{LocalBackend, StorageBackend};
+use takewhale_versioning::fsck::Role;
 use takewhale_versioning::{
     ChunkManifest, ChunkRef, ChunkType, Commit, DeltaEncoder, FileMode, FsckChecker, FsckOptions,
     FsckRepair, IssueSeverity, ObjectDatabase, ObjectType, Oid, PackWriter, Ref, RefDatabase,
@@ -58,6 +62,8 @@ enum File {
     Loose,
     Delta,
     Packed,
+    /// #263: a small file stored through a manifest of one piece, its own id.
+    Manifest,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,6 +84,12 @@ enum Damage {
     FileBaseFlipped,
     FileBaseGone,
     FileFlipped,
+    /// #263: the piece and the file both damaged.
+    BothFlipped,
+    /// #263: the full copy under a healthy difference of the piece.
+    FullUnderDifference,
+    /// #263: every `.meta` of the id (the file's difference, the piece's).
+    MetaFlipped,
 }
 
 /// When the working files with the good bytes are there.
@@ -92,22 +104,6 @@ enum Copy_ {
 /// The repair run in which every write fails; 0: none.
 type Write = u8;
 
-/// What repair is known not to do. A case under a limit must show exactly
-/// that, so the test fails once it is mended.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Limit {
-    /// A damaged loose file beside a healthy loose piece of its id is not
-    /// mended from the working file: repair judges the id by the piece.
-    LooseFile,
-    /// A file only in a damaged pack: check names the pack, not the file.
-    PackedFile,
-    /// A damaged whole-file difference, or one on a damaged base
-    /// (drafts/issues.md 4).
-    FileDifference,
-    /// A piece only in a damaged pack (drafts/issues.md 3).
-    PackedPiece,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Case(File, Piece, Damage, Copy_, Write);
 
@@ -120,27 +116,14 @@ impl Case {
             }
             Damage::FileBaseFlipped | Damage::FileBaseGone => file == File::Delta,
             Damage::FileFlipped => file != File::None,
+            Damage::BothFlipped => {
+                matches!(file, File::Loose | File::Delta | File::Manifest) && piece != Piece::Packed
+            }
+            Damage::FullUnderDifference => piece == Piece::OverFull,
+            Damage::MetaFlipped => {
+                file == File::Delta || matches!(piece, Piece::Difference | Piece::OverFull)
+            }
             _ => true,
-        }
-    }
-
-    fn limit(self) -> Option<Limit> {
-        use Damage::{FileBaseFlipped, FileBaseGone, FileFlipped, PieceFlipped};
-        let Case(file, piece, damage, copy, _) = self;
-        let packed_piece = piece == Piece::Packed;
-        match (file, damage) {
-            // Shown by check alone, with or without a good copy.
-            (File::Packed, FileFlipped) if !packed_piece => Some(Limit::PackedFile),
-            _ if copy == Copy_::Never => None,
-            (File::Loose, FileFlipped) if !packed_piece => Some(Limit::LooseFile),
-            (File::Delta, FileFlipped | FileBaseFlipped | FileBaseGone) => {
-                Some(Limit::FileDifference)
-            }
-            // Beside a packed file the piece is read from that pack.
-            (File::None | File::Loose | File::Delta, PieceFlipped) if packed_piece => {
-                Some(Limit::PackedPiece)
-            }
-            _ => None,
         }
     }
 }
@@ -213,7 +196,7 @@ impl Repo {
 
         // The whole file first: the piece would make its write be skipped.
         match file {
-            File::None => {}
+            File::None | File::Manifest => {}
             File::Loose => {
                 odb(&store).write(ObjectType::Blob, &x).await.unwrap();
             }
@@ -257,6 +240,23 @@ impl Repo {
             .put(&key, &manifest.to_bytes().unwrap())
             .await
             .unwrap();
+        if file == File::Manifest {
+            let one = ChunkManifest {
+                chunks: vec![ChunkRef {
+                    id,
+                    offset: 0,
+                    size: x.len(),
+                    chunk_type: ChunkType::Generic,
+                    codec_hint: Default::default(),
+                }],
+                total_size: x.len() as u64,
+                filename: Some("a.txt".into()),
+            };
+            store
+                .put(&format!("manifests/{hex}"), &one.to_bytes().unwrap())
+                .await
+                .unwrap();
+        }
         assert!(odb(&store).read(&repo.b).await.unwrap() == long);
         let stored = store.get(&full).await.unwrap();
         match piece {
@@ -338,12 +338,32 @@ impl Repo {
             Damage::PieceBaseGone => self.store.delete(&piece_base).await.unwrap(),
             Damage::FileBaseFlipped => self.flip(&file_base).await,
             Damage::FileBaseGone => self.store.delete(&file_base).await.unwrap(),
-            Damage::FileFlipped => match file {
-                File::None => unreachable!(),
-                File::Loose => self.flip(&hex).await,
-                File::Delta => self.flip(&format!("deltas/{hex}")).await,
-                File::Packed => self.flip("packs/file.pack").await,
-            },
+            Damage::FileFlipped => self.flip_file(file, &hex).await,
+            Damage::BothFlipped => {
+                self.flip(&primary).await;
+                self.flip_file(file, &hex).await;
+            }
+            Damage::FullUnderDifference => self.flip(&format!("chunks/{hex}")).await,
+            Damage::MetaFlipped => {
+                for key in [
+                    format!("deltas/{hex}.meta"),
+                    format!("chunk-deltas/{hex}.meta"),
+                ] {
+                    if self.store.exists(&key).await.unwrap() {
+                        self.flip(&key).await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn flip_file(&self, file: File, hex: &str) {
+        match file {
+            File::None => unreachable!(),
+            File::Loose => self.flip(hex).await,
+            File::Delta => self.flip(&format!("deltas/{hex}")).await,
+            File::Packed => self.flip("packs/file.pack").await,
+            File::Manifest => self.flip(&format!("manifests/{hex}")).await,
         }
     }
 
@@ -415,7 +435,6 @@ async fn run(case: Case) -> Vec<String> {
         }
         let before = repo.keys().await;
         let read_before = repo.files(file).await;
-        let piece_read_before = repo.reads(&repo.id, true).await;
 
         repo.store.full.store(write == n, Ordering::SeqCst);
         let checker = repo.checker();
@@ -453,6 +472,10 @@ async fn run(case: Case) -> Vec<String> {
             if payload.is_some_and(|p| pristine.get(p) != before.get(p)) {
                 continue;
             }
+            let meta = format!("{key}.meta");
+            if payload.is_none() && pristine.get(&meta) != before.get(&meta) {
+                continue;
+            }
             let name = key.rsplit('/').next().unwrap_or(key);
             let name = name.trim_end_matches(".meta");
             let reads = match Oid::from_hex(name) {
@@ -470,40 +493,16 @@ async fn run(case: Case) -> Vec<String> {
                 broken.push(format!("run {n}: rule 2: {name} no longer reads"));
             }
         }
-        // 3. What is called restored reads as what it was broken as.
-        for id in &done.restored {
-            let reads = if *id == repo.id && !piece_read_before {
-                repo.reads(id, true).await
-            } else {
-                repo.reads(id, true).await || repo.reads(id, false).await
-            };
-            if !reads {
-                broken.push(format!("run {n}: rule 3: restored but unreadable: {id}"));
+        // 3. What is called restored reads as what it was broken as: a
+        // piece as a piece, a file as a file.
+        for (role, id) in &done.restored {
+            if !repo.reads(id, *role == Role::Piece).await {
+                broken.push(format!(
+                    "run {n}: rule 3: restored but unreadable: {role:?} {id}"
+                ));
             }
         }
         let a_read = read_after.contains(&"a.txt");
-        for id in &done.restored {
-            // Restored as the file, so the file reads.
-            if file != File::None
-                && *id == repo.id
-                // A lost piece has the same id: then the piece is meant.
-                && piece_read_before
-                && !read_before.contains(&"a.txt")
-                && !a_read
-            {
-                broken.push(format!("run {n}: rule 3: a.txt restored but unreadable"));
-            }
-        }
-        // Under these limits only the file is damaged, so no restore of its
-        // id is true while it does not read.
-        if matches!(
-            case.limit(),
-            Some(Limit::FileDifference | Limit::PackedFile)
-        ) && !a_read
-            && done.restored.contains(&repo.id)
-        {
-            broken.push(format!("run {n}: known limit: falsely restored"));
-        }
         // 4. What does not read is reported.
         let again = repo.checker().check(FsckOptions::default()).await.unwrap();
         let named = |id: &Oid| {
@@ -513,23 +512,10 @@ async fn run(case: Case) -> Vec<String> {
                 .filter(|i| i.severity == IssueSeverity::Error)
                 .any(|i| i.oid == Some(*id) || i.message.contains(&id.to_hex()))
         };
-        if case.limit() == Some(Limit::PackedFile) {
-            let pack = again
-                .issues
-                .iter()
-                .any(|i| i.message.contains("Pack file corrupt"));
-            if a_read || named(&repo.id) || !pack {
-                broken.push(format!("run {n}: known limit PackedFile no longer holds"));
-            }
-        } else if file != File::None && !a_read && !named(&repo.id) {
+        if file != File::None && !a_read && !named(&repo.id) {
             broken.push(format!(
                 "run {n}: rule 4: a.txt does not read, not reported"
             ));
-        }
-        if case.limit() == Some(Limit::LooseFile)
-            && (a_read || !named(&repo.id) || done.restored.contains(&repo.id))
-        {
-            broken.push(format!("run {n}: known limit LooseFile no longer holds"));
         }
         if !read_after.contains(&"b.bin") && !named(&repo.id) && !named(&repo.b) {
             broken.push(format!(
@@ -546,36 +532,47 @@ async fn run(case: Case) -> Vec<String> {
         || (matches!((copy, write), (Copy_::AfterRun1, 2)) && file != File::Packed);
     let piece_damaged = matches!(
         damage,
-        Damage::PieceFlipped | Damage::PieceGone | Damage::PieceBaseFlipped | Damage::PieceBaseGone
-    );
+        Damage::PieceFlipped
+            | Damage::PieceGone
+            | Damage::PieceBaseFlipped
+            | Damage::PieceBaseGone
+            | Damage::BothFlipped
+    ) || (damage == Damage::MetaFlipped
+        && matches!(piece, Piece::Difference | Piece::OverFull));
     // A whole good copy is stored beside the damaged difference.
     let good_beside = piece == Piece::OverFull && damage != Damage::PieceGone;
-    // The damaged-pack limit: the piece is only in that pack.
-    let bad_pack = piece == Piece::Packed && damage == Damage::PieceFlipped;
     // The pack of the whole file holds the same bytes, and they are read for
     // the piece. Not so for a flipped piece of its own.
     let in_file_pack = file == File::Packed
         && !(matches!(piece, Piece::Full | Piece::Difference) && damage == Damage::PieceFlipped);
     if source_and_failure
         && piece_damaged
-        && !(good_beside || bad_pack || in_file_pack)
+        && !(good_beside || in_file_pack)
         && repo.store.refused.load(Ordering::SeqCst) == 0
     {
         broken.push(format!("run {write}: no write was refused"));
     }
-    // 5. With a good copy, everything reads in the end, but for the limits.
+    // 5. With a good copy, everything reads in the end.
     if copy != Copy_::Never {
-        let limit = case.limit();
         let read = repo.files(file).await;
-        let a_lost = matches!(
-            limit,
-            Some(Limit::LooseFile | Limit::PackedFile | Limit::FileDifference)
-        );
-        if file != File::None && read.contains(&"a.txt") == a_lost {
-            broken.push(format!("end: rule 5: a.txt, limit {limit:?}"));
+        if file != File::None && !read.contains(&"a.txt") {
+            broken.push("end: rule 5: a.txt does not read".into());
         }
-        if read.contains(&"b.bin") == (limit == Some(Limit::PackedPiece)) {
-            broken.push(format!("end: rule 5: b.bin, limit {limit:?}"));
+        if !read.contains(&"b.bin") {
+            broken.push("end: rule 5: b.bin does not read".into());
+        }
+    }
+    // 6. With a good copy, every stored copy is judged on its own: in the end
+    // the check finds nothing wrong, also not a bad copy that reads never use
+    // (a full piece under a healthy difference) or a damaged pack (#262).
+    if copy != Copy_::Never {
+        let last = repo.checker().check(FsckOptions::default()).await.unwrap();
+        for i in last
+            .issues
+            .iter()
+            .filter(|i| i.severity == IssueSeverity::Error)
+        {
+            broken.push(format!("end: rule 6: still reported: {}", i.message));
         }
     }
     if repo.store.refused.load(Ordering::SeqCst) > 0 {
@@ -588,7 +585,13 @@ async fn run(case: Case) -> Vec<String> {
 async fn fsck_repair_keeps_its_rules_in_every_combination() {
     use Damage::*;
     let mut cases = Vec::new();
-    for file in [File::None, File::Loose, File::Delta, File::Packed] {
+    for file in [
+        File::None,
+        File::Loose,
+        File::Delta,
+        File::Packed,
+        File::Manifest,
+    ] {
         for piece in [
             Piece::Full,
             Piece::Difference,
@@ -604,6 +607,9 @@ async fn fsck_repair_keeps_its_rules_in_every_combination() {
                 FileBaseFlipped,
                 FileBaseGone,
                 FileFlipped,
+                BothFlipped,
+                FullUnderDifference,
+                MetaFlipped,
             ] {
                 for copy in [
                     Copy_::Never,
@@ -622,13 +628,6 @@ async fn fsck_repair_keeps_its_rules_in_every_combination() {
         }
     }
     let ran = cases.len();
-    let under = |limit| cases.iter().filter(|c| c.limit() == Some(limit)).count();
-    let limits = [
-        under(Limit::LooseFile),
-        under(Limit::PackedFile),
-        under(Limit::FileDifference),
-        under(Limit::PackedPiece),
-    ];
     // Not spawned: a repair's future is not `Send`.
     let failed: BTreeMap<String, Vec<String>> = futures::stream::iter(cases)
         .map(|case| async move { (format!("{case:?}"), run(case).await) })
@@ -645,10 +644,11 @@ async fn fsck_repair_keeps_its_rules_in_every_combination() {
         "{} of {ran} break a rule:\n{list}",
         failed.len()
     );
-    assert_eq!(ran, 1008, "combinations");
-    assert_eq!(limits, [27, 36, 108, 27], "cases under each known limit");
+    assert_eq!(ran, 1560, "combinations");
     // Pinned, so that the condition on "no write was refused" cannot shrink
     // unseen. In the other cases no write fails, there is no source, or
     // nothing has to be written.
-    assert_eq!(REFUSED_CASES.load(Ordering::SeqCst), 51, "refused writes");
+    // #262: 147 = 133 + the 14 damaged-pack cases with a source and a failing
+    // run, which now write (a packed piece 8, a packed file 6).
+    assert_eq!(REFUSED_CASES.load(Ordering::SeqCst), 147, "refused writes");
 }

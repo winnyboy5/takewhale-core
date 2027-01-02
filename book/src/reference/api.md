@@ -43,6 +43,27 @@ So a removed, disabled or demoted account loses access on its next request.
 
 See [Authentication](./authentication.md) for roles and per-repository grants.
 
+## Send the protocol version
+
+Every route under `/{repo}/` except `tree` and `files` needs this header:
+
+| Header | What it holds |
+|--------|---------------|
+| `x-takewhale-protocol: 1` | The protocol version the client speaks |
+
+Without it, or with another number, the server answers `426 Upgrade Required`:
+
+```json
+{"code":"protocol_mismatch","message":"This server speaks Takewhale protocol 1 and the client sent none. Upgrade the client.","server_protocol":1,"client_protocol":null,"upgrade":"client"}
+```
+
+- A missing header counts as too old. So 0.9.x clients cannot use a v1 server, and v1 clients refuse a 0.9.x server.
+- The check runs after the sign-in check. A request without a valid credential gets `401` first.
+- Every answer of these routes carries `x-takewhale-protocol` with the server's number, a `404` too.
+- `GET /{repo}/info/refs` also returns `protocol_version` and `server_version`.
+- The number changes only for a change that breaks old clients. Additions are announced as capabilities.
+- Sign-in, administration, health, `tree` and `files` routes do not need the header.
+
 ## Status codes you may see
 
 | Code | When |
@@ -54,6 +75,7 @@ See [Authentication](./authentication.md) for roles and per-repository grants.
 | `409` | A conflict, for example a file that someone else has locked. |
 | `413` | The request body is over the limit for that route. See below. |
 | `424` | A chunk delta arrived before its base chunk. Retry after the base is stored. |
+| `426` | The client and server speak different protocol versions. See above. |
 | `429` | Rate limiting is on and you sent too many requests. Wait for `Retry-After`. |
 | `503` | The server is busy. Wait for `Retry-After` seconds, then retry. |
 
@@ -103,7 +125,7 @@ The `takewhale` client waits and retries by itself.
 
 | Method | Path | Permission | What it does |
 |--------|------|------------|--------------|
-| GET | `/{repo}/info/refs` | `repo:read` | Lists branches, tags and HEAD, plus `capabilities` |
+| GET | `/{repo}/info/refs` | `repo:read` | Lists branches, tags and HEAD, plus `capabilities`, `protocol_version` and `server_version` |
 | POST | `/{repo}/refs/update` | `repo:write` | Creates, moves or deletes refs |
 
 ### Capabilities

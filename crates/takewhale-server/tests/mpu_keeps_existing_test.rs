@@ -88,6 +88,7 @@ async fn a_second_upload_leaves_the_stored_object_as_it_is() {
                 r#"{{"chunk_id":"{id}","upload_id":"u","parts":[{{"part_number":1,"etag":"e"}}]}}"#
             );
             let request = Request::builder()
+                .header("x-takewhale-protocol", "1")
                 .method("POST")
                 .uri(format!("/repoA/{route}/mpu/complete"))
                 .header("content-type", "application/json")

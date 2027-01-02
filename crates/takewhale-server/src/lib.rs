@@ -143,19 +143,14 @@ pub fn apply_cors_layer(router: Router, origins: Option<&[String]>) -> Router {
 
 /// #184: a single chunk or chunk delta is at most one pack entry (the largest
 /// chunk plus codec and encryption overhead), so its upload body is capped
-/// there rather than at the 2 GiB request limit.
-pub const MAX_CHUNK_BODY: usize = handlers::MAX_PACK_ENTRY_BYTES as usize;
+/// there rather than at the 2 GiB request limit. Shared with the client
+/// (#268): `takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES`.
+pub const MAX_CHUNK_BODY: usize = takewhale_versioning::limits::MAX_PACK_ENTRY_BYTES as usize;
 /// #184: a manifest lists a file's chunks (about 100 bytes each); 256 MiB
-/// covers files of several terabytes.
-pub const MAX_MANIFEST_BODY: usize = 256 * 1024 * 1024;
-/// The largest pack a client can build: its writer seals a pack once the byte
-/// cap is reached, so the entries are at most the highest cap
-/// (`TAKEWHALE_PACK_BYTES`) plus one more entry, followed by 44 index bytes per
-/// chunk and 57 bytes of header, count and trailer.
-const LARGEST_PACK_BYTES: u64 = takewhale_versioning::MAX_PACK_BYTES
-    + handlers::MAX_PACK_ENTRY_BYTES as u64
-    + 44 * takewhale_versioning::MAX_PACK_CHUNKS as u64
-    + 57;
+/// covers files of several terabytes. Shared with the client (#268).
+pub const MAX_MANIFEST_BODY: usize = takewhale_versioning::limits::MAX_MANIFEST_BYTES as usize;
+/// The largest pack a client can build (#268: shared with the client).
+const LARGEST_PACK_BYTES: u64 = takewhale_versioning::limits::LARGEST_PACK_BYTES;
 
 /// I3: 1 MiB request body cap for endpoints that only ever carry small JSON
 /// payloads (ref updates, lock records) — as opposed to the 2 GiB default
@@ -517,13 +512,6 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
                 .layer(DefaultBodyLimit::max(MAX_MANIFEST_BODY))
                 .layer(upload_gate()),
         )
-        // Raw file serving endpoints (read-only, repo:read permission)
-        .route(
-            "/{repo}/files/{*path}",
-            get(handlers::download_file_by_path),
-        )
-        .route("/{repo}/tree/{*path}", get(handlers::list_tree))
-        .route("/{repo}/tree", get(handlers::list_tree_root))
         // Pack manifest endpoints (F6) — Track-F cloud pack bundling
         .route(
             "/{repo}/packs/complete",
@@ -564,13 +552,32 @@ fn build_router(state: Arc<AppState>, rate_limiter: Option<SharedRateLimiter>) -
         // I3: refs/update + locks routes live in their own 1 MiB-capped
         // router (see `small_body_routes`); merged in before the auth layer
         // below so they still get the same auth/rate-limit/security stack.
-        .merge(small_body_routes(Arc::clone(&state)));
+        .merge(small_body_routes(Arc::clone(&state)))
+        // Added before auth, so it runs after it.
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            security::repo_spelling_middleware,
+        ))
+        // #140: transfer, ref and lock routes want the client's protocol
+        // number (426 otherwise). Outside the spelling check, so every answer
+        // of these routes, a 404 included, carries the server's number.
+        .route_layer(middleware::from_fn(security::protocol_gate));
 
-    // Added before auth, so it runs after it.
-    git_router = git_router.route_layer(middleware::from_fn_with_state(
-        Arc::clone(&state),
-        security::repo_spelling_middleware,
-    ));
+    // Browse routes (read-only, repo:read permission) stay open to any
+    // protocol version: the desktop app and plain downloads use them.
+    let browse_router = Router::new()
+        .route(
+            "/{repo}/files/{*path}",
+            get(handlers::download_file_by_path),
+        )
+        .route("/{repo}/tree/{*path}", get(handlers::list_tree))
+        .route("/{repo}/tree", get(handlers::list_tree_root))
+        .with_state(Arc::clone(&state))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            security::repo_spelling_middleware,
+        ));
+    git_router = git_router.merge(browse_router);
 
     // Apply authentication middleware to Git routes if enabled
     if let Some(auth_layer) = &state.auth_layer {
@@ -860,6 +867,7 @@ mod pack_body_limit_tests {
         build_router(std::sync::Arc::new(state), None)
             .oneshot(
                 HttpRequest::builder()
+                    .header("x-takewhale-protocol", "1")
                     .method("PUT")
                     .uri(format!("/r/packs/{}", id.to_hex()))
                     .body(body)
@@ -881,6 +889,7 @@ mod pack_body_limit_tests {
         let answer = build_router(std::sync::Arc::new(state), None)
             .oneshot(
                 HttpRequest::builder()
+                    .header("x-takewhale-protocol", "1")
                     .method("POST")
                     .uri("/r/packs/presign-download-urls")
                     .header("content-type", "application/json")

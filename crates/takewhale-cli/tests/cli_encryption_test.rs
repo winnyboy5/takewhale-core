@@ -972,3 +972,206 @@ fn a_command_inside_an_encrypted_repo_refuses_to_open_a_different_repo() {
         .assert()
         .success();
 }
+
+// ---- #274: a key file from another project -------------------------------
+
+/// Bytes no codec can shrink.
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+/// BLAKE3 of every file in the object store and in quarantine: what a
+/// command that must change nothing is checked against.
+fn store_hashes(repo: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+    fn walk(dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, String>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                let hash = blake3::hash(&fs::read(&path).unwrap()).to_hex().to_string();
+                out.insert(path, hash);
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(&repo.join(".takewhale").join("objects"), &mut out);
+    walk(&repo.join(".takewhale").join("quarantine"), &mut out);
+    out
+}
+
+/// Project `a` (small files and one file stored in pieces, one commit) and
+/// project `b`, each with its own repository key under the same master, as
+/// in the B0 reproduction. Returns `a` and the bytes of `b`'s key file.
+fn two_projects(dir: &Path, keyfile: &Path) -> (PathBuf, Vec<u8>) {
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    for repo in [&a, &b] {
+        fs::create_dir_all(repo).unwrap();
+        init_repo(repo);
+        takewhale(Some(keyfile))
+            .args(["key", "init"])
+            .current_dir(repo)
+            .assert()
+            .success();
+    }
+    fs::write(a.join("a.txt"), "first file ".repeat(40)).unwrap();
+    fs::write(a.join("b.txt"), "second file ".repeat(40)).unwrap();
+    fs::write(a.join("m.bin"), noise(300_000, 1)).unwrap();
+    fs::write(a.join("big.bin"), noise(9_000_000, 2)).unwrap();
+    for args in [&["add", "."][..], &["commit", "-m", "one"]] {
+        takewhale(Some(keyfile))
+            .args(args)
+            .current_dir(&a)
+            .assert()
+            .success();
+    }
+    let other = fs::read(b.join(".takewhale").join("encryption-key")).unwrap();
+    (a, other)
+}
+
+fn swap_key(repo: &Path, other: &[u8]) {
+    fs::write(repo.join(".takewhale").join("encryption-key"), other).unwrap();
+}
+
+/// Runs `args` in `repo`, expects it to stop with "wrong key file" and to
+/// leave the store and quarantine byte for byte as they were.
+fn stops_on_wrong_key(repo: &Path, keyfile: &Path, args: &[&str]) {
+    let before = store_hashes(repo);
+    let out = takewhale(Some(keyfile))
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "{args:?} succeeded: {text}");
+    assert!(text.contains("wrong key file"), "{args:?}: {text}");
+    assert!(
+        store_hashes(repo) == before,
+        "{args:?} changed the store: {text}"
+    );
+}
+
+/// #274: another project's key file makes every object look damaged. Repair
+/// must not move them; plain fsck must say why instead of listing damage.
+/// Once with the objects loose, once packed (HEAD read from a pack).
+#[test]
+fn a_swapped_key_file_stops_fsck_repair_and_moves_nothing() {
+    for packed in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let keyfile = write_keyfile(dir.path(), 0x74);
+        let (a, other) = two_projects(dir.path(), &keyfile);
+        if packed {
+            takewhale(Some(&keyfile))
+                .args(["gc", "--repack", "-y"])
+                .current_dir(&a)
+                .assert()
+                .success();
+        }
+        swap_key(&a, &other);
+        stops_on_wrong_key(&a, &keyfile, &["fsck", "--repair"]);
+        stops_on_wrong_key(&a, &keyfile, &["fsck"]);
+    }
+}
+
+/// #274: with a wrong key, `add`, `commit` and `gc` would seal new objects
+/// under it, leaving a store with two keys. Each stops before its first write.
+#[test]
+fn a_swapped_key_file_stops_add_commit_and_gc_before_any_write() {
+    let dir = TempDir::new().unwrap();
+    let keyfile = write_keyfile(dir.path(), 0x74);
+    let (a, other) = two_projects(dir.path(), &keyfile);
+    fs::write(
+        a.join("staged.txt"),
+        "staged with the right key ".repeat(30),
+    )
+    .unwrap();
+    takewhale(Some(&keyfile))
+        .args(["add", "staged.txt"])
+        .current_dir(&a)
+        .assert()
+        .success();
+    swap_key(&a, &other);
+    fs::write(a.join("new.txt"), "added with the wrong key ".repeat(30)).unwrap();
+    stops_on_wrong_key(&a, &keyfile, &["add", "new.txt"]);
+    stops_on_wrong_key(&a, &keyfile, &["commit", "-m", "two"]);
+    stops_on_wrong_key(&a, &keyfile, &["gc", "-y"]);
+    stops_on_wrong_key(&a, &keyfile, &["gc", "--repack", "-y"]);
+}
+
+/// #274: the right key with one damaged object is ordinary damage: the check
+/// finds another object that opens, and repair still quarantines the bad one.
+#[test]
+fn the_right_key_still_repairs_a_damaged_head_commit() {
+    let dir = TempDir::new().unwrap();
+    let keyfile = write_keyfile(dir.path(), 0x74);
+    let (a, _) = two_projects(dir.path(), &keyfile);
+    let head = fs::read_to_string(a.join(".takewhale/refs/heads/main")).unwrap();
+    let head = head.trim();
+    let commit = object_files(&a)
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n == head))
+        .expect("HEAD commit is a loose object");
+    let mut bytes = fs::read(&commit).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x55;
+    fs::write(&commit, &bytes).unwrap();
+
+    let out = takewhale(Some(&keyfile))
+        .args(["fsck", "--repair"])
+        .current_dir(&a)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!text.contains("wrong key file"), "{text}");
+    assert!(
+        !commit.exists(),
+        "the damaged commit stayed in the store: {text}"
+    );
+    let quarantined = store_hashes(&a)
+        .into_keys()
+        .any(|p| p.starts_with(a.join(".takewhale/quarantine")));
+    assert!(quarantined, "nothing was quarantined: {text}");
+}
+
+/// #274: `key status` checks the key against the stored objects and says
+/// when it opens none of them, instead of stopping.
+#[test]
+fn key_status_names_a_swapped_key_file() {
+    let dir = TempDir::new().unwrap();
+    let keyfile = write_keyfile(dir.path(), 0x74);
+    let (a, other) = two_projects(dir.path(), &keyfile);
+    let status = |repo: &Path| {
+        let out = takewhale(Some(&keyfile))
+            .args(["key", "status"])
+            .current_dir(repo)
+            .assert()
+            .success();
+        String::from_utf8_lossy(&out.get_output().stdout).to_string()
+    };
+    let right = status(&a);
+    assert!(!right.contains("wrong key file"), "{right}");
+    swap_key(&a, &other);
+    let before = store_hashes(&a);
+    let wrong = status(&a);
+    assert!(wrong.contains("wrong key file"), "{wrong}");
+    assert!(store_hashes(&a) == before);
+}

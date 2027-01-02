@@ -72,6 +72,9 @@ gui = "ChangesView/more"
 [arg."add --keep-markers"]
 gui = "TODO:ChangesView"
 
+[arg."add --verify"]
+gui = "TODO:ChangesView"
+
 [arg."add --dry-run"]
 gui = "ChangesView/more"
 

@@ -116,8 +116,8 @@ impl FetchCmd {
         if let Ok(root) = find_repo_root()
             && let Ok(storage) = create_storage_backend(&root).await
         {
-            let odb = ObjectDatabase::with_smart_compression(storage, 1000);
-            crate::repo::prune_lazy_refs(&root, &odb).await;
+            let odb = ObjectDatabase::with_smart_compression(Arc::clone(&storage), 1000);
+            crate::repo::prune_lazy_refs(&root, &storage, &odb).await;
         }
         result
     }
@@ -225,7 +225,7 @@ impl FetchCmd {
         // the branch-fetch machinery below so tag-fetching can reuse it too).
         // The server expands these OIDs into a full object closure and prunes
         // anything already on the client from the pack walk.
-        let local_have = collect_local_have(&refdb, &odb).await;
+        let local_have = collect_local_have(&refdb, &repo_root, &storage, &odb).await;
         if self.verbose() {
             println!("  Local have-set: {} refs", local_have.len());
         }
@@ -239,6 +239,7 @@ impl FetchCmd {
         // closure for anything missing from the local ODB.
         let tags_updated = fetch_tags(
             &refdb,
+            &storage,
             &odb,
             &storage_path,
             &remote_refs.refs,
@@ -319,7 +320,7 @@ impl FetchCmd {
                     new_branches.push(name);
                 }
             }
-            crate::repo::write_tracking_refs(&refdb, &repo_root, &odb, &listed).await?;
+            crate::repo::write_tracking_refs(&refdb, &repo_root, &storage, &odb, &listed).await?;
             if !self.quiet() {
                 for name in new_branches {
                     println!("  {} New branch on server: {name}", style("+").green());
@@ -381,7 +382,6 @@ impl FetchCmd {
             // RAM blowup when fetching multi-GB branches in parallel.
 
             struct PendingFetch {
-                ref_name: String,
                 oid_str: String,
                 tracking_ref_name: String,
                 branch_name: String,
@@ -395,25 +395,17 @@ impl FetchCmd {
                     .unwrap_or(&branch_ref.name)
                     .to_string();
                 let tracking_ref_name = format!("refs/remotes/{}/{}", remote, branch_name);
-                // BUG-008: OID match alone is insufficient — check ODB existence too.
-                let needs_update = match refdb.read(&tracking_ref_name).await {
-                    Ok(existing) => {
-                        let oids_match =
-                            existing.oid.map(|o| o.to_hex()) == Some(branch_ref.oid.clone());
-                        if oids_match {
-                            match takewhale_versioning::Oid::from_hex(&branch_ref.oid) {
-                                Ok(oid) => !odb.exists(&oid).await.unwrap_or(false),
-                                Err(_) => true,
-                            }
-                        } else {
-                            true
-                        }
-                    }
-                    Err(_) => true,
-                };
+                let needs_update = !tip_current(
+                    &refdb,
+                    &repo_root,
+                    &storage,
+                    &odb,
+                    &tracking_ref_name,
+                    &branch_ref.oid,
+                )
+                .await;
                 if needs_update {
                     pending.push(PendingFetch {
-                        ref_name: branch_ref.name.clone(),
                         oid_str: branch_ref.oid.clone(),
                         tracking_ref_name,
                         branch_name,
@@ -468,41 +460,69 @@ impl FetchCmd {
                 .filter(|n| *n > 0)
                 .unwrap_or_else(|| (base_dl_concurrency / branch_concurrency).max(8));
 
-            let fetch_results: Vec<anyhow::Result<FetchResult>> = futures::stream::iter(pending)
+            // #260: every tip is listed as unfinished before any of it arrives.
+            let wanted: Vec<takewhale_versioning::Oid> = pending
+                .iter()
                 .map(|p| {
-                    let client = Arc::new(client.with_download_cap(download_per_branch));
-                    let odb = Arc::clone(&odb);
-                    let local_have = local_have.clone();
-                    let repo_root = repo_root.clone();
-                    // Box::pin avoids large_futures lint; state machine lives on heap.
-                    Box::pin(async move {
-                        // Shared `chunks.lock` while chunks are reused and
-                        // manifests written.
-                        let _chunks_lock = crate::chunks_lock::shared(&repo_root).await?;
-                        let chunked_oids =
-                            client.pull_streaming(&odb, &p.ref_name, local_have).await?;
-                        if !chunked_oids.is_empty() {
-                            client
-                                .download_chunked_objects(&odb, &chunked_oids, |_, _, _| {})
-                                .await?;
-                        }
-                        let remote_oid = takewhale_versioning::Oid::from_hex(&p.oid_str)
-                            .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
-                        let oid_short = crate::output::short_id(&p.oid_str, false).to_owned();
-                        Ok::<FetchResult, anyhow::Error>(FetchResult {
-                            tracking_ref_name: p.tracking_ref_name,
-                            remote_oid,
-                            branch_name: p.branch_name,
-                            oid_short,
+                    takewhale_versioning::Oid::from_hex(&p.oid_str)
+                        .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))
+                })
+                .collect::<Result<_>>()?;
+            // Shared `chunks.lock` while chunks are reused and manifests
+            // written, taken before the tips are listed: `finish_incoming` in
+            // another process clears an absent tip only while it is free.
+            let chunks_lock = crate::chunks_lock::shared(&repo_root).await?;
+            crate::repo::mark_incoming(&repo_root, &wanted)?;
+            let fetched: Vec<anyhow::Result<(FetchResult, Vec<takewhale_versioning::Oid>)>> =
+                futures::stream::iter(pending)
+                    .map(|p| {
+                        let client = Arc::new(client.with_download_cap(download_per_branch));
+                        let odb = Arc::clone(&odb);
+                        let local_have = local_have.clone();
+                        // Box::pin avoids large_futures lint; state machine lives on heap.
+                        Box::pin(async move {
+                            // One id for marker, request and tracking ref (#260).
+                            let remote_oid = takewhale_versioning::Oid::from_hex(&p.oid_str)
+                                .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
+                            // #253: large files are downloaded after every
+                            // branch, in one call, so a piece two branches share
+                            // is fetched once.
+                            let chunked_oids =
+                                client.pull_streaming(&odb, &remote_oid, local_have).await?;
+                            let oid_short = crate::output::short_id(&p.oid_str, false).to_owned();
+                            Ok::<(FetchResult, Vec<takewhale_versioning::Oid>), anyhow::Error>((
+                                FetchResult {
+                                    tracking_ref_name: p.tracking_ref_name,
+                                    remote_oid,
+                                    branch_name: p.branch_name,
+                                    oid_short,
+                                },
+                                chunked_oids,
+                            ))
                         })
                     })
-                })
-                .buffer_unordered(branch_concurrency)
-                .collect()
-                .await;
+                    .buffer_unordered(branch_concurrency)
+                    .collect()
+                    .await;
 
-            for result in fetch_results {
-                let f = result?;
+            let mut fetch_results: Vec<FetchResult> = Vec::with_capacity(fetched.len());
+            let mut all_chunked: Vec<takewhale_versioning::Oid> = Vec::new();
+            let mut listed = std::collections::HashSet::new();
+            for r in fetched {
+                let (f, chunked) = r?;
+                all_chunked.extend(chunked.into_iter().filter(|o| listed.insert(*o)));
+                fetch_results.push(f);
+            }
+            if !all_chunked.is_empty() {
+                client
+                    .download_chunked_objects(&odb, &all_chunked, |_, _, _| {})
+                    .await?;
+            }
+            // Cleared only once every branch arrived: a branch still on its
+            // way has no tip yet, and the re-test would clear it as absent.
+            drop(chunks_lock);
+            crate::repo::finish_incoming(&repo_root, &storage, &odb, &wanted).await;
+            for f in fetch_results {
                 ref_updates.push(RefUpdateReport {
                     old: refdb
                         .read(&f.tracking_ref_name)
@@ -548,21 +568,16 @@ impl FetchCmd {
                 // We use `ObjectDatabase::exists()` (cache-first + storage
                 // existence probe) so this adds one cheap I/O per branch
                 // without ever loading object content into memory.
-                let needs_update = match refdb.read(&tracking_ref_name).await {
-                    Ok(existing) => {
-                        let oids_match =
-                            existing.oid.map(|o| o.to_hex()) == Some(branch_ref.oid.clone());
-                        if oids_match {
-                            match takewhale_versioning::Oid::from_hex(&branch_ref.oid) {
-                                Ok(oid) => !odb.exists(&oid).await.unwrap_or(false),
-                                Err(_) => true,
-                            }
-                        } else {
-                            true
-                        }
-                    }
-                    Err(_) => true,
-                };
+                // #260: and only if everything behind that commit is here.
+                let needs_update = !tip_current(
+                    &refdb,
+                    &repo_root,
+                    &storage,
+                    &odb,
+                    &tracking_ref_name,
+                    &branch_ref.oid,
+                )
+                .await;
 
                 if !needs_update {
                     branches_uptodate += 1;
@@ -579,8 +594,12 @@ impl FetchCmd {
                 let download_pb = progress.spinner(&format!("Fetching {}...", branch_name));
                 // Shared `chunks.lock` while chunks are reused and manifests written.
                 let chunks_lock = crate::chunks_lock::shared(&repo_root).await?;
+                // One id for marker, request and tracking ref (#260).
+                let remote_oid = takewhale_versioning::Oid::from_hex(&branch_ref.oid)
+                    .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
+                crate::repo::mark_incoming(&repo_root, &[remote_oid])?;
                 let chunked_oids = client
-                    .pull_streaming(&odb, &branch_ref.name, local_have.clone())
+                    .pull_streaming(&odb, &remote_oid, local_have.clone())
                     .await?;
                 download_pb.finish_with_message(format!("Fetched {}", branch_name));
 
@@ -610,9 +629,8 @@ impl FetchCmd {
                 }
 
                 drop(chunks_lock);
+                crate::repo::finish_incoming(&repo_root, &storage, &odb, &[remote_oid]).await;
 
-                let remote_oid = takewhale_versioning::Oid::from_hex(&branch_ref.oid)
-                    .map_err(|e| anyhow::anyhow!("Invalid remote OID: {}", e))?;
                 ref_updates.push(RefUpdateReport {
                     old: refdb
                         .read(&tracking_ref_name)
@@ -730,6 +748,32 @@ impl FetchCmd {
     }
 }
 
+/// Whether the tracking ref `tracking` already names the server's `server_oid`
+/// and that tip is held: its commit and everything behind it are here
+/// (BUG-008, #260). A clone records every server branch without its objects,
+/// and a cut download can leave a tip stored without its history.
+async fn tip_current(
+    refdb: &RefDatabase,
+    repo_root: &Path,
+    storage: &Arc<dyn takewhale_storage::StorageBackend>,
+    odb: &ObjectDatabase,
+    tracking: &str,
+    server_oid: &str,
+) -> bool {
+    let Ok(existing) = refdb.read(tracking).await else {
+        return false;
+    };
+    if existing.oid.map(|o| o.to_hex()).as_deref() != Some(server_oid) {
+        return false;
+    }
+    match takewhale_versioning::Oid::from_hex(server_oid) {
+        Ok(oid) => crate::repo::is_held(repo_root, storage, odb, &oid)
+            .await
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 /// A server's branch and tag names become files under `.takewhale/refs`: one
 /// that is no ref name is left out with a warning, and the rest goes on.
 pub(crate) fn drop_bad_ref_names(refs: &mut Vec<takewhale_protocol::RefInfo>) {
@@ -762,8 +806,10 @@ pub(crate) fn drop_bad_ref_names(refs: &mut Vec<takewhale_protocol::RefInfo>) {
 /// local ODB, reusing the same pack machinery `clone`/branch-fetch use.
 ///
 /// Returns the number of `refs/tags/*` refs written.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn fetch_tags(
     refdb: &RefDatabase,
+    storage: &Arc<dyn takewhale_storage::StorageBackend>,
     odb: &ObjectDatabase,
     storage_path: &Path,
     remote_refs: &[takewhale_protocol::RefInfo],
@@ -771,16 +817,21 @@ pub(crate) async fn fetch_tags(
     local_have: &[String],
     verbose: bool,
 ) -> Result<usize> {
+    let repo_root = storage_path.parent().unwrap_or(storage_path);
     // Shared `chunks.lock` while tag objects and their chunks are written.
-    let _chunks_lock =
-        crate::chunks_lock::shared(storage_path.parent().unwrap_or(storage_path)).await?;
+    let _chunks_lock = crate::chunks_lock::shared(repo_root).await?;
     let mut tag_count = 0;
 
     for ref_info in remote_refs {
         if ref_info.name.starts_with("refs/tags/")
             && let Ok(tag_oid) = takewhale_versioning::Oid::from_hex(&ref_info.oid)
         {
-            if !odb.exists(&tag_oid).await.unwrap_or(false) {
+            // #260: a tag whose target arrived without its history is fetched.
+            if !crate::repo::is_held(repo_root, storage, odb, &tag_oid)
+                .await
+                .unwrap_or(false)
+            {
+                crate::repo::mark_incoming(repo_root, &[tag_oid])?;
                 // #154: a partial clone keeps large files out of tags too.
                 let filter = client
                     .is_partial()
@@ -813,6 +864,7 @@ pub(crate) async fn fetch_tags(
                         continue;
                     }
                 }
+                crate::repo::finish_incoming(repo_root, storage, odb, &[tag_oid]).await;
             }
             let tag_ref = Ref::new_direct(ref_info.name.clone(), tag_oid);
             refdb.write(&tag_ref).await?;

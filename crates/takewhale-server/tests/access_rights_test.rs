@@ -95,7 +95,10 @@ async fn call(
     auth: Auth<'_>,
     body: Option<&str>,
 ) -> (StatusCode, String) {
-    let mut b = Request::builder().uri(uri).method(method);
+    let mut b = Request::builder()
+        .header("x-takewhale-protocol", "1")
+        .uri(uri)
+        .method(method);
     match auth {
         Auth::None => {}
         Token(t) => b = b.header("Authorization", format!("Bearer {t}")),

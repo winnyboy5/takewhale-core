@@ -47,6 +47,9 @@ pub(super) struct PackLocator {
     sorted: usize,
     /// Extra locations, only for the (rare) oids packed in more than one pack.
     duplicates: HashMap<Oid, Vec<Loc>>,
+    /// #262: packs whose header reads but whose index is not usable. Their
+    /// entries are unknown, so a miss may be one of them.
+    damaged: Vec<u32>,
 }
 
 impl PackLocator {
@@ -65,6 +68,16 @@ impl PackLocator {
         self.packs.push(key.clone());
         self.pack_ids.insert(key, id);
         id
+    }
+
+    /// #262: remember that `pack` has a pack header but no usable index.
+    pub(super) fn mark_damaged(&mut self, pack: u32) {
+        self.damaged.push(pack);
+    }
+
+    /// #262: keys of the packs `mark_damaged` named.
+    pub(super) fn damaged_packs(&self) -> impl Iterator<Item = &str> {
+        self.damaged.iter().map(|&p| &*self.packs[p as usize])
     }
 
     pub(super) fn insert(&mut self, oid: Oid, pack: u32, offset: u64, len: u32) {

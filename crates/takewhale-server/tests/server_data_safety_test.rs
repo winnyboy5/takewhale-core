@@ -77,6 +77,7 @@ async fn send(
     body: Value,
 ) -> (StatusCode, Value) {
     let mut request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .method(method)
         .uri(uri)
         .header("content-type", "application/json");
@@ -804,6 +805,7 @@ async fn uploading_a_chunk_again_replaces_its_damaged_pack_entry() {
     assert_eq!(answer["evicted"], json!([]), "{answer}");
 
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .method("PUT")
         .uri(format!("/repoA/chunks/{chunk}"))
         .body(Body::from(good))
@@ -840,6 +842,7 @@ async fn a_sealed_delta_is_not_stored_unsealed_without_a_key() {
     let mut pack = takewhale_versioning::PackWriter::new();
     pack.add_object(oid, ObjectType::Blob, &content);
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .method("POST")
         .uri("/repoA/objects/pack")
         .body(Body::from(pack.finalize()))

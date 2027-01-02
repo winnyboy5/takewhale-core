@@ -16,6 +16,8 @@ struct PackUploadOutcome {
     manifest_bytes: u64,
     /// Chunks bundled into this pack.
     chunks: u64,
+    /// Their ids, handed to `on_landed` once the pack is registered (#253).
+    ids: Vec<Oid>,
     /// Wall time for upload + register.
     elapsed: std::time::Duration,
 }
@@ -25,18 +27,11 @@ struct PackUploadOutcome {
 /// Extracted from `push_full_chunks_via_packs` so the one invariant that keeps a
 /// partial pack failure from becoming DATA LOSS can be tested directly.
 ///
-/// The caller in `push.rs` runs its per-chunk fallback only when the pack path
-/// did NOT succeed:
-///
-/// ```text
-/// if !full_chunks.is_empty() && !pack_pushed { ...fallback... }
-/// ```
-///
-/// So reporting Ok because "most packs landed" would skip the fallback and leave
-/// the failed pack's chunks uploaded NOWHERE, while the push exits 0. Any pack
+/// Reporting Ok because "most packs landed" would tell the caller the pack
+/// path succeeded while the failed pack's chunks are uploaded NOWHERE. Any pack
 /// failure must therefore surface as Err, no matter how many packs succeeded -
-/// the caller then re-checks what actually exists server-side and uploads only
-/// the genuinely missing chunks.
+/// the caller (`push.rs` `send_plan`, #253) then sends by the per-chunk path
+/// every chunk that `on_landed` did not report.
 fn finish_pack_phase(
     chunks_done: u32,
     bytes_done: u64,
@@ -106,6 +101,11 @@ impl ProtocolClient {
 
     /// Bundle `full_chunks` into cloud packs and upload each via presigned PUT.
     /// Returns `(chunks_uploaded, bytes_uploaded)`.
+    ///
+    /// #253: `on_landed` gets the ids and wire bytes of each pack once it is
+    /// registered, so a caller can store the manifests those pieces complete,
+    /// count what was sent, and after an `Err` send only the pieces that never
+    /// landed.
     #[allow(clippy::type_complexity)]
     pub(crate) async fn push_full_chunks_via_packs(
         &self,
@@ -114,22 +114,30 @@ impl ProtocolClient {
         chunk_manifest_sizes: &std::collections::HashMap<Oid, u64>,
         bytes_progress: &Arc<AtomicU64>,
         bench: Option<&Arc<crate::bench::BenchSession>>,
+        on_landed: &mut (dyn FnMut(&[Oid], u64) + Send),
     ) -> Result<(u32, u64)> {
         use crate::pack_builder::{PackBuilder, upload_and_register};
         use futures::stream::{FuturesUnordered, StreamExt};
 
-        // Each pack being uploaded can be read fully into RAM
-        // (~TAKEWHALE_PACK_BYTES), so keep this modest; =1 restores sequential
-        // uploads. It caps the packs queued per file and, through
-        // `PACK_UPLOADS`, the uploads of all files together (N9).
-        // Default 8 ≈ 512 MiB ceiling.
+        // A pack being uploaded can be read fully into RAM (the single-PUT
+        // path, which is what a server without presigned multipart takes), so
+        // uploads are bounded by BYTES: `PACK_UPLOAD_BUDGET_MIB` of packs at
+        // once, for all files of this process together (N9). A pack takes one
+        // permit per MiB, at most the whole budget, so a pack larger than the
+        // budget still goes, alone. This count is an upper bound on the packs
+        // at once on top of that; =1 restores sequential uploads.
         //
-        // ST-4: bounded above as well as below. Peak RAM here is
-        // TAKEWHALE_PACK_BYTES × this value, so leaving the multiplier
-        // unbounded left the product unbounded no matter how the byte cap was
-        // clamped. 64 is already far past the point where more concurrency
-        // buys throughput on a WAN-bound link.
+        // #253: a count alone let 8 x 64 MiB packs be read at once (EXR push
+        // peaked at 595 MB against 231-244 MB before), because every full
+        // piece now goes in packs. 192 MiB was picked by measuring: it keeps
+        // EXR push at 186 MB (under the old 231-244) and brings its loopback
+        // push from 3.7 s (128 MiB) to 2.9 s; 512 MiB went back to 492 MB.
+        //
+        // ST-4: bounded above as well as below. 64 is already far past the
+        // point where more concurrency buys throughput on a WAN-bound link.
         const MAX_PACK_UPLOAD_CONCURRENCY: usize = 64;
+        const PACK_UPLOAD_BUDGET_MIB: u32 = 192;
+        const MIB: u64 = 1024 * 1024;
         let pack_upload_concurrency: usize = std::env::var("TAKEWHALE_PACK_UPLOAD_CONCURRENCY")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -137,11 +145,22 @@ impl ProtocolClient {
             .map(|n: usize| n.min(MAX_PACK_UPLOAD_CONCURRENCY))
             .unwrap_or(8);
 
-        // N9: one limit for every file of this process, sized on first use.
+        // N9: one limit for every file of this process, sized on first use:
+        // packs at once, and MiB of packs at once.
         static PACK_UPLOADS: std::sync::OnceLock<tokio::sync::Semaphore> =
             std::sync::OnceLock::new();
+        static PACK_UPLOAD_MIB: tokio::sync::Semaphore =
+            tokio::sync::Semaphore::const_new(PACK_UPLOAD_BUDGET_MIB as usize);
         let uploads =
             PACK_UPLOADS.get_or_init(|| tokio::sync::Semaphore::new(pack_upload_concurrency));
+        let upload_mib = &PACK_UPLOAD_MIB;
+        // Permits one pack takes: its size in whole MiB, 1 to the budget.
+        let mib_of = |len: u64| -> u32 {
+            len.div_ceil(MIB)
+                .clamp(1, u64::from(PACK_UPLOAD_BUDGET_MIB)) as u32
+        };
+        // MiB of the packs in `inflight` (queued or uploading).
+        let mut inflight_mib: u32 = 0;
 
         let temp_dir = tempfile::TempDir::new().context("create pack temp dir")?;
         let mut builder = PackBuilder::new(temp_dir.path());
@@ -196,11 +215,12 @@ impl ProtocolClient {
         // bad luck still cost the whole push its fast path.
         //
         // Now a failure is RECORDED and the remaining packs keep going. The
-        // failed pack's chunks are covered by the caller's existing re-check
-        // fallback - see the note on the return value below, which is the part
-        // that must not be got wrong.
+        // failed pack's chunks are covered by the caller's per-chunk path for
+        // every chunk `on_landed` did not report - see the note on the return
+        // value below, which is the part that must not be got wrong.
         let mut pack_failure: Option<anyhow::Error> = None;
         let mut current_hashes: Vec<(String, String)> = Vec::new();
+        let mut current_ids: Vec<Oid> = Vec::new();
         // Σ manifest size of the chunks accumulated into the currently-open pack.
         let mut pending_manifest_bytes: u64 = 0;
         // Boxed so the per-pack and final-pack upload futures (distinct anonymous
@@ -239,6 +259,7 @@ impl ProtocolClient {
                 // Record BLAKE3(compressed bytes) for per-slice pull-side verify.
                 let comp_hash = Oid::hash(&data).to_hex();
                 current_hashes.push((chunk_id.to_hex(), comp_hash));
+                current_ids.push(*chunk_id);
                 pending_manifest_bytes += chunk_manifest_sizes.get(chunk_id).copied().unwrap_or(0);
 
                 if let Some(result) = builder
@@ -249,13 +270,18 @@ impl ProtocolClient {
                     // The sealed pack includes the chunk just added (writer flushes on
                     // cap hit), so it covers every chunk accumulated since the last seal.
                     let hashes = std::mem::take(&mut current_hashes);
+                    let ids = std::mem::take(&mut current_ids);
                     let manifest_bytes = std::mem::take(&mut pending_manifest_bytes);
                     let pack_byte_len = result.byte_len;
                     let pack_chunks = hashes.len() as u64;
                     let direct = direct_client.clone(); // cheap: reqwest::Client is Arc-internal
+                    let mib = mib_of(pack_byte_len);
+                    inflight_mib += mib;
                     inflight.push(Box::pin(async move {
-                        // Taken before the pack is read; never closed.
+                        // Taken before the pack is read, count then bytes
+                        // (the same order everywhere); never closed.
                         let _permit = uploads.acquire().await;
+                        let _bytes = upload_mib.acquire_many(mib).await;
                         let t = std::time::Instant::now();
                         let r = upload_and_register(
                             result,
@@ -276,13 +302,19 @@ impl ProtocolClient {
                             pack_bytes: pack_byte_len,
                             manifest_bytes,
                             chunks: pack_chunks,
+                            ids,
                             elapsed,
                         }
                     }));
 
-                    // Backpressure: never hold more than N packs in flight.
-                    while inflight.len() >= pack_upload_concurrency {
+                    // Backpressure: never hold more than N packs, or more
+                    // than the byte budget of packs (one pack over it at
+                    // most, waiting on disk), in flight.
+                    while inflight.len() >= pack_upload_concurrency
+                        || inflight_mib > PACK_UPLOAD_BUDGET_MIB
+                    {
                         if let Some(o) = inflight.next().await {
+                            inflight_mib -= mib_of(o.pack_bytes);
                             note_pack(&o);
                             if let Err(e) = o.result {
                                 // Keep the FIRST error: closest to the root
@@ -294,6 +326,7 @@ impl ProtocolClient {
                                 bytes_done += o.pack_bytes;
                                 bytes_progress.fetch_add(o.manifest_bytes, Ordering::Relaxed);
                                 credited += o.manifest_bytes;
+                                on_landed(&o.ids, o.pack_bytes);
                             }
                         }
                     }
@@ -304,12 +337,15 @@ impl ProtocolClient {
             // Flush the final partial pack.
             if let Some(result) = builder.finish().await.context("finish final pack")? {
                 let hashes = std::mem::take(&mut current_hashes);
+                let ids = std::mem::take(&mut current_ids);
                 let manifest_bytes = std::mem::take(&mut pending_manifest_bytes);
                 let pack_byte_len = result.byte_len;
                 let pack_chunks = hashes.len() as u64;
                 let direct = direct_client.clone();
+                let mib = mib_of(pack_byte_len);
                 inflight.push(Box::pin(async move {
                     let _permit = uploads.acquire().await;
+                    let _bytes = upload_mib.acquire_many(mib).await;
                     let t = std::time::Instant::now();
                     let r =
                         upload_and_register(result, &self.base_url, &self.client, &direct, &hashes)
@@ -325,6 +361,7 @@ impl ProtocolClient {
                         pack_bytes: pack_byte_len,
                         manifest_bytes,
                         chunks: pack_chunks,
+                        ids,
                         elapsed,
                     }
                 }));
@@ -341,6 +378,7 @@ impl ProtocolClient {
                     bytes_done += o.pack_bytes;
                     bytes_progress.fetch_add(o.manifest_bytes, Ordering::Relaxed);
                     credited += o.manifest_bytes;
+                    on_landed(&o.ids, o.pack_bytes);
                 }
             }
             Ok(())
@@ -352,23 +390,17 @@ impl ProtocolClient {
         // A pack failure is reported as Err even though the remaining packs were
         // uploaded, and that is deliberate - it is the whole safety argument.
         //
-        // The caller only runs its per-chunk fallback when the pack path did NOT
-        // succeed (`if !full_chunks.is_empty() && !pack_pushed`). Returning Ok
-        // here because "most packs landed" would set pack_pushed = true, skip the
-        // fallback, and leave the FAILED pack's chunks uploaded nowhere - a push
-        // that reports success with chunks missing. That is a data-loss bug, and
-        // a far worse one than the slowdown this change exists to fix.
+        // Returning Ok here because "most packs landed" would read as success
+        // and leave the FAILED pack's chunks uploaded nowhere - a push that
+        // reports success with chunks missing. That is a data-loss bug.
         //
-        // Err keeps the existing, proven recovery exactly as it was: the caller
-        // re-checks which chunks actually exist server-side
-        // (`push.rs`: "re-checked existence after partial pack failure"), uploads
-        // only the genuinely missing ones, and re-credits the rest. Chunks in the
-        // packs that DID land are found present and skipped, so the win is real -
-        // the fallback now handles a handful of chunks instead of all of them -
-        // while the correctness path is byte-for-byte the one already in service.
+        // On Err the caller (#253) sends by the per-chunk path every chunk that
+        // `on_landed` did not report, and re-credits the landed ones. Chunks in
+        // the packs that DID land are skipped, so the fallback handles only the
+        // failed pack's chunks.
         //
-        // Credits are rolled back for the same reason: the caller's re-check
-        // re-credits what it finds, so leaving ours in place would double-count.
+        // Credits are rolled back for the same reason: the caller re-credits
+        // what landed, so leaving ours in place would double-count.
         if credited > 0 && (pack_failure.is_some() || outcome.is_err()) {
             // Roll back our credits so the per-chunk fallback re-credits from zero.
             bytes_progress.fetch_sub(credited, Ordering::Relaxed);
@@ -403,6 +435,17 @@ impl ProtocolClient {
             compressed_hash: Option<String>,
         }
 
+        // #268: room for every asked id; a full-repo answer lists every
+        // piece the server holds, which the client cannot count in advance,
+        // so it gets a fixed cap (some four million locations) when that is
+        // larger.
+        const FULL_REPO_LOCATE_BYTES: u64 = 1024 * 1024 * 1024;
+        let asked = crate::client::per_id_cap(chunk_ids.len(), crate::client::PER_ID_JSON_BYTES);
+        let cap = if wants_full_repo {
+            asked.max(FULL_REPO_LOCATE_BYTES)
+        } else {
+            asked
+        };
         let url = format!("{}/chunks/locate", self.base_url);
         // idempotent: read-only.
         let resp = send_control("POST /chunks/locate", Retry::Safe, || {
@@ -420,7 +463,9 @@ impl ProtocolClient {
             return Err(crate::http_error::fail("POST", "/chunks/locate", resp).await);
         }
         let map: std::collections::HashMap<String, LocEntry> =
-            resp.json().await.context("parse /chunks/locate")?;
+            crate::client::read_json(resp, cap, "the piece locations")
+                .await
+                .context("parse /chunks/locate")?;
         Ok(map
             .into_iter()
             .map(|(oid, e)| {
@@ -466,8 +511,12 @@ impl ProtocolClient {
                 );
             }
             let slots = batch_get_slots(resp.headers());
-            let map = resp
-                .json::<std::collections::HashMap<String, Option<PresignedGetInfo>>>()
+            let map: std::collections::HashMap<String, Option<PresignedGetInfo>> =
+                crate::client::read_json(
+                    resp,
+                    crate::client::per_id_cap(pack_ids.len(), crate::client::PER_URL_JSON_BYTES),
+                    "the pack download URLs",
+                )
                 .await
                 .context("parse /packs/presign-download-urls")?;
             Ok((map, slots))
@@ -1052,7 +1101,9 @@ async fn fetch_pack_slices_presigned(
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     if !range_status_trusted(status, range_start) {
-                        let text = resp.text().await.unwrap_or_default();
+                        let text =
+                            crate::client::read_error_text(resp, crate::client::ERROR_BODY_BYTES)
+                                .await;
                         match crate::error_class::classify_auto_get(status, url, "", "", &text) {
                             crate::error_class::TransferOutcome::Transient => {
                                 format!("status {status} (want 206)")
@@ -1067,13 +1118,25 @@ async fn fetch_pack_slices_presigned(
                             ),
                         }
                     } else {
-                        match crate::client::read_body(resp)
-                            .await
-                            .map_err(crate::http_error::redact)
-                        {
+                        // #268: a 206 carries at most the range asked for; a
+                        // 200 (only trusted from offset 0) is the whole pack,
+                        // at most the largest one a client builds.
+                        let cap = if status == 206 {
+                            expected_len as u64
+                        } else {
+                            takewhale_versioning::limits::LARGEST_PACK_BYTES
+                        };
+                        match crate::client::read_body(resp, cap, "a pack range").await {
                             Ok(b) if b.len() >= expected_len => break b,
                             Ok(b) => {
                                 format!("short body: got {} of {} bytes", b.len(), expected_len)
+                            }
+                            // The server's answer: asking again gets the same,
+                            // so the range falls back to per-chunk at once.
+                            Err(e) if e.is::<crate::client::BodyTooLarge>() => {
+                                return Err(e.context(format!(
+                                    "Range-GET for pack {pack_oid} range {hdr}"
+                                )));
                             }
                             Err(e) => format!("read body: {e}"),
                         }
@@ -1253,7 +1316,14 @@ async fn fetch_pack_slices_batch(
     }
 
     *last_ok.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-    let body = crate::client::read_body(resp)
+    // #268: one frame per requested slice at most: 32-byte id, 4-byte
+    // length, then the slice (the server sends it without its 5-byte entry
+    // header, or nothing for a miss).
+    let cap = chunks
+        .iter()
+        .map(|(_, _, len)| 36 + u64::from(*len))
+        .sum::<u64>();
+    let body = crate::client::read_body(resp, cap, "a batch of pack slices")
         .await
         .context("read batch-get body")?;
     let frames = parse_batch_get_frames(&body, pack_oid);
@@ -1760,10 +1830,13 @@ mod tests {
         let bucket_saw_key = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let control_saw_key = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let bucket_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (bk, ck, bh) = (
+        // #140: the protocol header is for our server only, never a bucket.
+        let bucket_saw_protocol = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (bk, ck, bh, bp) = (
             bucket_saw_key.clone(),
             control_saw_key.clone(),
             bucket_hits.clone(),
+            bucket_saw_protocol.clone(),
         );
 
         let hex_srv = hex.clone();
@@ -1773,7 +1846,7 @@ mod tests {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     return;
                 };
-                let (bk, ck, bh) = (bk.clone(), ck.clone(), bh.clone());
+                let (bk, ck, bh, bp) = (bk.clone(), ck.clone(), bh.clone(), bp.clone());
                 let hex_srv = hex_srv.clone();
                 let base_srv = base_srv.clone();
                 let pack = pack.clone();
@@ -1818,6 +1891,9 @@ mod tests {
                         if has_key {
                             bk.store(true, std::sync::atomic::Ordering::SeqCst);
                         }
+                        if head.to_lowercase().contains(crate::PROTOCOL_HEADER) {
+                            bp.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
                         let mut r = format!(
                             "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             pack.len()
@@ -1854,6 +1930,10 @@ mod tests {
             control_saw_key.load(std::sync::atomic::Ordering::SeqCst),
             "the control plane did NOT receive x-api-key; the fixture is wrong, and a \
              'bucket saw no key' result would be vacuous"
+        );
+        assert!(
+            !bucket_saw_protocol.load(std::sync::atomic::Ordering::SeqCst),
+            "x-takewhale-protocol was sent to the BUCKET on a presigned Range-GET"
         );
         assert!(
             !bucket_saw_key.load(std::sync::atomic::Ordering::SeqCst),
@@ -2453,5 +2533,109 @@ mod tests {
             }
         });
         (format!("http://{addr}/pack"), hits, handle)
+    }
+
+    /// #268: a `batch-get` answer may hold at most one frame per requested
+    /// slice (36 bytes of id and length plus the slice); a server that keeps
+    /// sending is cut off there.
+    #[tokio::test]
+    async fn a_batch_get_body_stops_at_the_sum_of_its_slices() {
+        use crate::client::body_cap_support::*;
+        let (url, _) = endless_body_server("200 OK", PAST).await;
+        let (_tmp, odb) = test_odb().await;
+        let mut sink = PackChunkSink::new(&odb, None);
+        let chunks = vec![("ab".repeat(32), 100u64, 50u32)];
+        let last_ok = std::sync::Mutex::new(None);
+        let err = within(
+            30,
+            fetch_pack_slices_batch(
+                &reqwest::Client::new(),
+                &url,
+                "packtest",
+                &chunks,
+                &Default::default(),
+                &mut sink,
+                &last_ok,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("sent more than"), "{err:#}");
+    }
+
+    /// #268 guard: a `batch-get` answer of exactly the sum of its slices
+    /// (each frame carrying the whole requested length) is read.
+    #[tokio::test]
+    async fn a_batch_get_body_of_exactly_its_slices_passes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::ensure_crypto_provider();
+        let data = vec![7u8; 50];
+        let oid = Oid::hash(&data);
+        let body = frame(&oid, &data);
+        assert_eq!(body.len(), 36 + 50);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 64 * 1024];
+                let _ = sock.read(&mut buf).await;
+                let mut resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                resp.extend_from_slice(&body);
+                let _ = sock.write_all(&resp).await;
+                let _ = sock.flush().await;
+            }
+        });
+        let (_tmp, odb) = test_odb().await;
+        let mut sink = PackChunkSink::new(&odb, None);
+        let hex = oid.to_hex();
+        let chunks = vec![(hex.clone(), 100u64, 50u32)];
+        let comp: std::collections::HashMap<String, String> =
+            [(hex, oid.to_hex())].into_iter().collect();
+        let last_ok = std::sync::Mutex::new(None);
+        fetch_pack_slices_batch(
+            &reqwest::Client::new(),
+            &url,
+            "packtest",
+            &chunks,
+            &comp,
+            &mut sink,
+            &last_ok,
+        )
+        .await
+        .expect("a body of exactly the cap is read");
+        assert_eq!(sink.written, vec![oid]);
+    }
+
+    /// #268: a range GET answer may be at most the range it asked for; past
+    /// that it is refused at once (no retry: the server answered).
+    #[tokio::test]
+    async fn a_range_get_stops_at_the_range_length() {
+        use crate::client::body_cap_support::*;
+        let (url, seen) = endless_body_server("206 Partial Content", PAST).await;
+        let (_tmp, odb) = test_odb().await;
+        let mut sink = PackChunkSink::new(&odb, None);
+        let chunks = vec![("ab".repeat(32), 100u64, 50u32)];
+        let err = within(
+            30,
+            fetch_pack_slices_presigned(
+                &reqwest::Client::new(),
+                &url,
+                "packtest",
+                &chunks,
+                0,
+                1 << 20,
+                &Default::default(),
+                None,
+                &mut sink,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("sent more than"), "{err:#}");
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

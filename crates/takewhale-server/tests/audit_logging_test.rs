@@ -7,7 +7,6 @@
 //! security events are properly logged.
 
 use axum::http::StatusCode;
-use reqwest::Client;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use takewhale_server::{AppState, RateLimitConfig, create_router_with_rate_limit};
@@ -81,7 +80,7 @@ impl Drop for TestServer {
 async fn test_audit_path_traversal_attempt() {
     let server = TestServer::new().await;
     takewhale_protocol::ensure_crypto_provider();
-    let client = Client::new();
+    let client = protocol_client();
 
     // Attempt path traversal - should trigger audit log
     let resp = client
@@ -105,7 +104,7 @@ async fn test_audit_path_traversal_attempt() {
 async fn test_audit_absolute_path_attempt() {
     let server = TestServer::new().await;
     takewhale_protocol::ensure_crypto_provider();
-    let client = Client::new();
+    let client = protocol_client();
 
     // Attempt absolute path - should trigger audit log
     let resp = client
@@ -127,7 +126,7 @@ async fn test_audit_absolute_path_attempt() {
 async fn test_audit_invalid_characters() {
     let server = TestServer::new().await;
     takewhale_protocol::ensure_crypto_provider();
-    let client = Client::new();
+    let client = protocol_client();
 
     // Repository name with invalid characters - should trigger audit log
     let resp = client
@@ -173,7 +172,7 @@ async fn test_audit_rate_limit_violation() {
     tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
 
     takewhale_protocol::ensure_crypto_provider();
-    let client = Client::new();
+    let client = protocol_client();
     let url = format!("http://{}/test-repo/info/refs", addr);
 
     // First request should succeed
@@ -196,7 +195,7 @@ async fn test_audit_rate_limit_violation() {
 async fn test_audit_oversized_request() {
     let server = TestServer::new().await;
     takewhale_protocol::ensure_crypto_provider();
-    let client = Client::new();
+    let client = protocol_client();
 
     // Create a request with content-length exceeding the limit (2GB)
     let oversized_content_length = "3000000000"; // 3GB, exceeds 2GB limit
@@ -219,7 +218,7 @@ async fn test_audit_oversized_request() {
 async fn test_audit_normal_request_no_log() {
     let server = TestServer::new().await;
     takewhale_protocol::ensure_crypto_provider();
-    let client = Client::new();
+    let client = protocol_client();
 
     // Normal request to non-existent repo - should NOT trigger security audit logs
     // (only NOT_FOUND, no security violation)
@@ -239,7 +238,7 @@ async fn test_audit_normal_request_no_log() {
 async fn test_audit_multiple_violations() {
     let server = TestServer::new().await;
     takewhale_protocol::ensure_crypto_provider();
-    let client = Client::new();
+    let client = protocol_client();
 
     // Multiple different security violations
     let violations = vec![
@@ -318,4 +317,18 @@ async fn test_audit_helper_functions() {
         "private-repo".to_string(),
         "not authorized",
     );
+}
+
+/// #140: a raw client that names protocol 1 on every request, as the real
+/// client does (the server answers 426 otherwise).
+fn protocol_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-takewhale-protocol",
+        reqwest::header::HeaderValue::from_static("1"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }

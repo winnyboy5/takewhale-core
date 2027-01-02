@@ -88,13 +88,15 @@ async fn a_damaged_piece_says_to_repair_and_the_repair_works() {
     let out = takewhale(&repo).args(restore).assert().failure();
     let text = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
     assert!(text.contains("takewhale fsck --repair"), "{text}");
-    // A command that fails as a whole gives the code.
+    // #275: `reset --hard` writes what it can and lists the damaged file.
     let out = takewhale(&repo)
         .args(["--machine", "reset", "--hard", "--yes", "HEAD"])
         .assert()
         .failure();
     let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
-    assert!(text.contains(r#""code":"damaged_data""#), "{text}");
+    assert!(text.contains(r#""code":"files_damaged""#), "{text}");
+    assert!(text.contains("plate.exr"), "{text}");
+    assert!(text.contains("takewhale fsck --repair"), "{text}");
 
     run(&repo, &["fsck", "--repair"]);
     run(&repo, &restore);
@@ -148,7 +150,7 @@ enum Damage {
     /// cut between the two.
     FullCopyUnderLostBase,
     /// The `.meta` names nothing and no branch on the server leads to the
-    /// piece, which the server holds as a difference.
+    /// piece, which the server holds as a difference: rebuilt from it (#264).
     ServerHoldsDifference,
     /// As `MetaNamesNothing`, and the server refuses the branch download.
     DownloadFails,
@@ -324,7 +326,6 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
     let heals = damage == Damage::PayloadOverFullCopy
         || damage == Damage::FullCopyUnderLostBase
         || (remote
-            && damage != Damage::ServerHoldsDifference
             && (pushed
                 || matches!(
                     damage,
@@ -355,11 +356,7 @@ async fn repair_case(damage: Damage, pushed: bool, remote: bool) {
     }
     assert!(!out.status.success(), "{text}");
     assert!(kept_as_is(&text, "m.safetensors"), "{text}");
-    if damage == Damage::ServerHoldsDifference {
-        // A failed request is not "the server has no copy".
-        assert!(text.contains("could not be fetched"), "{text}");
-        assert!(!text.contains("did not have a good copy"), "{text}");
-    } else if damage == Damage::DownloadFails {
+    if damage == Damage::DownloadFails {
         // Not every piece was asked for, so nothing is said about the copies.
         assert!(text.contains("refused the login"), "{text}");
         assert!(!text.contains("did not have a good copy"), "{text}");
@@ -404,6 +401,6 @@ repair_cases! {
     repair_meta_naming_nothing_from_the_server: MetaNamesNothing, true, true;
     repair_meta_naming_nothing_keeps_unpushed_work: MetaNamesNothing, false, true;
     repair_uses_the_full_copy_a_cut_repair_wrote: FullCopyUnderLostBase, true, false;
-    repair_says_why_a_piece_was_not_fetched: ServerHoldsDifference, true, true;
+    repair_rebuilds_a_piece_the_server_holds_as_a_difference: ServerHoldsDifference, true, true;
     repair_does_not_blame_the_server_for_a_failed_download: DownloadFails, false, true;
 }

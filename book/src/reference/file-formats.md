@@ -162,14 +162,23 @@ Commits, folders and tags are stored in the postcard binary format.
 ### Chunk manifests
 
 A manifest lists the chunks of one large file.
-It starts with the 4 bytes `MGCM` and one version byte.
-The rest is in postcard format.
+It starts with the 4 bytes `MGCM` and the version byte `2`.
+Then comes the list in postcard format.
+The last 32 bytes are a BLAKE3 checksum of everything before them.
+A manifest whose checksum does not match, or that has extra bytes, counts as damaged, and `fsck --repair` mends it.
+This version reads only version 2.
+A manifest made by 0.9.x (version `1`, no checksum) gives the error "was made by Takewhale 0.9.x": create the project again.
+`fsck --repair` never moves such a manifest, and a server refuses to store one.
 
 | Field | What it holds |
 |-------|---------------|
 | `chunks` | Each chunk in order: `id`, `offset`, `size`, `chunk_type`, `codec_hint` |
 | `total_size` | Size of the whole file |
 | `filename` | The file name, if known |
+
+A file stored as a difference has `deltas/<hash>` and `deltas/<hash>.meta`.
+The `.meta` holds `base:<hash>`, then `:depth:<n>` and `:size:<n>` if present, and at most one newline.
+Any other byte in it counts as damage.
 
 A chunk stored as a difference sits next to the chunk store, in `chunk-deltas/`.
 These differences start with the bytes `ZD`.

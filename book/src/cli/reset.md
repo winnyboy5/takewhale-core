@@ -132,6 +132,7 @@ Copy the id from the reflog line. `HEAD@{1}` is not accepted as a version name.
 | `Not staged: <path>` | The file was not staged. Nothing to do. |
 | `reset --hard would discard uncommitted changes to: …` `Not a terminal; pass --yes` | Takewhale could not ask you. Save or stash the files first, or add `--yes` to discard them. |
 | A version name that cannot be found | Check the id with `takewhale log` or `takewhale reflog`. |
+| `HEAD is now at <id>, but <n> file(s) could not be written ...` | `--hard` wrote every other file; the listed ones have damaged or missing stored data and keep their old content, or are absent if they had none or their old file had to be removed to make room. Run `takewhale fsck --repair`, then `takewhale reset --hard` again. With `--machine` the code is `files_damaged`. |
 
 ## See also
 

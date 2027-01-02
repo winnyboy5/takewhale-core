@@ -58,7 +58,7 @@ async fn a_real_request_moves_the_counters() {
     // path leaves the error rate at zero, and error rate is what gets alerted
     // on.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let _ = reqwest::Client::new()
+    let _ = protocol_client()
         .get(format!("http://{addr}/metrics-repo/objects/pack"))
         .send()
         .await;
@@ -70,4 +70,18 @@ async fn a_real_request_moves_the_counters() {
          got {before} -> {after}. If this is zero, the handler is recording \
          into a different registry than the one /metrics serves (DC-4)."
     );
+}
+
+/// #140: a raw client that names protocol 1 on every request, as the real
+/// client does (the server answers 426 otherwise).
+fn protocol_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-takewhale-protocol",
+        reqwest::header::HeaderValue::from_static("1"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }

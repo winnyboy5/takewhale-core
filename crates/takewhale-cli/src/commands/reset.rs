@@ -318,8 +318,12 @@ impl ResetCmd {
         // hard reset lands the working tree exactly at target_oid, so
         // repopulating the index with the whole tree made `status` show
         // every file as phantom-staged afterward.
+        // #275: files whose stored data is damaged or missing; the reset
+        // finishes and reports them at the end.
+        let mut failed = Vec::new();
         if mode == ResetMode::Hard {
-            self.reset_working_tree(repo_root, &odb, &old_oid, &target_oid)
+            failed = self
+                .reset_working_tree(repo_root, &odb, &old_oid, &target_oid)
                 .await?;
             Index::new().save(repo_root)?;
         }
@@ -341,7 +345,10 @@ impl ResetCmd {
         if !self.quiet() {
             let hex = target_oid.to_hex();
             let short_oid = output::short_id(&hex, false);
+            // #275: with damaged files the error below says where HEAD is;
+            // no success line first. The undo line still shows.
             match mode {
+                _ if !failed.is_empty() => {}
                 ResetMode::Soft => {
                     println!(
                         "{} HEAD is now at {} (changes remain staged)",
@@ -380,6 +387,16 @@ impl ResetCmd {
                     println!("  (unsaved edits are not brought back)");
                 }
             }
+        }
+
+        if !failed.is_empty() {
+            return Err(super::branch::files_damaged(
+                &failed,
+                &format!(
+                    "HEAD is now at {}",
+                    output::short_id(&target_oid.to_hex(), false)
+                ),
+            ));
         }
 
         if output::machine_mode() {
@@ -648,16 +665,19 @@ impl ResetCmd {
         odb: &ObjectDatabase,
         old_oid: &Oid,
         commit_oid: &Oid,
-    ) -> Result<()> {
+    ) -> Result<Vec<(PathBuf, String)>> {
         // WT-1: only files tracked at the pre-reset HEAD may be deleted.
         let tracked =
             crate::worktree_guard::tracked_paths_with_staged(repo_root, odb, Some(old_oid)).await?;
-        let checkout_manager = CheckoutManager::new(odb, repo_root).with_tracked_paths(tracked);
+        // #275: a damaged or missing stored file does not stop the others.
+        let checkout_manager = CheckoutManager::new(odb, repo_root)
+            .with_tracked_paths(tracked)
+            .keep_going();
         checkout_manager
             .checkout_commit(commit_oid)
             .await
             .with_context(|| "Failed to checkout tree")?;
-        Ok(())
+        Ok(checkout_manager.take_failed())
     }
 
     async fn get_current_branch(&self, storage_path: &Path) -> Result<Option<String>> {

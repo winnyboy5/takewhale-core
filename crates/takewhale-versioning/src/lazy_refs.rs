@@ -11,12 +11,16 @@
 //! is listed with the same commit id. Any other missing commit stays an
 //! error, so a commit that was really lost never looks healthy.
 //!
-//! Whoever downloads a branch calls [`prune_present`], which drops entries
-//! whose commit is now in the store. A stale entry could otherwise hide a
-//! later loss of that commit.
+//! Whoever downloads a branch drops, with [`prune`], the entries whose commit
+//! is now held (the cli's `repo::is_held`). A stale entry could otherwise
+//! hide a later loss of that commit.
+//!
+//! #260: `.takewhale/incoming` lists the tips a download was started for and
+//! has not finished, one id per line. While it lists any, a stored tip counts
+//! as held only after a walk of its history (see the cli's `repo::is_held`).
 
-use crate::{ObjectDatabase, Oid};
-use std::collections::BTreeMap;
+use crate::Oid;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// ref name -> commit id that was not downloaded.
@@ -82,27 +86,78 @@ pub fn forget(repo_root: &Path, ref_name: &str) -> std::io::Result<()> {
     })
 }
 
-/// Drop entries whose commit is now in the store. A failed probe keeps the
-/// entry (it can only make `fsck` stricter, never looser).
-pub async fn prune_present(repo_root: &Path, odb: &ObjectDatabase) -> std::io::Result<()> {
-    // Probed before the lock: the store may be remote.
-    let mut present = Vec::new();
-    for (name, oid) in load(repo_root) {
-        if matches!(odb.exists(&oid).await, Ok(true)) {
-            present.push((name, oid));
-        }
-    }
-    if present.is_empty() {
+/// Drop the entries in `held` (a tracking ref and the commit it names, found
+/// held by the caller), unless another command listed a new commit for that
+/// ref meanwhile. The caller probes before: the store may be remote.
+pub fn prune(repo_root: &Path, held: Vec<(String, Oid)>) -> std::io::Result<()> {
+    if held.is_empty() {
         return Ok(());
     }
     update(repo_root, |refs| {
-        for (name, oid) in present {
-            // Unless another command listed a new commit meanwhile.
+        for (name, oid) in held {
             if refs.get(&name) == Some(&oid) {
                 refs.remove(&name);
             }
         }
     })
+}
+
+fn incoming_file(repo_root: &Path) -> PathBuf {
+    repo_root.join(".takewhale").join("incoming")
+}
+
+/// The tips whose download was started and not finished (#260). A line that
+/// does not parse is skipped here; [`incoming_empty`] still counts it.
+pub fn load_incoming(repo_root: &Path) -> BTreeSet<Oid> {
+    let Ok(text) = std::fs::read_to_string(incoming_file(repo_root)) else {
+        return BTreeSet::new();
+    };
+    text.lines()
+        .filter_map(|line| Oid::from_hex(line.trim()).ok())
+        .collect()
+}
+
+/// Whether no download is unfinished: the file is absent, or holds only
+/// blanks. A file that cannot be read, or holds a line that does not parse,
+/// is not empty, so the caller walks instead of trusting a tip.
+pub fn incoming_empty(repo_root: &Path) -> bool {
+    match std::fs::read_to_string(incoming_file(repo_root)) {
+        Ok(text) => text.trim().is_empty(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Change the unfinished-download list under `.takewhale/incoming.lock`, as
+/// [`update`] does for the lazy list. An empty list removes the file.
+pub fn update_incoming(
+    repo_root: &Path,
+    change: impl FnOnce(&mut BTreeSet<Oid>),
+) -> std::io::Result<()> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(repo_root.join(".takewhale").join("incoming.lock"))?;
+    lock.lock()?;
+    let mut tips = load_incoming(repo_root);
+    let before = tips.clone();
+    change(&mut tips);
+    if tips == before {
+        return Ok(());
+    }
+    let path = incoming_file(repo_root);
+    if tips.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let mut text = String::new();
+    for tip in &tips {
+        text.push_str(&tip.to_hex());
+        text.push('\n');
+    }
+    crate::atomic_write::write_atomic(&path, text.as_bytes())
 }
 
 #[cfg(test)]
@@ -129,6 +184,57 @@ mod tests {
 
         save(dir.path(), &LazyRefs::new()).unwrap();
         assert!(!path.exists(), "empty list removes the file");
+    }
+
+    #[test]
+    fn incoming_round_trip_and_a_bad_line_is_not_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".takewhale")).unwrap();
+        assert!(incoming_empty(root) && load_incoming(root).is_empty());
+        let (a, b) = (Oid::hash(b"a"), Oid::hash(b"b"));
+        update_incoming(root, |t| {
+            t.insert(a);
+            t.insert(b);
+        })
+        .unwrap();
+        assert!(!incoming_empty(root));
+        assert_eq!(load_incoming(root), BTreeSet::from([a, b]));
+        update_incoming(root, |t| {
+            t.remove(&a);
+            t.remove(&b);
+        })
+        .unwrap();
+        assert!(!incoming_file(root).exists(), "empty list removes the file");
+
+        std::fs::write(incoming_file(root), "nothex\n").unwrap();
+        assert!(load_incoming(root).is_empty());
+        assert!(
+            !incoming_empty(root),
+            "a line that does not parse is not empty"
+        );
+    }
+
+    #[test]
+    fn prune_keeps_an_entry_listed_again_for_another_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".takewhale")).unwrap();
+        let mut refs = LazyRefs::new();
+        refs.insert("refs/remotes/origin/a".to_string(), Oid::hash(b"new"));
+        refs.insert("refs/remotes/origin/b".to_string(), Oid::hash(b"b"));
+        save(root, &refs).unwrap();
+        prune(
+            root,
+            vec![
+                ("refs/remotes/origin/a".to_string(), Oid::hash(b"old")),
+                ("refs/remotes/origin/b".to_string(), Oid::hash(b"b")),
+            ],
+        )
+        .unwrap();
+        let left = load(root);
+        assert_eq!(left.len(), 1);
+        assert!(left.contains_key("refs/remotes/origin/a"));
     }
 
     /// Two commands must not rewrite the list at once.

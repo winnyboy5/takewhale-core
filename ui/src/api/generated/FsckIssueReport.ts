@@ -4,4 +4,8 @@ export type FsckIssueReport = {
 /**
  * `info`, `warning` or `error`.
  */
-severity: string, category: string, message: string, oid: string | null, ref_name: string | null, repairable: boolean, };
+severity: string, category: string, message: string, oid: string | null, ref_name: string | null, repairable: boolean, 
+/**
+ * `piece` or `object`: what `oid` is a copy of (#263).
+ */
+role: string | null, };

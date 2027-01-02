@@ -21,6 +21,7 @@ use tower::util::ServiceExt;
 
 async fn send(state: &Arc<AppState>, method: &str, uri: &str, body: String) -> Response {
     let request = Request::builder()
+        .header("x-takewhale-protocol", "1")
         .method(method)
         .uri(uri)
         .header("content-type", "application/json")

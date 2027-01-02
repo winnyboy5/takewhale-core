@@ -52,6 +52,10 @@ fn hold(url: String, method: reqwest::Method, len: usize) -> tokio::sync::onesho
         let _ = reqwest::Client::new()
             .request(method, url)
             .header(reqwest::header::CONTENT_LENGTH, len)
+            .header(
+                takewhale_protocol::PROTOCOL_HEADER,
+                takewhale_protocol::PROTOCOL_VERSION.to_string(),
+            )
             .body(reqwest::Body::wrap_stream(body))
             .send()
             .await;

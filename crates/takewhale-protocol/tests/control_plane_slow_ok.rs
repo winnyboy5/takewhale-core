@@ -41,7 +41,7 @@ async fn serve_slowly(listener: TcpListener, chunks: usize, gap: Duration) {
     }
 
     // A refs listing the client will parse; sent one small piece at a time.
-    let body = r#"{"refs":[],"capabilities":[]}"#.to_string();
+    let body = r#"{"refs":[],"capabilities":[],"protocol_version":1}"#.to_string();
     let head = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n",
         body.len()

@@ -107,10 +107,7 @@ These change how `takewhale add` splits, compresses and stores files.
 
 | Variable | Default | What it does |
 |----------|---------|--------------|
-| `TAKEWHALE_PUSH_PIPELINE` | `1` (on) | Uploads several objects at once. `0` uploads one at a time. |
-| `TAKEWHALE_PUSH_OBJECT_CONCURRENCY` | `8` | Objects uploaded at once when the pipeline is on. |
-| `TAKEWHALE_PUSH_CHUNK_CONCURRENCY` | 64 divided by object concurrency, at least 4 | Chunks uploaded at once for each object. |
-| `TAKEWHALE_UPLOAD_CONCURRENCY` | `32` | Most chunk uploads at once. |
+| `TAKEWHALE_UPLOAD_CONCURRENCY` | `32` | Most chunk and difference uploads at once. A push plans all its large files together and sends each chunk once. |
 | `TAKEWHALE_STAGED_UPLOAD` | `1` (on) | Uses multipart upload for large chunks on S3 and MinIO. `0` sends each chunk in one request. |
 | `TAKEWHALE_MPU_THRESHOLD_BYTES` | `16777216` (16 MiB) | Smallest chunk or pack that uses multipart upload. |
 | `TAKEWHALE_MPU_PART_SIZE` | worked out from the size, between 5 MiB and 5 GiB | Part size for multipart upload. Values outside 5 MiB to 5 GiB are ignored. |
@@ -168,7 +165,7 @@ faster on cloud storage.
 | `TAKEWHALE_PACK_CHUNKS` | `1024` | Most chunks in one pack. |
 | `TAKEWHALE_METADATA_PACK_BYTES` | `1073741824` (1 GiB) | Most object content in one pack of versions, folder lists and small files that `push` sends to the server. A larger object goes in a pack of its own. The server refuses a request over 2 GiB. |
 | `TAKEWHALE_PACK_BUILDER_CONCURRENCY` | `2` | Packs built at once on the client. |
-| `TAKEWHALE_PACK_UPLOAD_CONCURRENCY` | `8` | Packs uploaded at once from the client. |
+| `TAKEWHALE_PACK_UPLOAD_CONCURRENCY` | `8` | Most packs uploaded at once from the client. Uploads also stay within 192 MiB of packs at once (a larger pack goes alone). |
 | `TAKEWHALE_PACK_PROXY_BATCH` | `1` (on) | Fetches small chunks in batches through the server. `0` turns it off. |
 | `TAKEWHALE_PACK_RANGE_COALESCE_MAX_GAP` | `1048576` (1 MiB) | Largest gap between chunks that are joined into one read. |
 | `TAKEWHALE_PACK_RANGE_COALESCE_MAX_BYTES` | `8388608` (8 MiB) | Largest joined read from a pack. |
@@ -232,6 +229,7 @@ faster on cloud storage.
 | `TAKEWHALE_DISABLE_BATCH_GET` | `0` (off) | `1` turns off batched chunk downloads. Clients then fetch one chunk at a time. |
 | `TAKEWHALE_BFS_PARALLELISM` | `16` | Parallel width when the server walks history. |
 | `TAKEWHALE_PRESIGN_CONCURRENCY` | `64` | Storage links the server makes at once. |
+| `TAKEWHALE_CHECK_MANIFEST_PIECES` | `0` (off) | `1` makes the server refuse a large file's manifest (`424`, `pieces_missing`) unless it can read every chunk the manifest lists; storage errors answer `503` with `Retry-After`. Off until its cost on cloud storage is measured. |
 | `TAKEWHALE_CHUNK_OPEN_RETRIES` | `2` | Times the server re-opens a chunk that failed to read, before it answers `503`. |
 | `TAKEWHALE_UPLOAD_VERIFY_CONCURRENCY` | `32` | Chunk read-back checks at once when `verify_content_on_complete` is on. |
 | `TAKEWHALE_REPAIR_EVICT_PACK_ENTRIES` | `1` (on) | During `push --repair`, drops stale pack entries for repaired objects. |
@@ -314,4 +312,6 @@ Some names appear only in tests and are not settings. The product never reads
 reads them, so setting them has no effect.
 
 Older versions of this page listed more names, such as `TAKEWHALE_APP_PORT`.
-Those were removed in 0.4.0 and have no effect.
+Those were removed in 0.4.0 and have no effect. `TAKEWHALE_PUSH_PIPELINE`,
+`TAKEWHALE_PUSH_OBJECT_CONCURRENCY` and `TAKEWHALE_PUSH_CHUNK_CONCURRENCY` were
+removed in 1.0: a push now plans all its large files together.

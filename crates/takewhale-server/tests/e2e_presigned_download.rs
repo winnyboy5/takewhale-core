@@ -333,7 +333,7 @@ async fn presigned_download_fallback_to_proxy() {
 
     // Push a chunk + manifest into the server-side storage via the proxy PUT.
     takewhale_protocol::ensure_crypto_provider();
-    let http_client = reqwest::Client::new();
+    let http_client = protocol_client();
     let (server_url, _handle) = start_test_server(repos_tmp.path().to_path_buf()).await;
 
     let chunk_data = vec![0xBBu8; 768];
@@ -508,4 +508,18 @@ async fn presigned_download_403_falls_back_to_proxy() {
         got, chunk_data,
         "chunk data must match after 403-fallback download"
     );
+}
+
+/// #140: a raw client that names protocol 1 on every request, as the real
+/// client does (the server answers 426 otherwise).
+fn protocol_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-takewhale-protocol",
+        reqwest::header::HeaderValue::from_static("1"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }

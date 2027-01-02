@@ -157,8 +157,13 @@ pub async fn upload_and_register(
         return Err(crate::http_error::fail("POST", "/packs/upload-urls", presign_resp).await);
     }
 
-    let presign_map: std::collections::HashMap<String, Option<serde_json::Value>> = presign_resp
-        .json()
+    // #268: one pack asked for, so one signed URL.
+    let presign_map: std::collections::HashMap<String, Option<serde_json::Value>> =
+        crate::client::read_json(
+            presign_resp,
+            crate::client::per_id_cap(1, crate::client::PER_URL_JSON_BYTES),
+            "the pack upload URL",
+        )
         .await
         .context("parse /packs/upload-urls response")?;
 
@@ -362,7 +367,8 @@ pub async fn upload_and_register(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_string();
-            let body_full = resp.text().await.unwrap_or_default();
+            let body_full =
+                crate::client::read_error_text(resp, crate::client::ERROR_BODY_BYTES).await;
             let body_ref = if body_full.len() > 2048 {
                 &body_full[..2048]
             } else {
@@ -405,7 +411,13 @@ pub async fn upload_and_register(
                                 return None;
                             }
                             let m: std::collections::HashMap<String, Option<serde_json::Value>> =
-                                r.json().await.ok()?;
+                                crate::client::read_json(
+                                    r,
+                                    crate::client::per_id_cap(1, crate::client::PER_URL_JSON_BYTES),
+                                    "the pack upload URL",
+                                )
+                                .await
+                                .ok()?;
                             m.get(&pack_oid_hex).cloned().flatten()
                         }
                         .await;

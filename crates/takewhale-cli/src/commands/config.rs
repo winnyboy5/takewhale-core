@@ -695,9 +695,15 @@ fn value_for_set(spec: &KeySpec, opts: &SetOpts) -> Result<String> {
         }
         return match &opts.value {
             Some(v) => Ok(v.clone()),
-            None => Ok(dialoguer::Password::new()
-                .with_prompt(spec.key)
-                .interact()?),
+            None => {
+                output::require_prompt(&format!(
+                    "pass the value after {}, or use --machine --secret-stdin",
+                    spec.key
+                ))?;
+                Ok(dialoguer::Password::new()
+                    .with_prompt(spec.key)
+                    .interact()?)
+            }
         };
     }
     opts.value

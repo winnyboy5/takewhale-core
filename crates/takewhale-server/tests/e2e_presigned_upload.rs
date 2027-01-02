@@ -72,7 +72,7 @@ async fn presign_upload_urls_returns_null_for_local_backend() {
     let (base_url, _handle) = start_test_server(repos_tmp.path().to_path_buf()).await;
 
     takewhale_protocol::ensure_crypto_provider();
-    let client = reqwest::Client::new();
+    let client = protocol_client();
 
     let ids = vec!["aabbcc".to_string(), "ddeeff".to_string()];
     let sizes: HashMap<String, u64> = ids.iter().map(|id| (id.clone(), 1024u64)).collect();
@@ -113,7 +113,7 @@ async fn complete_chunk_uploads_reports_missing_correctly() {
     let (base_url, _handle) = start_test_server(repos_tmp.path().to_path_buf()).await;
 
     takewhale_protocol::ensure_crypto_provider();
-    let client = reqwest::Client::new();
+    let client = protocol_client();
 
     let present_data = b"I am present on the server";
     let present_id = Oid::hash(present_data);
@@ -247,4 +247,18 @@ async fn full_push_with_presign_fallback_is_idempotent() {
         "a re-push that uploads nothing must report zero bytes, not the \
          size it would have sent"
     );
+}
+
+/// #140: a raw client that names protocol 1 on every request, as the real
+/// client does (the server answers 426 otherwise).
+fn protocol_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-takewhale-protocol",
+        reqwest::header::HeaderValue::from_static("1"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }

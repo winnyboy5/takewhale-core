@@ -404,6 +404,57 @@ pub async fn path_validation_middleware(
     Ok(next.run(request).await)
 }
 
+/// #140: refuses a request on a transfer, ref or lock route whose protocol
+/// number (`x-takewhale-protocol`) is missing, unreadable or not this server's,
+/// with `426 Upgrade Required` and a JSON body naming the side to upgrade. A
+/// missing number counts as too old (a 0.9.x client). Every answer of these
+/// routes carries the server's number, so a client can tell this server from
+/// an older one even on a 404. Runs inside authentication: a caller without a
+/// login sees 401 and learns nothing from it.
+pub async fn protocol_gate(request: Request, next: Next) -> Response {
+    use axum::response::IntoResponse;
+    use takewhale_protocol::{PROTOCOL_HEADER, PROTOCOL_MISMATCH, PROTOCOL_VERSION};
+
+    let client = request
+        .headers()
+        .get(PROTOCOL_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u32>().ok());
+    let mut response = if client == Some(PROTOCOL_VERSION) {
+        next.run(request).await
+    } else {
+        let upgrade = if client.is_some_and(|n| n > PROTOCOL_VERSION) {
+            "server"
+        } else {
+            "client"
+        };
+        let sent = client.map_or_else(|| "none".to_owned(), |n| n.to_string());
+        tracing::info!(
+            "Refused {} {}: client protocol {sent}, server {PROTOCOL_VERSION}",
+            request.method(),
+            request.uri().path()
+        );
+        (
+            StatusCode::UPGRADE_REQUIRED,
+            axum::Json(serde_json::json!({
+                "code": PROTOCOL_MISMATCH,
+                "message": format!(
+                    "This server speaks Takewhale protocol {PROTOCOL_VERSION} and the client sent {sent}. Upgrade the {upgrade}."
+                ),
+                "server_protocol": PROTOCOL_VERSION,
+                "client_protocol": client,
+                "upgrade": upgrade,
+            })),
+        )
+            .into_response()
+    };
+    response.headers_mut().insert(
+        axum::http::HeaderName::from_static(PROTOCOL_HEADER),
+        HeaderValue::from(PROTOCOL_VERSION),
+    );
+    response
+}
+
 /// Refuses a project route whose name is spelled other than its folder. It runs
 /// inside authentication, so only a signed-in caller learns anything from it.
 pub async fn repo_spelling_middleware(

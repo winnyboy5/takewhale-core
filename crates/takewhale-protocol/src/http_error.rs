@@ -86,6 +86,44 @@ impl fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
+/// #140: the server answered with another protocol number than this client's
+/// [`crate::PROTOCOL_VERSION`], or with none (a 0.9.x server). `server` is
+/// the number it sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolMismatch {
+    pub server: Option<u32>,
+}
+
+impl ProtocolMismatch {
+    /// True when the server is the newer side, so this client must be upgraded.
+    pub fn client_is_older(&self) -> bool {
+        self.server.is_some_and(|n| n > crate::PROTOCOL_VERSION)
+    }
+}
+
+impl fmt::Display for ProtocolMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ours = crate::PROTOCOL_VERSION;
+        match self.server {
+            Some(n) => write!(
+                f,
+                "the server speaks Takewhale protocol {n} and this Takewhale speaks protocol {ours}"
+            )?,
+            None => write!(
+                f,
+                "the server speaks an older Takewhale protocol (it sent no number) and this Takewhale speaks protocol {ours}"
+            )?,
+        }
+        if self.client_is_older() {
+            write!(f, ": upgrade this Takewhale")
+        } else {
+            write!(f, ": upgrade the server")
+        }
+    }
+}
+
+impl std::error::Error for ProtocolMismatch {}
+
 /// A short plain-text body is the server's reason too (older handlers send one).
 fn plain_text(body: &str) -> Option<String> {
     let t = body.trim();
@@ -117,11 +155,24 @@ pub fn http_error(method: &str, path: &str, status: u16, body: &str) -> HttpErro
 }
 
 /// [`http_error`] for a live response: reads the body, returns an `anyhow`
-/// error that downcasts to [`HttpError`].
+/// error that downcasts to [`HttpError`]. #268: reads at most
+/// [`crate::client::ERROR_BODY_BYTES`] of the body; the rest is dropped.
 pub async fn fail(method: &str, path: &str, resp: reqwest::Response) -> anyhow::Error {
     let status = resp.status().as_u16();
-    let body = resp.text().await.unwrap_or_default();
-    http_error(method, path, status, &body).into()
+    // #140: a 426 names the server's protocol in its header; kept as the
+    // outer error so the message can say which side to upgrade.
+    let server = (status == 426)
+        .then(|| resp.headers().get(crate::PROTOCOL_HEADER))
+        .flatten()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|n| *n != crate::PROTOCOL_VERSION);
+    let body = crate::client::read_error_text(resp, crate::client::ERROR_BODY_BYTES).await;
+    let e: anyhow::Error = http_error(method, path, status, &body).into();
+    match server {
+        Some(n) => e.context(ProtocolMismatch { server: Some(n) }),
+        None => e,
+    }
 }
 
 /// A transport error as it may be logged or shown: the URL keeps its host and

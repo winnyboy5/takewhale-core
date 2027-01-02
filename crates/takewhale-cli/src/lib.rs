@@ -5,6 +5,7 @@
 // Library interface for takewhale-cli
 // Exposes internal modules for testing
 
+pub mod chunks_lock;
 pub mod content_check;
 pub mod encryption;
 pub mod friendly;

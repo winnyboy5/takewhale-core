@@ -285,7 +285,7 @@ async fn unfiltered_pack_is_unchanged() {
 #[tokio::test]
 async fn unknown_filter_is_refused() {
     let f = fixture().await;
-    let http = reqwest::Client::new();
+    let http = protocol_client();
     let url = format!("{}/objects/want", f.base_url);
 
     let unknown = http
@@ -501,4 +501,18 @@ async fn structure_pack_sends_only_commits_and_trees() {
             "{name} blob must be left out"
         );
     }
+}
+
+/// #140: a raw client that names protocol 1 on every request, as the real
+/// client does (the server answers 426 otherwise).
+fn protocol_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-takewhale-protocol",
+        reqwest::header::HeaderValue::from_static("1"),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }
