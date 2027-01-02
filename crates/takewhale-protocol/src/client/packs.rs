@@ -129,12 +129,14 @@ impl ProtocolClient {
         //
         // #253: a count alone let 8 x 64 MiB packs be read at once (EXR push
         // peaked at 595 MB against 231-244 MB before), because every full
-        // piece now goes in packs.
+        // piece now goes in packs. 192 MiB was picked by measuring: it keeps
+        // EXR push at 186 MB (under the old 231-244) and brings its loopback
+        // push from 3.7 s (128 MiB) to 2.9 s; 512 MiB went back to 492 MB.
         //
         // ST-4: bounded above as well as below. 64 is already far past the
         // point where more concurrency buys throughput on a WAN-bound link.
         const MAX_PACK_UPLOAD_CONCURRENCY: usize = 64;
-        const PACK_UPLOAD_BUDGET_MIB: u32 = 128;
+        const PACK_UPLOAD_BUDGET_MIB: u32 = 192;
         const MIB: u64 = 1024 * 1024;
         let pack_upload_concurrency: usize = std::env::var("TAKEWHALE_PACK_UPLOAD_CONCURRENCY")
             .ok()
